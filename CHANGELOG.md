@@ -6,6 +6,8 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
 ## 0.3.4 — 2026-11-07
 
+Known issues found after release (see README "Known issues in this release"): 13 macOS-only tests fail on the Linux CI runner, and the OpenSSF Scorecard image cannot be pulled.
+
 Patch: fixes from the release audit. The armed pre-tool check now really runs on a stock
 install, hook timeouts are seconds, a second pending send no longer loses its approval,
 and the docs say what the code does. Upgrade notes are marked inline and collected under

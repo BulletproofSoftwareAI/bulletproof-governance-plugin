@@ -155,6 +155,11 @@ An explainer video, briefing doc, and [slide deck](media/bulletproof-governance-
 `docs/media/infographic.png` (shown above). NotebookLM raster text may contain
 minor spelling artifacts.
 
+## Known issues in this release
+
+- **13 tests fail on GitHub's ubuntu runner.** Each one assumes macOS: the uid 501, the `/private/tmp` and `/private/var/tmp` paths, Apple Python's bytecode cache and user-site paths, `plutil`, Python 3.9, a regular file at `/usr/bin/true`, or BSD `ps` output. One is a timing budget (p95 61.5 ms against 60 ms). The hardened mode they test supports macOS only (see `docs/HARDENED-MODE.md`). None of them shows a guard that fails on a supported system. On macOS the same tests pass.
+- **OpenSSF Scorecard does not run.** Pulling `gcr.io/openssf/scorecard-action:v2.4.0` fails with a registry billing error on the OpenSSF side ("This API method requires billing to be enabled"), so the Scorecard workflow ends red. Nothing in this repository is involved.
+
 ## Security
 
 See [SECURITY.md](SECURITY.md) for the vulnerability-reporting policy.
