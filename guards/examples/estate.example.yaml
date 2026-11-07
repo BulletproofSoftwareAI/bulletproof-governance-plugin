@@ -1,0 +1,272 @@
+---
+# estate.example.yaml — an INVENTED example of the estate model read by
+# guards/estate_constraint_gate.py. Install your own copy at
+# ~/.claude/ontology/estate.yaml (keep it private: it describes your hosts).
+#
+# The estate below is fictional: a small product team with an edge proxy, an
+# application host, a primary database and a CI build host. It exists to show
+# every predicate kind the engine implements, plus the `external` and `false`
+# coverage states; replace all of it with your own hosts and rules.
+#
+# CONTRACT WITH THE ENGINE
+# ------------------------
+# estate_constraint_gate.py is a GENERIC engine. It contains no estate facts of its
+# own — every host, role, keyword and verdict comes from this file. Adding a
+# constraint here needs no code change; the engine only grows when a genuinely new
+# `kind` of predicate is needed.
+#
+# `enforced:` is TRI-STATE, which makes this file a COVERAGE MAP of the estate's
+# rules rather than a list of the ones this engine happens to own:
+#   true      this engine checks it; `kind` must be implemented there
+#   external  another component checks it; `enforced_by` names that component
+#   false     DECLARED BUT UNCHECKED — an honest, visible gap
+# A constraint marked `true` naming an unimplemented `kind` is a CONFIGURATION ERROR:
+# reported loudly on stderr and skipped, never silently passed. Run `--coverage` to
+# print the map.
+#
+# EDIT THIS FILE TEXTUALLY. A yaml.safe_dump round-trip silently destroys every
+# comment, and the comments are half the value.
+#
+# SECRETS ARE NOT STORED HERE. Credentials appear by vault reference and expiry
+# date only.
+#
+# All addresses are RFC 5737 documentation addresses; all names are example.com.
+
+version: 1
+updated: 2026-11-05
+
+# ---------------------------------------------------------------------------
+# ENTITIES
+# ---------------------------------------------------------------------------
+
+hosts:
+  edge1:
+    address: 192.0.2.21
+    aliases: [edge1, www.example.com]
+    ssh_port: 2200
+    description: Public edge. Terminates TLS and proxies to app1.
+    roles: [reverse-proxy, tls-termination]
+    forbidden_roles: [database, message-broker]
+    accepts_new_services: false
+    existing_services:
+      - caddy
+
+  app1:
+    address: 192.0.2.22
+    aliases: [app1, app.example.com]
+    ssh_port: 2200
+    description: Application host. The place for new services.
+    roles: [app-runtime, background-jobs]
+    forbidden_roles: []
+    accepts_new_services: true
+
+  db1:
+    address: 192.0.2.23
+    aliases: [db1]
+    ssh_port: 2200
+    description: >-
+      Primary database. Reachable only from app1; nothing public-facing runs here.
+    roles: [postgres-primary, backups]
+    forbidden_roles: [public-ingress, tunnel]
+    accepts_new_services: false
+    existing_services:
+      - postgresql
+      - pgbackrest
+
+  build1:
+    address: 192.0.2.24
+    aliases: [build1, ci.example.com]
+    ssh_port: 2200
+    description: CI build host. Runs the build runner and its artifact cache only.
+    roles: [ci-runner, artifact-cache]
+    forbidden_roles: [public-ingress]
+    accepts_new_services: false
+    existing_services:
+      - build-runner
+      - artifact-cache
+
+# Role vocabulary — how a role is RECOGNISED in a shell command.
+role_vocabulary:
+  public-ingress: [nginx, caddy, haproxy, traefik, envoy]
+  tunnel: [cloudflared, ngrok, autossh, localtunnel]
+  database: [postgresql, mariadb, mysql-server, mongodb]
+  message-broker: [rabbitmq-server, kafka, nats-server]
+
+# Commands that CHANGE a host. The gate stays silent unless one of these appears —
+# investigating a host is never the problem; acting on it without context is.
+mutating_verbs:
+  - apt(-get)?\s+(-y\s+)?install
+  - dnf\s+install
+  - docker\s+(run|compose\s+up)
+  - systemctl\s+(enable|start|restart)
+  - tee\s+/etc/
+  - snap\s+install
+
+# New-service signatures — how "someone is standing up something new" looks.
+new_service_signatures:
+  - tee\s+/etc/systemd/system/\S+\.service
+  - systemctl\s+enable\s+
+  - docker\s+compose\s+up\s+(-d|--detach)
+  - docker\s+run\s+(-d|--detach)
+
+# Commands that CREATE or MODIFY something at a path. Used with forbidden_paths: the
+# path must appear, one of these must be present, AND the path must sit in destination
+# position — so reading a forbidden tree, or copying work OUT of it, stays allowed.
+write_verbs:
+  - '>>?[^|]'
+  - '\btee\b'
+  - '\bmkdir\b'
+  - '\btouch\b'
+  - '\b(cp|mv|rsync|install|ln)\b'
+  - '\bgit\s+(clone|init)\b'
+  # `rm`, `chmod` and `chown` are DELIBERATELY ABSENT: cleaning up a forbidden tree
+  # is allowed work.
+
+# Paths that must not receive NEW work. Reads are not restricted.
+forbidden_paths:
+  published-releases:
+    path: /Users/alice/Releases/published
+    canonical: /Users/alice/Releases/staging
+    reason: >-
+      Example: published release artifacts are immutable once signed. New builds go
+      to the staging tree and are promoted by the release script, never written into
+      the published tree by hand.
+
+credentials:
+  registry-push-token-build1:
+    vault_ref: REGISTRY_PUSH_TOKEN_BUILD1
+    host: build1
+    expires: 2020-01-01
+    used_by: 'docker\s+login\b.*registry\.example\.com'
+    rotate_with: "your secret store; issue a new push token in the registry settings"
+
+  registry-push-token-app1:
+    vault_ref: REGISTRY_PUSH_TOKEN_APP1
+    host: app1
+    expires: null          # no expiry recorded — unknown, not unlimited
+    used_by: 'docker\s+login\b.*registry\.example\.com'
+    rotate_with: "your secret store; issue a new push token in the registry settings"
+
+# ---------------------------------------------------------------------------
+# CONSTRAINTS
+# ---------------------------------------------------------------------------
+
+constraints:
+  - id: host-forbidden-roles
+    kind: forbidden_role
+    severity: deny
+    enforced: true
+    source: "example policy: public ingress only on edge1, no data stores on edge1"
+    why: >-
+      db1 holds the primary database and build1 holds build credentials: a proxy,
+      web server or tunnel on either exposes them directly. edge1 faces the
+      internet, so it carries no database or broker. Public ingress belongs on
+      edge1, everything else on app1.
+
+  - id: fleet-ssh-port-is-2200
+    kind: functional_attribute
+    attribute: ssh_port
+    severity: deny
+    enforced: true
+    source: "example policy: every fleet host listens on 2200"
+    why: >-
+      Every host in this example listens on 2200 only. An explicit `-p 22` cannot
+      succeed, and it usually means the host was misidentified.
+
+  - id: new-services-go-to-app1
+    kind: placement
+    severity: ask
+    enforced: true
+    applies_to: [edge1, db1, build1]
+    source: "example policy: new services run on app1"
+    why: >-
+      edge1, db1 and build1 each run a fixed set of services. Standing up a new unit
+      or container on one is a placement decision, not a routine step. This asks
+      rather than denies because maintenance of the EXISTING services looks
+      identical from the command line.
+
+  - id: expired-registry-token
+    kind: credential_expiry
+    severity: deny
+    enforced: true
+    source: "credentials block above"
+    why: >-
+      An expired registry token fails as an opaque authentication error halfway
+      through a release. Catch it at the command instead.
+
+  - id: dns-zone-publish-cooldown
+    kind: rate_limit
+    severity: deny
+    enforced: true
+    applies_to_tools: ['mcp__example-dns__(publish|rollback)Zone']
+    min_interval_seconds: 300
+    source: "example policy: let a zone change propagate before the next one"
+    why: >-
+      Publishing a second zone change before the first has propagated makes the
+      result hard to reason about and to roll back. `min_interval_seconds` is a
+      conservative default, not a measured threshold.
+
+  - id: db-failover-needs-replica-check
+    kind: precondition
+    severity: deny
+    enforced: true
+    probe: replica-lag
+    evidence_ttl_seconds: 300
+    triggers:
+      - 'pg_ctl\s+promote\b'
+      - 'patronictl\s+(failover|switchover)\b'
+    source: "example policy: promote a replica only when it is caught up"
+    why: >-
+      Promoting a replica that is behind loses the writes it has not received. The
+      gate itself stays offline: the probe runs in `--probe` mode and caches its
+      verdict, so a stale or missing result ASKS, and only an actually-failed probe
+      DENIES.
+
+  - id: published-releases-are-immutable
+    kind: forbidden_path
+    severity: deny
+    enforced: true
+    paths: [published-releases]
+    source: "example policy: releases are promoted, never edited in place"
+    why: "Writing into the published tree changes artifacts that are already signed."
+
+  # --- Enforced elsewhere: this block makes the model a governance INDEX -----
+
+  - id: no-indiscriminate-git-staging
+    kind: command_pattern
+    severity: deny
+    enforced: external
+    enforced_by: "guards/destructive_action_guard.py (INDISCRIMINATE_STAGING)"
+    source: "code standards: no `git add .` without review"
+    why: "Blocks `.`, `-A`, `--all`, `*`, `:/`. Override via CONFIRMED_DESTRUCTIVE=1."
+
+  - id: no-credentials-written-to-files
+    kind: content_pattern
+    severity: deny
+    enforced: external
+    enforced_by: "guards/credential_write_guard.py (PreToolUse Write|Edit|MultiEdit|NotebookEdit)"
+    source: "code standards: no hardcoded secrets"
+    why: "Judges the VALUE, not the path: placeholders, ${VAR} and os.environ pass; a real key does not."
+
+  # --- Declared, deliberately NOT enforced ---------------------------------
+
+  - id: db1-maintenance-window
+    kind: advisory
+    severity: ask
+    enforced: false
+    source: "example policy"
+    why: >-
+      Schema migrations on db1 are scheduled for the weekly maintenance window.
+      Real, but a calendar rule; a gate on the clock would mostly be noise.
+
+# ---------------------------------------------------------------------------
+# PROBES — run by `estate_constraint_gate.py --probe <name>`, never inside the hook.
+# ---------------------------------------------------------------------------
+
+probes:
+  replica-lag:
+    description: Is the standby caught up with the primary?
+    command: 'curl -s --connect-timeout 5 https://db-health.example.com/replica-lag-ok'
+    expect: "ok"
+    ttl_seconds: 300
+    timeout_seconds: 15

@@ -1,0 +1,6 @@
+# Extra files whose VALUES the redactor masks wherever they appear in output.
+# Copy to redact-globs.txt beside redact-secrets.py (root-owned in hardened mode).
+# One glob per line; a leading ~ means $HOME; # starts a comment.
+~/docker/*/.env
+/opt/myservice/.env
+/opt/myservice/.claude/mcp.json

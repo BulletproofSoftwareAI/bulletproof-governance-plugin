@@ -1,0 +1,4 @@
+# Optional dashboard/HITL API deps (see docs/INSTALL.md) + test runner.
+fastapi
+PyJWT>=2.14.0  # 2.13.0: 1 CRITICAL + 6 HIGH advisories
+pytest

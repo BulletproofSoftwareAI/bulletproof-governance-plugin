@@ -1,0 +1,90 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "case \"$(/usr/bin/id -u)\" in 501) ;; *) exit 0 ;; esac; exec /usr/bin/env -i HOME=/Users/alice USER=alice LOGNAME=alice SHELL=/bin/zsh LANG=en_US.UTF-8 TMPDIR=/var/folders/yy/exampletmpdirws2x00000000000gn/T/ PATH=/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin:/Users/alice/.local/bin ${CLAUDE_PROJECT_DIR+\"CLAUDE_PROJECT_DIR=$CLAUDE_PROJECT_DIR\"} /bin/sh -c '/usr/bin/python3 -I /usr/local/governance-lib/disable_all_hooks_tripwire.py'",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "case \"$(/usr/bin/id -u)\" in 501) ;; *) exit 0 ;; esac; exec /usr/bin/env -i HOME=/Users/alice USER=alice LOGNAME=alice SHELL=/bin/zsh LANG=en_US.UTF-8 TMPDIR=/var/folders/yy/exampletmpdirws2x00000000000gn/T/ PATH=/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin:/Users/alice/.local/bin ${CLAUDE_PROJECT_DIR+\"CLAUDE_PROJECT_DIR=$CLAUDE_PROJECT_DIR\"} ${CLAUDE_REMEMBER_CHILD+\"CLAUDE_REMEMBER_CHILD=$CLAUDE_REMEMBER_CHILD\"} ${CLAUDE_REMEMBER_PARENT_SESSION+\"CLAUDE_REMEMBER_PARENT_SESSION=$CLAUDE_REMEMBER_PARENT_SESSION\"} ${CLAUDE_CONFIRMED_DESTRUCTIVE+\"CLAUDE_CONFIRMED_DESTRUCTIVE=$CLAUDE_CONFIRMED_DESTRUCTIVE\"} /bin/sh -c '/usr/bin/python3 -I /usr/local/governance-lib/verified_run.py /usr/bin/python3 /Users/alice/.claude/scripts/governance/destructive_action_guard.py'",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "case \"$(/usr/bin/id -u)\" in 501) ;; *) exit 0 ;; esac; exec /usr/bin/env -i HOME=/Users/alice USER=alice LOGNAME=alice SHELL=/bin/zsh LANG=en_US.UTF-8 TMPDIR=/var/folders/yy/exampletmpdirws2x00000000000gn/T/ PATH=/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin:/Users/alice/.local/bin ${CLAUDE_PROJECT_DIR+\"CLAUDE_PROJECT_DIR=$CLAUDE_PROJECT_DIR\"} /bin/sh -c '/usr/bin/python3 -I /usr/local/governance-lib/verified_run.py /usr/bin/python3 /Users/alice/.claude/scripts/governance/secret_output_guard.py'",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "case \"$(/usr/bin/id -u)\" in 501) ;; *) exit 0 ;; esac; exec /usr/bin/env -i HOME=/Users/alice USER=alice LOGNAME=alice SHELL=/bin/zsh LANG=en_US.UTF-8 TMPDIR=/var/folders/yy/exampletmpdirws2x00000000000gn/T/ PATH=/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin:/Users/alice/.local/bin ${CLAUDE_PROJECT_DIR+\"CLAUDE_PROJECT_DIR=$CLAUDE_PROJECT_DIR\"} /bin/sh -c '/usr/bin/python3 -I /usr/local/governance-lib/verified_run.py /usr/bin/python3 /Users/alice/.claude/scripts/governance/credential_write_guard.py'",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "case \"$(/usr/bin/id -u)\" in 501) ;; *) exit 0 ;; esac; exec /usr/bin/env -i HOME=/Users/alice USER=alice LOGNAME=alice SHELL=/bin/zsh LANG=en_US.UTF-8 TMPDIR=/var/folders/yy/exampletmpdirws2x00000000000gn/T/ PATH=/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin:/Users/alice/.local/bin ${CLAUDE_PROJECT_DIR+\"CLAUDE_PROJECT_DIR=$CLAUDE_PROJECT_DIR\"} /bin/sh -c '/usr/bin/python3 -I /usr/local/governance-lib/disable_all_hooks_tripwire.py'",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
+  "env": {
+    "SHELLOPTS": "",
+    "BASHOPTS": "",
+    "PS4": "",
+    "BASH_ENV": "",
+    "ENV": "",
+    "BASH_XTRACEFD": "",
+    "PROMPT_COMMAND": "",
+    "PYTHONPATH": "",
+    "PYTHONHOME": "",
+    "PYTHONSTARTUP": "",
+    "PYTHONUSERBASE": "",
+    "PYTHONINSPECT": "",
+    "PYTHONWARNINGS": "",
+    "PYTHONBREAKPOINT": "",
+    "PYTHONEXECUTABLE": "",
+    "DYLD_INSERT_LIBRARIES": "",
+    "DYLD_LIBRARY_PATH": "",
+    "DYLD_FRAMEWORK_PATH": "",
+    "DYLD_FALLBACK_LIBRARY_PATH": "",
+    "DYLD_FALLBACK_FRAMEWORK_PATH": "",
+    "LD_PRELOAD": "",
+    "LD_LIBRARY_PATH": "",
+    "NODE_OPTIONS": "",
+    "NODE_PATH": "",
+    "PERL5LIB": "",
+    "PERL5OPT": "",
+    "PERLLIB": "",
+    "RUBYOPT": "",
+    "RUBYLIB": "",
+    "DEVELOPER_DIR": ""
+  }
+}

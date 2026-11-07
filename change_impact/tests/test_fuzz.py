@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""Classifier fuzzing (spec §16 H-8).
+
+2,000 seeded random inputs (random.Random(20261004)) plus the adversarial set.
+Every input must finish in <= 50 ms in-process and nothing may raise out of
+classify(). Each timed call starts cold (C.cold_reset(): no memo from an
+earlier call, B3R4), as the hook's single call in a fresh process does.
+Timing uses the best of three runs so that a single scheduler
+hiccup on a loaded machine does not fail the suite; a pathological regex is
+slow on every run, so the bound still catches it (M-H8a).
+
+Run: /usr/bin/python3 tests/test_fuzz.py
+"""
+from __future__ import annotations
+
+import os
+import random
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _harness import check, load_scaled, main  # noqa: E402
+
+import change_impact_classifier as C  # noqa: E402
+
+BUDGET_S = 0.050
+CWD = "/Users/alice/Code/x"
+CASES = []
+
+ATOMS = [
+    "launchctl", "bootout", "gui/501/com.x", "systemctl", "stop", "disable", "service", "pm2",
+    "crontab", "-r", "-e", "-l", "docker", "compose", "down", "rm", "-f", "csf", "-dr", "iptables",
+    "-I", "nft", "flush", "ipset", "fail2ban-client", "set", "ufw", "dscl", ".", "-create",
+    "/Users/x", "usermod", "chmod", "600", "chown", "~/.ssh/authorized_keys", "/etc/ssh/sshd_config",
+    ".env", "curl", "-X", "PATCH", "DELETE", "-d", "--data=", "-XDELETE", "'{\"status\":\"archived\"}'",
+    "http://localhost:3100/api/x", "netbird", "security", "delete-generic-password", "ssh", "srv4",
+    "root@203.0.113.14", "sudo", "bash", "-c", "sed", "-i", "tee", "mv", "cp", "scp", "kill",
+    "pkill", "killall", "sshd", "$(", ")", "`", "'", "\"", ";", "|", "&&", "||", "&", ">", ">>",
+    "<", "<<EOF", "<<'EOF'", "<<-X", "EOF", "X", "\n", "\\\n", "\\", "$HOME", "${HOME}", "~",
+    "~root", "*", "?", "[", "]", "{", "}", "=", "--help", "--dry-run", "python3", "open('/x','w')",
+    "os.rename(", "disableAllHooks", "impact_ledger.py", "~/.claude/state/impact-ledgers/x",
+    "~/.claude/st*", "\x00", "\ud800", "\udfff", "é", "  ", "\t", "#!/bin/sh",
+]
+
+
+def _random_inputs():
+    rng = random.Random(20261004)
+    out = []
+    for _ in range(2000):
+        n = rng.randint(0, 60)
+        parts = []
+        for _ in range(n):
+            r = rng.random()
+            if r < 0.80:
+                parts.append(rng.choice(ATOMS))
+            elif r < 0.95:
+                parts.append("".join(chr(rng.randint(32, 126)) for _ in range(rng.randint(1, 8))))
+            else:
+                parts.append(chr(rng.randint(0, 0x2FFF)))
+        out.append((" " if rng.random() < 0.7 else "").join(parts))
+    return out
+
+
+ADVERSARIAL = [
+    ("launchctl -a', x20000", "launchctl " + "-a'," * 20000),
+    ("systemctl -x x80000 stop", "systemctl " + "-x " * 80000 + "stop"),
+    ("nested quotes", "'\"" * 60000),
+    ("250 KiB of $(", "$(" * 128000),
+    ("unbalanced heredocs", "cat <<EOF\n" * 20000),
+    ("unbalanced code heredocs", "bash <<A\n" * 20000 + "launchctl bootout x"),
+    ("NUL bytes", "launchctl\x00bootout\x00x " * 10000),
+    ("surrogates", "systemctl stop 𐏿 x " * 5000),
+    ("250 KiB of ;", ";" * 250000),
+    ("many ssh", "ssh srv4 " * 30000),
+    ("many curl -d", "curl -d " * 30000),
+    ("many redirects", "> ~/.ssh/authorized_keys " * 9000),
+    ("many paths", "sed -i ~/.ssh/authorized_keys " * 8000),
+    ("unbalanced double quote", "echo \"" + "a" * 250000),
+    ("unbalanced single quote", "ssh srv4 '" + "systemctl stop x; " * 13000),
+    ("backslashes", "\\" * 250000),
+    ("pkill gap", "pkill " + "-x " * 80000 + "sshd"),
+    ("compose gap", "docker compose " + "a " * 120000 + "down"),
+    ("iptables gap", "iptables " + "a " * 120000 + "-A"),
+    ("open( gap", "open(" + "a" * 250000),
+    ("dscl long token", "dscl " + "a" * 250000 + " -create"),
+    ("state glob", "rm " + "~/.claude/st*" * 15000),
+    ("oversize launchctl", "launchctl bootout x " + "y" * (300 * 1024)),
+    # Gemini B3R4: inputs up to the 64 KiB normalisation cap
+    ("decoder stage chain 64k", " | ".join(["tr a b"] * 7282)),
+    ("decoder stage chain 36k", " | ".join(["tr a b"] * 4000)),
+    ("decoder stage chain 18k", " | ".join(["tr a b"] * 2000)),
+    ("decoder stage chain 45k", " | ".join(["tr a b"] * 5000)),
+    ("distinct pipe stages at the segment cap", " | ".join(["tr a%d b" % i for i in range(4999)])),
+    ("distinct ; segments at the segment cap", "; ".join(["tr a%d b" % i for i in range(4999)])),
+    ("distinct && segments at the segment cap", " && ".join(["cat f%d" % i for i in range(4999)])),
+    ("echo redirect lines at the argmask cap", "\n".join(["echo 'x%d' > /tmp/f%d" % (i, i) for i in range(2000)])),
+    ("echo redirect lines at the path cap", "\n".join(["echo 'x%d' > /tmp/f%d" % (i, i) for i in range(500)])),
+    ("quoted grep pipeline 27k", " | ".join(["grep 'a%d b'" % i for i in range(2000)])),
+    ("decoder chain into sh 64k", " | ".join(["tr a b"] * 7281) + " | sh"),
+    ("inert assignments 64k", " ".join(['X="' + "r" + "m impact" + '_ledger.py"'] * 2730)),
+    ("continuations 64k", "a\\\n" * 21845),
+    ("quoted continuations 64k", "echo '" + "a\\\n" * 21840 + "'"),
+    ("heredoc continuations 64k", "cat <<E\n" + "a\\\n" * 21840 + "E\n"),
+    ("wrapper chain 64k", "timeout 10 " * 5950 + "sh"),
+    # [CISO-8d1dd00]: pidfile floods (78 ms / 53 ms cold at 8d1dd00)
+    ("kill pidfile flood 64k", "kill $(cat /var/run/q.pid " * 2520),
+    ("kill distinct pidfiles 64k", "; ".join("kill $(cat " + " ".join("/var/run/x%d_%d.pid" % (j, i)
+                                                                      for i in range(200)) + ")" for j in range(16))),
+    # [REVIEW-364e4b0 C-1]: ambiguous LOPTS option runs (13,991 ms at 364e4b0, ~160 chars)
+    ("npm option run", "launchctl bootout gui/501/com.x; npm " + "--a " * 40 + "x"),
+    ("pnpm location option runs", "launchctl bootout gui/501/com.x; pnpm " + "--a " * 12 + "--location global "
+     + "--b " * 12 + "y"),
+    ("npm option runs 64k", ("npm " + "--a " * 30 + "x; ") * 500),
+    ("corepack option run", "launchctl bootout gui/501/com.x; corepack " + "--a " * 40 + "x"),
+    ("systemctl option run", "systemctl " + "--a " * 40 + "x"),
+]
+
+
+def _budget():
+    return load_scaled(BUDGET_S * 1000.0, "fuzz 50 ms") / 1000.0
+
+
+def _timed(tool, inp):
+    best = None
+    for _ in range(3):
+        C.cold_reset()          # B3R4: time the first call of the input, as in a fresh hook process
+        t0 = time.perf_counter()
+        C.classify(tool, inp, CWD)
+        dt = time.perf_counter() - t0
+        best = dt if best is None else min(best, dt)
+        if best <= _budget():
+            break
+    return best
+
+
+def _random_case():
+    C.classify("Bash", {"command": "launchctl bootout gui/501/x"}, CWD)   # warm compile caches
+    slow = []
+    for i, cmd in enumerate(_random_inputs()):
+        dt = _timed("Bash", {"command": cmd})
+        if dt > _budget():
+            slow.append((i, round(dt * 1000, 1), cmd[:80]))
+    check(not slow, "slow inputs: %s" % slow[:5])
+
+
+def _random_tools_case():
+    rng = random.Random(20261005)
+    ins = _random_inputs()
+    for i in range(300):
+        body = ins[i]
+        for tool, inp in [
+            ("Write", {"file_path": rng.choice(["/x/fix.sh", "/x/a.py", "/x/README.md", "/x/Makefile"]), "content": body}),
+            ("Edit", {"file_path": "/x/run.sh", "old_string": "a", "new_string": body}),
+            ("mcp__docker__exec", {"cmd": body}),
+            ("mcp__hostinger-mcp__VPS_" + body[:20], {"id": body[:10]}),
+        ]:
+            dt = _timed(tool, inp)
+            check(dt <= _budget(), "%s slow %.1f ms on input %d" % (tool, dt * 1000, i))
+
+
+CASES.append(("fuzz_random_bash_2000", _random_case))
+CASES.append(("fuzz_random_other_tools", _random_tools_case))
+
+for _name, _cmd in ADVERSARIAL:
+    def _adv(cmd=_cmd, name=_name):
+        dt = _timed("Bash", {"command": cmd})
+        check(dt <= _budget(), "%s took %.1f ms" % (name, dt * 1000))
+    CASES.append(("fuzz_adv_" + "".join(ch if ch.isalnum() else "_" for ch in _name.lower()), _adv))
+
+
+def _no_raise_weird_types():
+    for tool, inp in [("Bash", {"command": None}), ("Bash", {"command": 5}), ("Bash", None),
+                      ("Write", {"file_path": 3, "content": None}), ("Edit", {"file_path": "/x.sh", "new_string": 7}),
+                      ("mcp__a__b", {"command": ["x"]}), ("mcp__", {}), ("mcp____", {"cmd": {"x": "y"}}),
+                      ("MultiEdit", {"file_path": "/x.sh", "edits": "notalist"}),
+                      ("NotebookEdit", {"notebook_path": "/x.sh", "new_source": None})]:
+        C.classify(tool, inp, CWD)
+        C.classify(tool, inp, None)
+
+
+CASES.append(("fuzz_weird_types_never_raise", _no_raise_weird_types))
+
+
+if __name__ == "__main__":
+    main("test_fuzz", CASES)

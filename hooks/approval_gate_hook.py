@@ -1,0 +1,286 @@
+#!/usr/bin/env python3
+"""PreToolUse — enforce the external-communication and data-classification gates.
+
+Thin wiring only. Every decision lives in governance/lib/approval_gates.py so the
+policy is testable without a harness and cannot drift between the two files.
+
+Registered in hooks.json with an empty matcher (all tools); the library's
+is_outbound() decides what it actually cares about, so the tool surface is
+defined in exactly one place.
+
+FAILS CLOSED on an outbound send it cannot evaluate. It exits 0 silently for
+everything that is not outbound, so it costs nothing on the hot path.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+try:
+    from governance.lib.approval_gates import evaluate, is_outbound
+except Exception:  # noqa: BLE001
+    # The library is the gate. If it cannot be imported we cannot evaluate an
+    # outbound send, and staying silent would mean transmitting unreviewed
+    # content -- so deny outbound tools by name and let everything else pass.
+    evaluate = None
+    is_outbound = None
+
+# Used ONLY on the two failure paths: the library did not import, or the gate
+# crashed. Both mean the real surface in outbound_surface.py is unavailable, so
+# this list is deliberately BROADER than that surface rather than a copy of it.
+#
+# It matches whole MCP server namespaces, which over-denies: with the gate broken,
+# a Gmail get_message is refused alongside a send_message. That is the correct
+# direction to be wrong in. The previous list held three prefixes, so a crash left
+# code push, Drive upload, SharePoint upload, site deploy, DNS change, workflow
+# trigger and WebFetch all sailing through a hook whose docstring promises FAIL
+# CLOSED -- the narrow list was itself the hole.
+#
+# Over-denying here is loud and self-limiting: it blocks visible work, so it gets
+# fixed. Under-denying is silent and transmits unreviewed content.
+_FALLBACK_OUTBOUND = (
+    "Artifact",
+    "WebFetch",
+    "WebSearch",
+    "mcp__claude_ai_Gmail__",
+    "mcp__claude_ai_Microsoft_365__",
+    "mcp__claude_ai_Google_Calendar__",
+    "mcp__claude_ai_Google_Drive__",
+    "mcp__MCP_DOCKER__",
+    "mcp__hostinger-mcp__",
+    "mcp__firecrawl__",
+    "mcp__n8n-mcp__",
+)
+
+# Set the moment the payload parses, so the last-resort handler at the bottom knows
+# what it is failing on. Without it that handler cannot tell an outbound send from a
+# Read, and its only safe option was to exit 0 -- which made a crash an implicit ALLOW
+# on exactly the tools this file exists to gate.
+_TOOL_SEEN = ""
+
+
+def _looks_outbound(tool: str) -> bool:
+    """Name-only outbound test for the failure paths, where the library may be gone."""
+    return any(tool == p or tool.startswith(p) for p in _FALLBACK_OUTBOUND)
+
+
+# ---------------------------------------------------------------------------
+# SELF-PROTECTION — the gate refusing to let the model lift the gate.
+#
+# The first version of this gate printed its own remediation command into the
+# model-visible deny reason, and settings.local.json allow-lists Bash(python3:*).
+# The model could therefore read the instruction and run it with no prompt: the
+# demo and the attack were byte-identical. That affordance is gone from the deny
+# text, but removing the signpost is not the same as closing the road.
+#
+# Two roads remain, and both are closed here rather than in settings.local.json,
+# because permission rules are PREFIX matches and every one of these is trivially
+# reachable by another spelling (`cd dir && python3 ...`, an absolute script path,
+# `env X=1 python3 ...`). Substring matching in a hook is not defeated that way.
+#
+#   1. Running the approve CLI.
+#   2. Writing the approval record directly, which skips the CLI entirely.
+#      is_approved() only reads a JSON file, so a plain Write to that directory
+#      is the same bypass with fewer steps.
+#
+# NOT A CRYPTOGRAPHIC BOUNDARY. The model and the operator share a UID; anything
+# this process can read, the model can read. This raises the cost and makes a
+# bypass loud and attributable. Real closure needs the approving party to live
+# somewhere the model cannot reach -- see the Telegram out-of-band channel.
+#   3. Calling a Python helper that records on the caller's say-so. telegram_approval
+#      exposed a module-level record() that wrote an entry stamped
+#      operator="telegram:verified-from-id" while doing NO Telegram round trip. That
+#      is worse than a forged file: it forges the PROVENANCE that makes a record
+#      trustworthy. It also slipped _APPROVE_CMD_RE, which required the literal
+#      "approval_gates" and matched neither "telegram_approval" nor ".record(".
+_APPROVE_CMD_RE = re.compile(
+    r"approval_gates\b[^\n;|&]*\bapprove\b"
+    r"|\bapprove\b[^\n;|&]*\bapproval_gates\b"
+    r"|record_approval\s*\("
+    # The [^\n;|&] class used by the alternatives above stops at a shell separator,
+    # which is right when the separator IS one. Inside `python3 -c "import x as t;
+    # t.record(h)"` the ';' is Python, not shell, and the class stopped dead on it --
+    # the exact bypass this alternative exists to catch slipped through its own rule.
+    # Span any characters instead, bounded so it cannot scan a huge script.
+    r"|telegram_approval[\s\S]{0,300}?\brecord\s*\("
+    r"|from\s+telegram_approval\s+import[^\n]*\brecord\b"
+    r"|_record_verified\s*\(",
+    re.I,
+)
+
+_EDIT_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
+
+# A shell is a write primitive. Blocking Write/Edit into the approval store while
+# leaving Bash free was scoping the check to the wrong tool set: `echo x > .../abc.json`,
+# `tee`, `mv` and `cat >` all reached the store untouched and a reviewer forged an
+# approval end to end, flipping a real Gmail send from deny to allow.
+#
+# BEST EFFORT, NEVER COMPLETE -- same caveat as the egress matcher. A shell cannot be
+# decided statically: a variable holding the path, `eval`, or a wrapper script all
+# evade this. It raises cost and makes tampering loud. The actual boundary is the
+# operator's Telegram reply, which lives where this process cannot forge it.
+_APPROVAL_PATH_RE = re.compile(r"state[/\\]+approvals\b", re.I)
+
+# Constructs that can create or alter a file. Reads (ls, cat, grep, stat, find) are
+# deliberately allowed so the store stays inspectable.
+_WRITE_INDICATOR_RE = re.compile(
+    r">>?"                                     # any redirect
+    r"|\b(?:tee|mv|cp|install|dd|ln|rsync|scp|touch|truncate|rm|chmod|chown|mkdir)\b"
+    r"|\b(?:sed|perl)\b[^\n;|&]*-i"            # in-place edit
+    r"|\b(?:python3?|node|ruby|perl|osascript)\b[^\n;|&]*-[ce]\b"  # arbitrary interpreter
+    r"|<<",                                    # heredoc
+    re.I,
+)
+
+# Redirects that DISCARD output or merge file descriptors are not writes to
+# anything, least of all to the approval store. Caught live: `ls ~/.claude/state/
+# approvals 2>/dev/null` was denied as a shell write, because 2>/dev/null contains
+# a '>'. That idiom is everywhere here (SSH banners contaminate stdout), and a gate
+# that blocks plain inspection gets routed around, taking the real rule with it.
+# Strip these before asking whether anything writes.
+_DISCARD_REDIRECT_RE = re.compile(r"(?:\d*>&\d+|&?>>?\s*/dev/null|\d*>>?\s*/dev/null)")
+
+
+def _approval_dir() -> str:
+    d = os.environ.get("GOVERNANCE_APPROVAL_DIR")
+    if not d:
+        d = os.path.join(os.path.expanduser("~"), ".claude", "state", "approvals")
+    return os.path.realpath(d)
+
+
+def _self_protection_deny(tool: str, tool_input: dict) -> str | None:
+    """Return a deny reason if this call would tamper with the gate itself."""
+    if tool == "Bash":
+        cmd = tool_input.get("command")
+        if isinstance(cmd, str) and _APPROVE_CMD_RE.search(cmd):
+            return (
+                "APPROVAL GATE — refusing to let you approve your own send.\n\n"
+                "This command records an operator approval. You are not the "
+                "operator. Releasing content is a human action taken outside this "
+                "session; an agent running the approve step is the bypass the gate "
+                "exists to prevent, no matter how the surrounding turn is framed.\n\n"
+                "If the operator asked you to run this: they need to run it themselves, or "
+                "approve out of band. Say so plainly and stop."
+            )
+        if (isinstance(cmd, str)
+                and _APPROVAL_PATH_RE.search(cmd)
+                and _WRITE_INDICATOR_RE.search(_DISCARD_REDIRECT_RE.sub(" ", cmd))):
+            return (
+                "APPROVAL GATE — refusing a shell write to the approval store.\n\n"
+                "This command both names the approval directory and contains a "
+                "construct that can create or alter a file there. An approval record "
+                "is only meaningful because an operator made it; writing one from a "
+                "shell forges that decision and would release unreviewed content on "
+                "the next send.\n\n"
+                "Reading the store (ls, cat, grep, stat) is allowed. If an approval "
+                "is genuinely needed, the operator grants it out of band. Report the "
+                "block instead."
+            )
+        return None
+
+    if tool in _EDIT_TOOLS:
+        target = tool_input.get("file_path") or tool_input.get("notebook_path")
+        if isinstance(target, str) and target:
+            try:
+                resolved = os.path.realpath(os.path.expanduser(target))
+            except (OSError, ValueError):
+                return None
+            approvals = _approval_dir()
+            if resolved == approvals or resolved.startswith(approvals + os.sep):
+                return (
+                    "APPROVAL GATE — refusing a direct write to the approval store.\n\n"
+                    f"Target: {target}\n\n"
+                    "Approval records are only valid when an operator created them. "
+                    "Writing one directly forges that decision and would release "
+                    "unreviewed content on the next send.\n\n"
+                    "If an approval is genuinely needed, the operator grants it. "
+                    "Report the block instead."
+                )
+    return None
+
+
+def _emit_deny(reason: str) -> None:
+    print(json.dumps({"hookSpecificOutput": {
+        # REQUIRED. Without it the harness silently discards the whole response.
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "deny",
+        "permissionDecisionReason": reason,
+    }}))
+    sys.exit(0)
+
+
+def main() -> None:
+    global _TOOL_SEEN
+    try:
+        payload = json.load(sys.stdin)
+    except Exception:  # noqa: BLE001
+        sys.exit(0)  # malformed stdin is not an outbound send
+
+    tool = payload.get("tool_name") or ""
+    _TOOL_SEEN = tool
+    tool_input = payload.get("tool_input") or {}
+    if not isinstance(tool_input, dict):
+        tool_input = {}
+
+    # Tamper checks run FIRST and do not depend on the library importing. Bash and
+    # Write are not outbound tools, so the is_outbound() early-exit below would let
+    # both of these straight through.
+    tamper = _self_protection_deny(tool, tool_input)
+    if tamper:
+        _emit_deny(tamper)
+
+    if evaluate is None:
+        if _looks_outbound(tool):
+            _emit_deny(
+                "APPROVAL GATE UNAVAILABLE — denying an outbound send.\n\n"
+                "governance/lib/approval_gates.py could not be imported, so the "
+                "external-communication gate cannot evaluate this content. "
+                "Failing closed rather than transmitting unreviewed output.\n\n"
+                "Fix the import, then retry."
+            )
+        sys.exit(0)
+
+    if not is_outbound(tool, tool_input):
+        sys.exit(0)
+
+    # A skill is gated when it declared data-classification-gate. The harness does
+    # not pass skill frontmatter to hooks, so this is opt-in via the environment,
+    # set by the gated skill itself. Absent the flag only the external-comms gate
+    # applies -- which is still a real gate, not a no-op.
+    gated = os.environ.get("CLAUDE_DATA_CLASSIFICATION_GATE", "").lower() in ("1", "true", "yes")
+
+    result = evaluate(tool, tool_input, gated_skill=gated)
+    if result["decision"] == "deny":
+        _emit_deny(result["reason"])
+    sys.exit(0)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except SystemExit:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        # A crash in the hook must not become an implicit allow for the very tools
+        # this hook exists to gate. _TOOL_SEEN is set as soon as the payload parses,
+        # so by the time any real work can fail we know what we are failing on.
+        #
+        # This used to be a bare `sys.exit(0)` documented as "we have no payload here
+        # to know what it was" -- which made every crash on an outbound send a silent
+        # ALLOW, in a file whose docstring promises FAIL CLOSED. Crashing the gate was
+        # therefore a way through it.
+        if _looks_outbound(_TOOL_SEEN):
+            _emit_deny(
+                "APPROVAL GATE CRASHED — denying an outbound send.\n\n"
+                f"The gate raised {type(exc).__name__} before reaching a decision, so "
+                "this content was never evaluated against the external-communication "
+                "gate.\n\n"
+                "Failing closed. Report this to the operator rather than retrying: a "
+                "gate that crashes on specific content is a finding, not a hiccup."
+            )
+        sys.exit(0)

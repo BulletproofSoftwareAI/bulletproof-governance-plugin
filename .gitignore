@@ -1,0 +1,45 @@
+# Runtime state (per-environment, never committed)
+state/audit.db
+state/audit.db-wal
+state/audit.db-shm
+state/audit-buffer.json
+state/audit-buffer.replaying
+state/active-manifests.json
+state/active-manifests.lock
+state/session-state.json
+state/manifests/*
+# The shipped top-level default (see the file header for why it must exist).
+!state/manifests/unknown.yaml
+state/memory-integrity-errors.log
+governance/state/
+
+# Python
+__pycache__/
+*.pyc
+*.egg-info/
+dist/
+build/
+
+# Environment
+.env
+.DS_Store
+state/fallback-events/
+state/*.bak.*
+
+# Revert backups written by the hardening scripts (harden-governance-ownership,
+# pin-governance-interpreters, build-governance-venv). Machine-local restore
+# points, specific to one host's applied state.
+*.bak-*
+
+# Operator overlay files (private estate data; installed beside the code, never committed)
+change_impact/estate.json
+guards/stop-gates.json
+guards/redact-globs.txt
+
+# Local virtualenvs and test caches
+.venv/
+venv/
+.pytest_cache/
+
+# Written into an old (<0.3.0) plugin root by the one-time state migration
+state/.migrated-to

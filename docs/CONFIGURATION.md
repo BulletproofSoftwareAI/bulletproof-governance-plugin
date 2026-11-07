@@ -1,0 +1,229 @@
+# Configuration — bulletproof-governance-plugin
+
+Everything here is optional: with no configuration the plugin runs its conservative
+default (two armed hooks, see [INSTALL.md](INSTALL.md)) against neutral built-in
+defaults. A template of every environment variable is in
+[`config/governance.env.example`](../config/governance.env.example) (placeholders only).
+
+Two kinds of configuration exist, on purpose:
+
+- **Environment variables** — for the plugin hooks and services, which run with your
+  session environment.
+- **Files beside the code** — for anything a *gate* reads. In hardened mode
+  ([HARDENED-MODE.md](HARDENED-MODE.md)) gates run under `env -i` from a root-owned
+  directory, so an environment variable could not reach them, and a config file a
+  session could edit would let the session switch the gate off. Gate config therefore
+  lives next to the gate and is installed with the same ownership as the code.
+  Operator files are gitignored (`change_impact/estate.json`, `guards/stop-gates.json`,
+  `guards/redact-globs.txt`); the repo ships only `*.example*` versions.
+
+## Where governance keeps its data
+
+Claude Code installs each plugin version into its own directory, so nothing the plugin
+writes may live there. Since 0.3.0 everything governance writes goes to one per-user
+**data directory**, resolved in this order (first match wins):
+
+1. `GOVERNANCE_DATA_DIR`, if set.
+2. `CLAUDE_PLUGIN_DATA`: the persistent directory Claude Code gives the plugin's hooks,
+   `~/.claude/plugins/data/governance-<marketplace>/`, kept across updates. Claude Code
+   deletes it when you uninstall the plugin from its last scope; `claude plugin uninstall
+   --keep-data` keeps it. Export the audit trail first if you need it after an uninstall,
+   or set `GOVERNANCE_DATA_DIR` (1.) to a directory outside `~/.claude/plugins/data/`.
+3. The same `plugins/data/governance-<marketplace>/` path, worked out from the plugin's
+   cache location, when a command or script runs without that variable (for example
+   `scripts/run-hitl-api.sh`).
+4. `${CLAUDE_CONFIG_DIR:-~/.claude}/governance/` (a git checkout, `--plugin-dir`).
+
+The bash wrappers (`hooks/lib/data-dir.sh`) and the Python side
+(`governance/lib/paths.py`) use the same order; `tests/test_data_dir.py` checks that
+they agree. `python -m governance.lib.paths` prints the directory in use.
+
+| Path in the data directory | Contents |
+|---|---|
+| `audit.db` (+ `-wal`, `-shm`) | Audit trail. `GOVERNANCE_AUDIT_DB` overrides this one file. |
+| `audit-buffer.json`, `active-manifests.json`, `session-state.json`, `audit.token` | Runtime state. |
+| `tool-tiers.yaml`, `host-allowlist.yaml`, `classification-patterns.yaml`, `security-config.yaml` | Your policy files. Copied once from the plugin's read-only templates in `state/`, then never overwritten, so your edits survive updates. A template that gains settings in a later release does not change your copy; compare it with the new template when you update. |
+| `manifests/` | Agent manifests; `unknown.yaml` is seeded from the template. |
+| `logs/` | Hook logs (`hook-wrapper.log`, `pre-tool-check-failopen.log`, `security-errors.log`, ...). |
+| `migrated/<plugin>-<version>/` | Untouched copies of the state found in older plugin directories, owner-only (0700/0600). An old install outside the cache is archived under its directory name; a second one with the same name gets `<name>-2`, and so on. |
+| `.migrated-from-plugin-root.json` | Migration record: sources, audit row counts, errors. |
+
+**Migration from 0.2.x and earlier.** Up to 0.2.0 this state lived inside the plugin
+directory (`state/`, `governance/state/`). The first time 0.3.0 runs it copies, once and
+under a lock: from the current plugin directory and from the older version directories
+Claude Code still keeps beside it (`plugins/cache/<marketplace>/governance/<version>/`,
+kept for 14 days after an update). Audit events from every old database are merged into
+the new one by their unique `event_id`, so nothing is counted twice; each policy file and
+manifest is taken from the newest old copy that has it. Nothing in the old directories
+is changed or deleted; each gets a `state/.migrated-to` note. `GOVERNANCE_LEGACY_ROOTS`
+(colon-separated plugin directories) replaces the automatic source list. To import an old
+install later, for example a hand-installed copy elsewhere on disk, run
+`python -m governance.lib.paths --migrate-from /path/to/old/governance`; repeating it is safe.
+Run it with no Claude Code session open on the old install: it copies a live database and
+then its `-wal` file without a lock, so a session writing to the old install meanwhile can
+leave the copy without its last writes.
+A source is known by its resolved path, so a relative, absolute or symlinked spelling of
+the same directory reuses its own `migrated/` folder.
+
+## Environment variables
+
+| Variable | Used by | Purpose | Default |
+|---|---|---|---|
+| `GOVERNANCE_DATA_DIR` | everything that writes state | Data directory (see above). | `CLAUDE_PLUGIN_DATA`, else `${CLAUDE_CONFIG_DIR:-~/.claude}/governance` |
+| `GOVERNANCE_AUDIT_DB` | audit bus, HITL API | Audit database file. | `<data dir>/audit.db` |
+| `GOVERNANCE_LEGACY_ROOTS` | first-run migration | Colon-separated old plugin directories to migrate from; empty = none. | automatic (current plugin dir + its sibling versions) |
+| `GOVERNANCE_DEBUG` | hook wrappers | `1` = print the informational notes (no Qdrant key, no venv) on every call instead of once per session. | unset |
+| `GOVERNANCE_PYTHON` | `hooks/hooks.json`, hook wrappers | Interpreter for the hooks; needs `requirements.txt` installed. | `python3` (approval gate); the wrappers use the first of `GOVERNANCE_PYTHON`, `/usr/local/governance-venv/bin/python3`, the `python3` on `PATH` and `/usr/bin/python3` that can import PyYAML |
+| `GOVERNANCE_WRAPPER_TRACE` | hook wrappers | Non-empty = append one line per call to `<data dir>/logs/hook-invocations.log` (also on when that dir holds `.trace-invocations`). | unset |
+| `CLAUDE_AGENT_ID` | `pre_tool_check.py` and the other hooks | Agent id the manifest is resolved for. | `unknown` |
+| `CLAUDE_DATA_CLASSIFICATION_GATE` | `hooks/approval_gate_hook.py` | `1`/`true`/`yes` = also run the third-party-data hard stop on outbound sends. Read from the hook's environment, so it must be in the environment Claude Code starts with and applies to the whole session; a skill cannot set it per skill. | unset (hard stop off) |
+| `GOVERNANCE_RESPONSIBLE_PERSON` | `hooks/post_tool_metrics.py` (not armed by default) | Responsible person recorded in audit attribution. | the human user id |
+| `GOVERNANCE_SECRETS_HELPER` | `hooks/pre_tool_*_wrapper.sh` | Bash file defining `vault_export_secrets NAME...`, sourced to resolve `QDRANT_API_KEY` when it is not already exported. Missing helper = hooks run without Qdrant (noted once per session on stderr and in `<data dir>/logs/hook-wrapper.log`). | `~/.claude/scripts/vault-env.sh` |
+| `QDRANT_API_KEY` | security modules, `scripts/create_security_collections.py` | Qdrant credential. qdrant-client sends it as the `api-key` request header, never in the URL, and no message in this repo logs it. Over a plain `http://` URL the header crosses the network (and any `HTTP_PROXY`) in clear, so use `https://` for a Qdrant that is not on this machine. | unset (security modules degrade) |
+| `QDRANT_URL` | security modules, `scripts/create_security_collections.py` | Qdrant URL. qdrant-client with a URL speaks REST, so point it at Qdrant's REST port. A URL that holds `user:password@` is refused (qdrant-client would drop the userinfo and connect without it): the security modules report Qdrant unavailable and the script exits 1, naming the URL without the password. Put the credential in `QDRANT_API_KEY`. | `http://localhost:6333` (until 0.3.3 the default was 6334, Qdrant's gRPC port; a `state/security-config.yaml` copied by an older version keeps `qdrant_url` at 6334 until you edit it) |
+| `SECURITY_CONFIG_PATH` | `security_config.py` | The security-config YAML. | `<data dir>/security-config.yaml` |
+| `GOVERNANCE_PLUGIN_DIR` | `scripts/verify-governance-venv.sh` | The plugin checkout to check. | the checkout the script ships in |
+| `MEMORY_ANOMALY_THRESHOLD`, `INJECTION_SIMILARITY_THRESHOLD`, `OLLAMA_URL`, `OLLAMA_MODEL` | `security_config.py` | Override the YAML values of the same names. An Ollama URL that holds `user:password@` is refused: nothing is sent, and the embedding is skipped with a warning that names the URL without the password. | the YAML (4.5, 0.85, `http://localhost:11434`, `nomic-embed-text`) |
+| `GUARDIAN_AUTONOMY_LEVEL` | `security_config.py` | Guardian autonomy level. | `SEMI_AUTONOMOUS` |
+| `FORENSIC_RETENTION_DAYS` | `qdrant_client.py` | Retention date stamped on forensic events. Nothing purges them. | `90` |
+| `IDENTITY_TOKEN_TTL_SECONDS`, `IDENTITY_ROTATION_INTERVAL` | `identity_lifecycle.py` | Ephemeral credential lifetime and rotation interval, in seconds. | `86400`, `3600` |
+| `SECURITY_JWT_SECRET`, `SECURITY_DASHBOARD_PORT` | `dashboard_api.py` (optional) | Dashboard JWT secret and port. | unset (no secret), `8101` |
+| `GOVERNANCE_PLUGIN_ROOT` | slash commands, `guards/telegram_approval.py` | Where to import the plugin code from. Since 0.3.0 it no longer decides where state is written. | slash commands: `${CLAUDE_PLUGIN_ROOT}`; `telegram_approval.py`: `~/.claude/plugins/local/governance` |
+| `GOVERNANCE_MANIFESTS_DIR` | `governance/lib/manifest.py` | Static agent manifests. | `<data dir>/manifests` |
+| `GOVERNANCE_AUDIT_REQUIRE_TOKEN` | audit bus | Enforce the service-token write gate. | advisory |
+| `GOVERNANCE_APPROVAL_DIR` | approval gate | Local approval receipts (audit only — never consulted for a decision). | `~/.claude/state/approvals` |
+| `GOVERNANCE_OBSERVED_LOG` | approval gate | Log of outbound calls in the observe tier. | `~/.claude/state/outbound-observed.log` |
+| `GOVERNANCE_BOT_TOKEN`, `GOVERNANCE_APPROVER_ID` | `guards/telegram_approval.py` | The bundled out-of-band approver (Telegram). **Off until both are set.** The approver id is the numeric Telegram user id whose button press counts as approval. | unset |
+| `GOVERNANCE_APPROVAL_BOT_ENV` | `guards/telegram_approval.py` | File (mode 600) holding the two values above. | `~/.claude/state/governance-approval-bot.env` |
+| `GOVERNANCE_TG_OFFSET` | `guards/telegram_approval.py` | getUpdates offset file; `<file>.used` beside it records the approvals already used. | `~/.claude/state/governance-tg-offset` |
+| `GOVERNANCE_PENDING_DIR` | `guards/telegram_approval.py` | One marker per requested digest (dedupes requests; never authority). | `~/.claude/state/approval-pending` |
+| `TELEGRAM_API_BASE` | `guards/telegram_approval.py` | API base URL (tests point it at a stub). The bot token goes in the URL path, as the Bot API requires, so keep this `https://`. A base that holds `user:password@` is refused: no request is sent, and the approval check reports not approved. | `https://api.telegram.org` |
+| `BPM_ENV_FILE` | `scripts/create_security_collections.py` | Env file holding `QDRANT_API_KEY`. | `~/.bulletproof-memory/.env` |
+| `AUDIT_INGEST_ENV_FILE` | `scripts/run-audit-ingest.sh` | Env file with the per-producer ingest HMAC secrets. | `~/.config/bulletproof-governance/audit-ingest.env` |
+| `STOP_GATES_CONFIG` | `guards/dead_end_gate.py`, `guards/open_ended_question_gate.py` | Alternate wording file (see below). | `stop-gates.json` beside the gate |
+| `DEAD_END_GATE_SKIP_HEADLESS`, `OPEN_ENDED_QUESTION_GATE_SKIP_HEADLESS` | the two Stop gates | `1` = pass through, for unattended/headless runs only. Set per process by the headless launcher, never in settings. | unset |
+
+Every other URL these components read from configuration follows the same rule: the Guardian
+webhook (`guardian.notification.webhook_url` in `security-config.yaml`) and the vendored
+notifier's `CONDUCTOR_NOTIFY_URL` (`~/.claude/conductor-notify.env`) are refused, with nothing
+sent, when they hold `user:password@`; the Guardian logs `Notification failed: … refused` and
+the notifier logs `REFUSED`, each naming the URL without the password. A token in a webhook's
+path is not userinfo and is sent as configured.
+
+How "holds `user:password@`" is judged, the same in every component above and in the vendored
+completion gate (`OLLAMA_URL`). The URL is read twice, and it is refused when either reading
+finds userinfo:
+
+- **Raw reading.** The URL is split as urllib and httpx split it:
+  - The authority is what follows leading control characters and spaces, the scheme and its
+    slashes, up to the first `/`, `?` or `#` of the URL as written.
+  - The authority holds userinfo when it contains `@` or a percent-encoded `@` (`%40`,
+    `%EF%BC%A0`, `%EF%B9%AB`, in any case). The userinfo runs to the last of them, so a
+    password that holds `@` or `:` is all userinfo.
+  - An `@` in the path, query or fragment is not userinfo. `https://hooks.example.com/team@x/…`
+    and `…/hook?to=ops@example.com` are used as configured and shown in full.
+  - Sometimes what is left is not `host[:port]`: a password holding an unencoded `/`, `?` or
+    `#` cut the authority short (`http://u:pa/ss@host/`), or it holds a control character or
+    a space. urllib drops tab, CR and LF before it splits, so `http:/<TAB>/u:pw@host/` has a
+    password for it. When an `@` follows such an authority, the URL is refused too, so it
+    fails closed.
+- **NFKC reading.** The same split runs on the NFKC form of the URL. There a compatibility
+  character becomes the ASCII character it stands for: `／` (U+FF0F) becomes `/`, `＃` becomes
+  `#`, `？` becomes `?`, `＠` becomes `@`, `：` becomes `:`, and `℅` (U+2105) becomes `c/o`.
+- **Non-ASCII authority.** An authority that holds any non-ASCII character in the URL as
+  written is refused, with or without a password. When a character in it becomes `/`, `?`,
+  `#`, `@` or `:` under NFKC, urllib raises with the authority in its error message and httpx
+  reads it unlike its NFKC form; refusing every non-ASCII authority keeps the rule simple and
+  closed. Write an IDN host in punycode (`xn--…`). Non-ASCII text in the path or query passes
+  the rule, but the urllib-based clients (the vendored completion gate, the Telegram approver and
+  the notifier shim) cannot send it and fail without sending anything; percent-encode such text.
+- **What a refused URL shows.** Messages name it without the userinfo. A refused URL that holds
+  any non-ASCII character shows only its scheme part (`http://<withheld: …>`), because the two
+  readings can cut it in different places.
+- **Backslash.** A `\` does not end the authority, as in urllib and httpx. A parser that does
+  stop at `\` reads an authority that is the start of this one, so it finds no userinfo that
+  this rule misses.
+- **Limits:**
+  - A double-encoded `%2540` is not a delimiter, because no parser decodes it in the
+    authority. `http://u:pa%2540host/` is used, and shown, exactly as written.
+  - A password whose unencoded `/`, `?` or `#` follows something that reads as a numeric
+    port (`http://u:123/x@host/`) is read as a path, as urllib and httpx read it.
+  - Neither limit matters if credentials stay out of URLs: Qdrant's key belongs in
+    `QDRANT_API_KEY`.
+
+The vendored completion gate, the embedding clients, Qdrant and the Guardian webhook never
+follow a redirect from these URLs: a 3xx answer is a failure, logged without its `Location`.
+
+## Approval gate and the approver
+
+`governance/lib/approval_gates.py` decides whether an outbound tool call may proceed.
+
+The approval files (receipts, the observed log, the bot env file, the Telegram offset and
+pending markers, and `approval-request-failures.log`) live under `~/.claude/state` whatever
+`CLAUDE_CONFIG_DIR` is set to; the variables above move them one at a time.
+
+- **Which tools** — one definition, `guards/outbound_surface.py`. `TIER_ENFORCE`
+  (`PUBLISH`, `MAIL`) is blocked until approved; every other outbound category is
+  only logged. Move a category between the tuples to change that.
+- **Who approves** — an out-of-band approver module. The gate loads
+  `~/.claude/scripts/governance/telegram_approval.py` if it exists (the hardened
+  install location), otherwise the bundled `guards/telegram_approval.py`. It is
+  deliberately *not* selectable by environment variable (a project `env` block could
+  otherwise point the gate at an approver that says yes to everything).
+- **Unconfigured means closed.** With no bot token/approver id the gate denies
+  enforced-tier sends and says why. To use the plugin without the approval gate,
+  remove its entry from `hooks/hooks.json` and bump the version (see HOW-TO-USE).
+
+## Change-impact gate: `change_impact/estate.json`
+
+The change-impact classifier names hosts and resolves remote home directories from an
+estate catalogue. The built-in default is a **synthetic example estate** (RFC 5737
+addresses, `example.com` names, account `alice`) — it is what the test suite runs
+against. Put your real catalogue in `estate.json` beside `change_impact_classifier.py`
+(copy [`change_impact/estate.example.json`](../change_impact/estate.example.json)):
+
+| Key | Meaning |
+|---|---|
+| `host_aliases` | address or hostname → short alias used in target ids (`systemd:<alias>:nginx.service`) |
+| `linux_fleet` | aliases that are Linux servers (remote homes from `linux_homes`) |
+| `alias_default_user` | alias → login user assumed when a command does not name one |
+| `linux_homes` | user → home on the Linux fleet |
+| `workstation_hosts` | aliases of macOS hosts (example: `workstation-2`); `~` on them resolves through `workstation_homes` |
+| `workstation_homes` | user → home on the `workstation_hosts` (example: `alice` → `/Users/alice`, `root` → `/var/root`) |
+| `mesh_prefix` | address prefix of your overlay/mesh network; such hosts become `mesh-<ip>` |
+| `vault_rel` | notes vault, relative to your home; `carried_forward` ledger entries must cite a note under `<vault>/Projects/` |
+| `operator_users` | account names that name no particular target (added to the classifier's generic words) |
+
+A malformed or unreadable file keeps the defaults. When installed root-owned, edit it
+with the same procedure as the gate code.
+
+## Opt-in guards
+
+See [guards/README.md](../guards/README.md) for registering each guard. Their files:
+
+| File (beside the guard) | Guard | Example |
+|---|---|---|
+| `stop-gates.json` | `dead_end_gate.py`, `open_ended_question_gate.py` — wording only: `operator_name`, `ask_tool`, `dead_end_rule`, `open_ended_rule`, `next_step_options`, `context_hint` | `guards/examples/stop-gates.example.json` |
+| `redact-globs.txt` | `redact-secrets.py` — extra files whose values are masked in command output | `guards/examples/redact-globs.example.txt` |
+| `~/.claude/ontology/estate.yaml` | `estate_constraint_gate.py` — your estate model (hosts, roles, constraints, probes) | `guards/examples/estate.example.yaml` |
+
+## Policy YAMLs (`state/`)
+
+Unchanged from earlier releases — see [ADMINISTRATOR.md](ADMINISTRATOR.md):
+`tool-tiers.yaml`, `host-allowlist.yaml` (**replace the examples with your own**),
+`classification-patterns.yaml`, `security-config.yaml`. `state/manifests/unknown.yaml`
+is the shipped manifest for the top-level session; without it an armed
+`pre_tool_check` would deny every tool.
+
+## Hardened mode host constants
+
+The optional root-owned layer names the governed account literally. Set it with
+`scripts/set-host-constants.py --user <you>`, which also re-pins the installers
+(`scripts/repin-installers.py`), then commit the result: the root installer verifies
+the committed files. See [HARDENED-MODE.md](HARDENED-MODE.md). The change-impact test
+suites read the configured account from the same constants, so they run unchanged on
+a tree configured for any account.
+
+---
+
+Apache-2.0 © 2026 bulletproofsoftware-ai. See [LICENSE](../LICENSE) and [NOTICE](../NOTICE).

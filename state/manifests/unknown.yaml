@@ -1,0 +1,22 @@
+# Default manifest for the TOP-LEVEL session (CLAUDE_AGENT_ID unset -> "unknown").
+#
+# Shipped, not generated: hooks/pre_tool_check.py falls back to this manifest when no
+# agent-specific manifest exists. Without it the fallback is DEFAULT_RESTRICTIVE_MANIFEST
+# (permitted_tools: []), and an armed pre_tool_check denies EVERY tool call -- a total
+# tool blockage on a fresh install. Delegations (Task/Agent) are still evaluated by the
+# trust broker against the TARGET agent's manifest.
+#
+# Tighten it for your environment (e.g. list tools explicitly), or add per-agent
+# manifests beside it as <agent_id>.yaml. See docs/ADMINISTRATOR.md.
+agent_id: unknown
+manifest_id: top-level-conductor
+manifest_version: "1.0.0"
+trust_level: 5
+data_classification: restricted
+permitted_tools:
+  - "*"
+permitted_delegations:
+  - "*"
+human_required: false
+max_autonomy_depth: 10
+max_delegation_count: 50

@@ -1,0 +1,20 @@
+{
+  "_comment": "Copy to change_impact/estate.json (or beside the installed gate) and replace with your own estate. Every key is optional; missing keys keep the built-in synthetic defaults. See docs/CONFIGURATION.md.",
+  "host_aliases": {
+    "203.0.113.11": "srv1",
+    "hosting.example.com": "srv1",
+    "203.0.113.12": "srv2",
+    "203.0.113.13": "srv3",
+    "203.0.113.14": "srv4",
+    "ops.example.com": "srv4",
+    "workstation-2.local": "workstation-2"
+  },
+  "linux_fleet": ["srv1", "srv2", "srv3", "srv4", "srv4m"],
+  "alias_default_user": {"srv1": "root", "srv2": "root", "srv3": "root", "srv4": "root", "srv4m": "root", "workstation-2": "alice"},
+  "linux_homes": {"root": "/root", "svcbot": "/opt/svcbot"},
+  "workstation_hosts": ["workstation-2"],
+  "workstation_homes": {"root": "/var/root", "alice": "/Users/alice"},
+  "mesh_prefix": "100.64.",
+  "vault_rel": "Documents/Notes",
+  "operator_users": ["alice"]
+}

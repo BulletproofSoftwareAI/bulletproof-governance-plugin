@@ -1,0 +1,73 @@
+# Opt-in guards
+
+Standalone Claude Code hook scripts that complement the plugin's own hooks. **None of
+them is armed by installing the plugin.** You register each one yourself, one at a
+time, in `~/.claude/settings.json` (or, in hardened mode, root-owned managed settings —
+see [docs/HARDENED-MODE.md](../docs/HARDENED-MODE.md)). Every guard but one is
+stdlib-only Python (3.9+), reads the hook JSON on stdin and prints a decision. The
+exception is `estate_constraint_gate.py`, which imports PyYAML and fails open without it:
+register it with an interpreter that has PyYAML (stock macOS `/usr/bin/python3` does not).
+
+| Guard | Event / matcher | What it does | Failure posture |
+|---|---|---|---|
+| `destructive_action_guard.py` | `PreToolUse` / `""` | Requires explicit operator confirmation before irreversible actions (recursive deletes, force pushes, `git add .`, dropping databases, VPS stop/firewall changes...). Override per call with `CONFIRMED_DESTRUCTIVE=1` after the operator confirms. Uses `text_masking.py`. | fail open |
+| `credential_write_guard.py` | `PreToolUse` / `Write\|Edit\|MultiEdit\|NotebookEdit` | Blocks a real-looking credential VALUE being written into a file; placeholders, `${VAR}` and `os.environ` lookups pass. | fail open |
+| `secret_output_guard.py` + `redact-secrets.py` | `PreToolUse` / `Bash` | Rewrites secret-touching commands (`cat .env`, `printenv TOKEN`, `docker inspect`...) so their output is piped through `redact-secrets.py`; denies shapes that cannot be wrapped (heredoc, background). The redactor masks known key shapes and the literal values of secret files (extend with `redact-globs.txt`). | fail open |
+| `self_kill_guard.py` | `PreToolUse` / `Bash` | Refuses `kill`/`pkill` that would signal the Claude Code process itself or its ancestors. | fail open |
+| `estate_constraint_gate.py` | `PreToolUse` / `Bash` and `Write\|Edit\|MultiEdit\|NotebookEdit` | Enforces a declarative estate model (`~/.claude/ontology/estate.yaml`): forbidden roles per host, required SSH port, placement of new services, expired credentials, rate limits, preconditions with cached probes, forbidden paths. See `examples/estate.example.yaml`; `--coverage` prints the rule map. | fail open |
+| `dead_end_gate.py` | `Stop` / `""` (timeout 30) | Blocks a turn that ends with work remaining and no selectable next step. Wording from `stop-gates.json`. Continuation turns are shadow-logged unless `DEAD_END_GATE_CONTINUATION_MODE=live`. | fail open, never loops |
+| `open_ended_question_gate.py` | `Stop` / `""` (timeout 30) | Blocks a turn that ends with an open-ended question instead of a choice list / `AskUserQuestion`. Wording from `stop-gates.json`. | fail open, never loops |
+| `telegram_approval.py` | (library + CLI) | The bundled out-of-band approver for the plugin's approval gate. Off until configured (`GOVERNANCE_BOT_TOKEN`, `GOVERNANCE_APPROVER_ID`; see [docs/CONFIGURATION.md](../docs/CONFIGURATION.md)). | unconfigured = gate stays closed |
+| `outbound_surface.py` | (library) | The one definition of which tools are outbound and which tier is enforced, imported by the approval gate. | — |
+
+Shared modules: `text_masking.py` (quote/markdown masking) and `_vendor/stop_chain.py`
+(the "did *this* gate already block in this chain?" walk the Stop gates use to avoid
+loops). `stop_chain.py` is **vendored** from the validation-gate project, which owns it;
+update it from there, not here.
+
+The change-impact gate (ledger-backed review of risky changes) lives in
+[`change_impact/`](../change_impact/) with its own spec in `change_impact/docs/spec.md`.
+
+## Registering a guard
+
+Use an absolute path to the guard. Example for the destructive-action guard and the
+two Stop gates in `~/.claude/settings.json`:
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {"matcher": "", "hooks": [
+        {"type": "command", "command": "/usr/bin/python3 /ABS/PATH/guards/destructive_action_guard.py", "timeout": 10}
+      ]}
+    ],
+    "Stop": [
+      {"matcher": "", "hooks": [
+        {"type": "command", "command": "/usr/bin/python3 /ABS/PATH/guards/dead_end_gate.py", "timeout": 30},
+        {"type": "command", "command": "/usr/bin/python3 /ABS/PATH/guards/open_ended_question_gate.py", "timeout": 30}
+      ]}
+    ]
+  }
+}
+```
+
+Arm one guard, open a fresh session, exercise ordinary tools, then arm the next.
+
+## Configuration files (beside the guard)
+
+| File | Read by | Example |
+|---|---|---|
+| `stop-gates.json` | the two Stop gates (or `STOP_GATES_CONFIG=<path>`) | `examples/stop-gates.example.json` |
+| `redact-globs.txt` | `redact-secrets.py` | `examples/redact-globs.example.txt` |
+| `~/.claude/ontology/estate.yaml` | `estate_constraint_gate.py` | `examples/estate.example.yaml` |
+
+These are your private data and are gitignored. When the guards are installed
+root-owned, install these files root-owned too, so a session cannot edit them.
+
+## Tests
+
+Each file in `tests/` is a plain script (exit 0 = pass). From the repo root, `pytest`
+runs them all via `tests/test_script_suites.py`, each under a scratch `HOME`;
+or run one directly, e.g. `python3 guards/tests/test_stop_gate_messages.py`.
+`GUARD=<path>` / `GATE_PATH=<path>` / `REDACTOR=<path>` point a suite at a staged copy
+before you install it.

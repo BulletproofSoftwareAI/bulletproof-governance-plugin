@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "governance"
+# Keep in sync with .claude-plugin/plugin.json (the version source for plugin updates),
+# plugin.json and .claude-plugin/marketplace.json. tests/test_version_sync.py enforces it.
+version = "0.3.4"
+description = "Claude Code agent governance framework"
+requires-python = ">=3.11"
+dependencies = ["pyyaml>=6.0"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["governance*"]
+
+[tool.pytest.ini_options]
+# guards/tests and change_impact/tests are plain-script suites (exit 0/1); pytest runs
+# them through tests/test_script_suites.py rather than collecting them directly.
+testpaths = ["tests", "scripts/tests"]

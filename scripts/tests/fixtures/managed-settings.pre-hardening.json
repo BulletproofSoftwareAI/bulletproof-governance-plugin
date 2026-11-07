@@ -1,0 +1,141 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ \"$(/usr/bin/id -u)\" = \"501\" ] || exit 0; /usr/bin/python3 -I /usr/local/governance-lib/disable_all_hooks_tripwire.py",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ \"$(/usr/bin/id -u)\" = \"501\" ] || exit 0; /usr/local/governance-lib/verified-run.sh /usr/bin/python3 /Users/alice/.claude/scripts/governance/destructive_action_guard.py",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ \"$(/usr/bin/id -u)\" = \"501\" ] || exit 0; /usr/local/governance-lib/verified-run.sh /usr/bin/python3 /Users/alice/.claude/scripts/governance/ssh-rate-guard.py",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "[ \"$(/usr/bin/id -u)\" = \"501\" ] || exit 0; /usr/local/governance-lib/verified-run.sh /usr/bin/python3 /Users/alice/.claude/scripts/governance/secret_output_guard.py",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "[ \"$(/usr/bin/id -u)\" = \"501\" ] || exit 0; PYTHONPATH=/usr/local/governance-lib /usr/local/governance-lib/verified-run.sh /usr/bin/python3 /Users/alice/.claude/scripts/governance/estate_constraint_gate.py"
+          }
+        ]
+      },
+      {
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ \"$(/usr/bin/id -u)\" = \"501\" ] || exit 0; /usr/local/governance-lib/verified-run.sh /usr/bin/python3 /Users/alice/.claude/scripts/governance/credential_write_guard.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "AskUserQuestion",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ \"$(/usr/bin/id -u)\" = \"501\" ] || exit 0; /usr/local/governance-lib/verified-run.sh /usr/bin/python3 /Users/alice/.claude/scripts/governance/decision_nudge.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ \"$(/usr/bin/id -u)\" = \"501\" ] || exit 0; /usr/bin/python3 -I /usr/local/governance-lib/disable_all_hooks_tripwire.py",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ \"$(/usr/bin/id -u)\" = \"501\" ] || exit 0; /bin/bash /Users/alice/.claude/scripts/session-warm-start.sh",
+            "timeout": 12
+          }
+        ]
+      },
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ \"$(/usr/bin/id -u)\" = \"501\" ] || exit 0; /usr/local/governance-lib/verified-run.sh /usr/bin/python3 /Users/alice/.claude/scripts/governance/orchestrator_session_context.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ \"$(/usr/bin/id -u)\" = \"501\" ] || exit 0; /usr/local/governance-lib/verified-run.sh /usr/bin/python3 /Users/alice/.claude/scripts/governance/open_ended_question_gate.py",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ \"$(/usr/bin/id -u)\" = \"501\" ] || exit 0; /usr/local/governance-lib/verified-run.sh /usr/bin/python3 /Users/alice/.claude/scripts/governance/dead_end_gate.py",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ \"$(/usr/bin/id -u)\" = \"501\" ] || exit 0; /usr/local/governance-lib/verified-run.sh /usr/bin/python3 /Users/alice/.claude/scripts/governance/completion_claim_gate.py",
+            "timeout": 90
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ \"$(/usr/bin/id -u)\" = \"501\" ] || exit 0; /usr/local/governance-lib/verified-run.sh /usr/bin/python3 /Users/alice/.claude/scripts/governance/subagent_completion_gate.py"
+          }
+        ]
+      }
+    ]
+  }
+}

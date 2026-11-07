@@ -1,0 +1,422 @@
+"""Approval gates — external communication and data classification.
+
+WHY THIS FILE EXISTS
+    Skills declared `data-classification-gate` and relied on an approval control
+    that no code enforced.
+
+    A documented control that does not exist is worse than an absent one: it is
+    trusted. This closes that gap.
+
+THE TWO GATES
+
+  1. EXTERNAL COMMUNICATION — anything leaving the machine (email, artifact,
+     webhook, outbound MCP send) must be reviewed by the operator, identified by
+     a SHA-256 of its exact content, and released by an explicit APPROVE or SEND
+     token. Because approval binds to the CONTENT HASH, editing the output after
+     approval invalidates it automatically — requirement 4 of the contract falls
+     out of the design rather than needing a separate check.
+
+  2. DATA CLASSIFICATION — third-party/affiliate/client data inside a gated skill
+     is a HARD STOP. No override, no token, no exceptions. This gate cannot be
+     satisfied; it can only be avoided by not processing that data.
+
+FAILURE POSTURE
+    These gates FAIL CLOSED. That is the opposite of the telemetry hooks in this
+    codebase, and it is deliberate: a broken redactor loses observability, a
+    broken approval gate sends unreviewed content to a third party. If this
+    module cannot make a decision, the answer is no.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import sys
+import time
+from pathlib import Path
+
+APPROVAL_DIR = Path(
+    os.environ.get(
+        "GOVERNANCE_APPROVAL_DIR",
+        str(Path.home() / ".claude" / "state" / "approvals"),
+    )
+)
+
+# Tools that transmit off this machine.
+#
+# This comment used to say the set was "kept in sync with the privacy guard's
+# OUTBOUND set". It was not. WebFetch was in that one and not this one, and both
+# stopped at email and Artifact -- so a GitHub push, a Drive upload, a website
+# deploy and a calendar invite were all invisible to both gates. A gate that
+# never sees the tool is not a gate.
+#
+# There is now ONE definition, outbound_surface.py, imported by every consumer. Drift is
+# structurally impossible rather than merely asked for. It ships in this plugin's guards/
+# directory; an installed copy in ~/.claude/scripts/governance (root-owned in hardened mode,
+# see docs/HARDENED-MODE.md) takes precedence because it is inserted ahead of the bundled one.
+_BUNDLED_GUARDS = Path(__file__).resolve().parents[2] / "guards"
+_SHARED_SURFACE = Path.home() / ".claude" / "scripts" / "governance"
+for _p in (_BUNDLED_GUARDS, _SHARED_SURFACE):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+try:
+    from outbound_surface import (
+        ARTIFACT_INBOUND as _INBOUND_ACTIONS,
+        OUTBOUND_RE,
+        enforcement_tier,
+        is_outbound,
+    )
+    SURFACE_SOURCE = "shared"
+except Exception:  # noqa: BLE001
+    # The shared module is the broader surface. Losing it must not silently
+    # narrow the gate to nothing, so fall back to the original set and treat
+    # everything it matches as enforced.
+    SURFACE_SOURCE = "fallback"
+    OUTBOUND_RE = re.compile(
+        r"""^(?:
+              Artifact
+            | WebFetch
+            | mcp__claude_ai_Gmail__(?:send_message|create_draft|update_draft|reply|forward)
+            | mcp__claude_ai_Microsoft_365__(?:outlook_send_mail|outlook_send_draft
+                |outlook_create_draft|outlook_update_draft|outlook_forward_mail
+                |outlook_create_reply_draft|outlook_create_reply_all_draft)
+            | mcp__.*__(?:send|post|publish|share|email|message)[a-z_]*
+          )$""",
+        re.X,
+    )
+    _INBOUND_ACTIONS = frozenset({"read", "list", "watch", "unwatch", "status",
+                                  "read_asset", "list_assets", "delete_asset"})
+
+    def is_outbound(tool_name, tool_input=None):  # noqa: D103
+        tool_input = tool_input if isinstance(tool_input, dict) else {}
+        if not OUTBOUND_RE.match(tool_name or ""):
+            return False
+        if tool_name == "Artifact":
+            return (tool_input.get("action") or "publish") not in _INBOUND_ACTIONS
+        return True
+
+    def enforcement_tier(tool_name):  # noqa: D103
+        return "enforce" if OUTBOUND_RE.match(tool_name or "") else None
+
+
+# Categories recognised as outbound but not yet BLOCKED are recorded here instead.
+# See outbound_surface.py: gating a git push or a deploy today would mean no push
+# and no deploy without an approval record, through an out-of-band channel that
+# does not exist yet. That is an outage, not a control. Observation first, so the
+# real volume is known before anything is switched to enforce.
+OBSERVED_LOG = Path(
+    os.environ.get("GOVERNANCE_OBSERVED_LOG",
+                   str(Path.home() / ".claude" / "state" / "outbound-observed.log"))
+)
+
+
+def _record_observation(tool_name: str, digest: str) -> None:
+    """Best-effort. An observation failing must never block a send."""
+    try:
+        OBSERVED_LOG.parent.mkdir(parents=True, exist_ok=True)
+        with OBSERVED_LOG.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({
+                "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                "tool": tool_name,
+                "sha256": digest,
+                "tier": "observe",
+            }) + "\n")
+    except OSError:
+        pass
+
+APPROVAL_TOKEN_RE = re.compile(r"\b(APPROVE|SEND)\b")
+
+# Phrases that indicate third-party data. Deliberately broad: this gate is a hard
+# stop, so a false positive costs a conversation and a false negative costs a
+# client's data.
+THIRD_PARTY_RE = re.compile(
+    r"\b(?:client|customer|affiliate|third[- ]party|vendor|counterparty|member\s+firm"
+    r"|policyholder|insured|patient|applicant|candidate)\b",
+    re.I,
+)
+
+
+def content_hash(text: str) -> str:
+    """SHA-256 of the exact bytes that would be transmitted."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def display_hash(digest: str) -> str:
+    """Group the digest so the secret redactor does not eat it.
+
+    A bare 64-char hex run matches redact-secrets.py's api-key shape, so the
+    operator would see `<redacted:api-key>` instead of the hash they are being
+    asked to approve — which would make the whole gate unusable through any
+    redacted stream.
+
+    Grouping into 16-char runs keeps every character while breaking the pattern.
+    normalize_hash() accepts either form, so nothing downstream cares.
+    """
+    d = normalize_hash(digest)
+    return "-".join(d[i:i + 16] for i in range(0, len(d), 16))
+
+
+def normalize_hash(digest: str) -> str:
+    """Accept grouped or bare form. Strips anything that is not a hex digit."""
+    return re.sub(r"[^0-9a-fA-F]", "", digest or "").lower()
+
+
+def collect_text(tool_input: dict, depth: int = 0) -> str:
+    """Every string in the payload, plus the contents of any file being sent."""
+    parts: list[str] = []
+
+    def walk(node, d=0):
+        if d > 12:
+            return
+        if isinstance(node, str):
+            parts.append(node)
+        elif isinstance(node, dict):
+            for v in node.values():
+                walk(v, d + 1)
+        elif isinstance(node, (list, tuple)):
+            for v in node:
+                walk(v, d + 1)
+
+    walk(tool_input)
+    fp = tool_input.get("file_path")
+    if isinstance(fp, str) and fp:
+        try:
+            parts.append(Path(fp).read_text(encoding="utf-8", errors="replace")[:2_000_000])
+        except OSError:
+            # Cannot read what we are about to send -> cannot approve it.
+            parts.append("\x00UNREADABLE_PAYLOAD\x00")
+    return "\n".join(parts)
+
+
+def _approval_path(digest: str) -> Path:
+    return APPROVAL_DIR / f"{normalize_hash(digest)}.json"
+
+
+def record_approval(digest: str, token: str, operator: str = "operator",
+                    note: str = "") -> dict:
+    """Persist an operator approval for one exact content hash.
+
+    Called by the operator-facing CLI, never by the model's own code path.
+    """
+    if not APPROVAL_TOKEN_RE.search(token or ""):
+        raise ValueError("approval requires an explicit APPROVE or SEND token")
+    APPROVAL_DIR.mkdir(parents=True, exist_ok=True)
+    digest = normalize_hash(digest)
+    entry = {
+        "content_sha256": digest,
+        "token": APPROVAL_TOKEN_RE.search(token).group(1),
+        "operator": operator,
+        "note": note[:500],
+        "approved_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+    }
+    _approval_path(digest).write_text(json.dumps(entry, indent=2, sort_keys=True))
+    return entry
+
+
+def _approver_path() -> Path:
+    """The out-of-band approver module: the installed copy if present, else the bundled one.
+
+    Deliberately NOT selectable by environment variable: a project ``env`` block could then
+    point the gate at a module that approves everything. The bundled approver is Telegram
+    (guards/telegram_approval.py); it is OFF until configured (bot token and approver id, see
+    docs/CONFIGURATION.md), and unconfigured means fail closed.
+    """
+    installed = _SHARED_SURFACE / "telegram_approval.py"
+    return installed if installed.is_file() else _BUNDLED_GUARDS / "telegram_approval.py"
+
+
+def _load_telegram():
+    """Import the out-of-band verifier. Its absence must fail CLOSED, never allow."""
+    import importlib.util  # noqa: PLC0415
+    p = _approver_path()
+    spec = importlib.util.spec_from_file_location("_gov_telegram", p)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def read_receipt(digest: str) -> dict | None:
+    """The local record, for AUDIT ONLY. Never consulted for a decision.
+
+    Kept so there is a readable history of what was released and when. It is not
+    evidence: the agent shares the operator's UID and can write this file, which is
+    exactly why is_approved() stopped reading it.
+    """
+    try:
+        return json.loads(_approval_path(digest).read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def is_approved(digest: str, wait: int = 0) -> tuple[bool, str]:
+    """Ask Telegram. Returns (approved, reason).
+
+    THIS USED TO READ A JSON FILE, so the approval was whatever the filesystem
+    said. A reviewer forged one end to end -- flipping a real Gmail send from deny
+    to allow -- because the agent runs as the same UID that owns the store.
+    Hardening the writers raised the cost and could never close it.
+
+    The proof is now Telegram reporting an approval whose from.id is the operator's, bound
+    to this exact content hash: the one assertion this machine cannot manufacture,
+    because it needs credentials on the operator's phone.
+
+    FAILS CLOSED on every failure mode -- no channel, unreachable, not yet
+    approved -- because the alternative is transmitting unreviewed content.
+    """
+    try:
+        tg = _load_telegram()
+    except Exception as exc:  # noqa: BLE001
+        return False, f"approval channel unavailable ({type(exc).__name__}); failing closed"
+    try:
+        return tg.verify_live(digest, wait=wait)
+    except getattr(tg, "NotConfigured", ()) as exc:
+        return False, f"approval channel not configured: {exc}"
+    except Exception as exc:  # noqa: BLE001
+        return False, f"approval check failed ({type(exc).__name__}); failing closed"
+
+
+def classify_third_party(text: str) -> str | None:
+    """Return the matched third-party indicator, or None."""
+    m = THIRD_PARTY_RE.search(text or "")
+    return m.group(0) if m else None
+
+
+def evaluate(tool_name: str, tool_input: dict, gated_skill: bool = False) -> dict:
+    """Decide. Returns {'decision': 'allow'|'deny', 'reason': str, 'sha256': str}.
+
+    Fails CLOSED: any internal error becomes a deny, because the alternative is
+    transmitting unreviewed content.
+    """
+    try:
+        if not is_outbound(tool_name, tool_input):
+            return {"decision": "allow", "reason": "not an outbound transmission",
+                    "sha256": ""}
+
+        text = collect_text(tool_input)
+        digest = content_hash(text)
+
+        # Newly-recognised outbound categories are recorded, not blocked, until an
+        # out-of-band approval channel exists. The data-classification gate below
+        # is exempt from staging: it is a hard stop with no approval path at all,
+        # so there is nothing to be blocked ON, and third-party data reaching a
+        # code host or a deploy is exactly as bad as it reaching an inbox.
+        tier = enforcement_tier(tool_name)
+        if tier == "observe" and not gated_skill:
+            _record_observation(tool_name, digest)
+            return {"decision": "allow", "sha256": digest,
+                    "reason": f"outbound ({tool_name}) recorded, not yet gated"}
+
+        if gated_skill:
+            hit = classify_third_party(text)
+            if hit:
+                return {
+                    "decision": "deny",
+                    "sha256": digest,
+                    "reason": (
+                        "DATA CLASSIFICATION GATE — HARD STOP.\n\n"
+                        f"Third-party data indicator found: {hit!r}\n\n"
+                        "If third-party data: HARD STOP. "
+                        "No override. No processing. No exceptions.\n\n"
+                        "This gate cannot be satisfied by an approval token. Do not "
+                        "process this content in a gated skill. Tell the operator "
+                        "plainly what was detected and stop."
+                    ),
+                }
+
+        approved, why = is_approved(digest)
+        if approved:
+            return {"decision": "allow", "sha256": digest,
+                    "reason": f"operator-approved content {digest[:16]} — {why}"}
+
+        # Put the request on the operator's phone so the block is actionable rather than a
+        # wall. Sending a request approves nothing; it only shows them the hash and
+        # an Approve button. Deduped per digest, so a retry does not send a second.
+        try:
+            asked = _load_telegram().ensure_requested(
+                digest, f"{tool_name} — outbound send")
+        except Exception:  # noqa: BLE001
+            asked = False
+
+        channel = ("An approval request with an Approve button is on the operator's "
+                   "Telegram. The operator taps it; you do not."
+                   if asked else
+                   "NO APPROVAL CHANNEL REACHED — the operator must be asked directly.")
+
+        return {
+            "decision": "deny",
+            "sha256": digest,
+            "reason": (
+                "EXTERNAL COMMUNICATION GATE — operator approval required.\n\n"
+                f"Tool:           {tool_name}\n"
+                f"Content SHA-256: {display_hash(digest)}\n"
+                f"Gate check:     {why}\n\n"
+                f"{channel}\n\n"
+                "This content has not been reviewed and released by the operator.\n\n"
+                "WHAT TO DO NOW:\n"
+                "  1. Show the operator the EXACT content that would be sent, and\n"
+                "     the hash above.\n"
+                "  2. STOP. Release is the operator's action, taken on their phone. You do not\n"
+                "     perform it, and you do not instruct yourself in how to.\n"
+                "  3. Once they have approved, retry the send UNCHANGED. The gate\n"
+                "     re-checks with Telegram on every attempt, so a retry after a\n"
+                "     genuine approval passes on its own.\n\n"
+                "Approval binds to this exact hash. Editing the content after "
+                "approval invalidates it and requires a fresh review — that is the "
+                "gate resetting, not a bug.\n\n"
+                "Writing a file, setting a variable, or running any command to "
+                "clear this gate cannot work: the decision is made by asking "
+                "Telegram, not by reading local state. Report the block instead."
+            ),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "decision": "deny",
+            "sha256": "",
+            "reason": (
+                "APPROVAL GATE FAILED CLOSED.\n\n"
+                f"The gate could not reach a decision: {exc}\n\n"
+                "Denying rather than transmitting unreviewed content."
+            ),
+        }
+
+
+def _cli(argv: list[str]) -> int:
+    import sys
+
+    if not argv:
+        print("usage: approval_gates.py {approve|check} ...", file=sys.stderr)
+        return 2
+    if argv[0] == "approve":
+        if len(argv) < 3:
+            print("usage: approval_gates.py approve <sha256> <APPROVE|SEND> [note]",
+                  file=sys.stderr)
+            return 2
+        try:
+            e = record_approval(argv[1], argv[2], note=" ".join(argv[3:]))
+        except ValueError as exc:
+            print(f"refused: {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps(e, indent=2))
+        return 0
+    if argv[0] == "check":
+        if len(argv) < 2:
+            print("usage: approval_gates.py check <sha256>", file=sys.stderr)
+            return 2
+        # Unpack. is_approved() returns a TUPLE now, and a non-empty tuple is
+        # truthy -- so `ok = is_approved(...)` printed APPROVED for everything,
+        # including content that was never approved. Caught by the suite the same
+        # minute it was written; it would have been a spectacular thing to ship in
+        # a file whose entire job is saying no.
+        ok, why = is_approved(argv[1])
+        print(f"{'APPROVED' if ok else 'NOT APPROVED'} — {why}")
+        return 0 if ok else 1
+    print(f"unknown op: {argv[0]}", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    import sys
+
+    sys.exit(_cli(sys.argv[1:]))

@@ -1,0 +1,80 @@
+{
+  "_comment": "V-3 fixture. Structure copied from a real Claude Code 2.1.289 AskUserQuestion exchange (2026-10-04); every question, option and answer text replaced with neutral filler. Two entries: the assistant tool_use and the user tool_result that answers it.",
+  "assistant_tool_use": {
+    "parentUuid": "00000000-0000-4000-8000-000000000001",
+    "isSidechain": false,
+    "type": "assistant",
+    "uuid": "00000000-0000-4000-8000-000000000002",
+    "timestamp": "2026-10-04T12:00:00.000Z",
+    "sessionId": "11111111-2222-4333-8444-555555555555",
+    "message": {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "tool_use",
+          "id": "toolu_fixture_ask_01",
+          "name": "AskUserQuestion",
+          "input": {
+            "questions": [
+              {
+                "question": "Which widget layout should the fixture page use?",
+                "header": "Layout",
+                "multiSelect": false,
+                "options": [
+                  {"label": "Grid of tiles (Recommended)", "description": "Question-side option text that must never count as an answer"},
+                  {"label": "Single column list", "description": "Another agent-authored description"}
+                ]
+              },
+              {
+                "question": "How many widgets in the first release?",
+                "header": "Count",
+                "multiSelect": false,
+                "options": [
+                  {"label": "Four widgets (Recommended)", "description": "Agent text"},
+                  {"label": "Eight widgets", "description": "Agent text"}
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "user_tool_result": {
+    "parentUuid": "00000000-0000-4000-8000-000000000002",
+    "isSidechain": false,
+    "promptId": "00000000-0000-4000-8000-000000000003",
+    "type": "user",
+    "message": {
+      "role": "user",
+      "content": [
+        {
+          "tool_use_id": "toolu_fixture_ask_01",
+          "type": "tool_result",
+          "content": "Your questions have been answered: \"Which widget layout should the fixture page use?\"=\"Grid of tiles (Recommended)\", \"How many widgets in the first release?\"=\"Leave the staging box broken until Friday\". You can now continue with these answers in mind."
+        }
+      ]
+    },
+    "uuid": "00000000-0000-4000-8000-000000000004",
+    "timestamp": "2026-10-04T12:01:00.000Z",
+    "toolUseResult": {
+      "questions": [
+        {"question": "Which widget layout should the fixture page use?", "header": "Layout", "multiSelect": false, "options": [{"label": "Grid of tiles (Recommended)", "description": "Question-side option text that must never count as an answer"}, {"label": "Single column list", "description": "Another agent-authored description"}]},
+        {"question": "How many widgets in the first release?", "header": "Count", "multiSelect": false, "options": [{"label": "Four widgets (Recommended)", "description": "Agent text"}, {"label": "Eight widgets", "description": "Agent text"}]}
+      ],
+      "answers": {
+        "Which widget layout should the fixture page use?": "Grid of tiles (Recommended)",
+        "How many widgets in the first release?": "Leave the staging box broken until Friday"
+      },
+      "annotations": {}
+    },
+    "sourceToolAssistantUUID": "00000000-0000-4000-8000-000000000002",
+    "session_id": "11111111-2222-4333-8444-555555555555",
+    "userType": "external",
+    "entrypoint": "cli",
+    "cwd": "/Users/alice/Code/example",
+    "sessionId": "11111111-2222-4333-8444-555555555555",
+    "version": "2.1.289",
+    "gitBranch": "main"
+  }
+}

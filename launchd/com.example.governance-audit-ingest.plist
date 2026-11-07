@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Example LaunchAgent for the governance audit-ingest receiver (optional).
+  Copy to ~/Library/LaunchAgents/, replace the Label prefix with your own reverse-DNS
+  name and /path/to/governance-plugin with your checkout, then
+  `launchctl bootstrap gui/$(id -u) <plist>`. See docs/audit-ingest-receiver.md.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.example.governance-audit-ingest</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>/path/to/governance-plugin/scripts/run-audit-ingest.sh</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key>
+  <dict><key>SuccessfulExit</key><false/><key>Crashed</key><true/></dict>
+  <key>ThrottleInterval</key><integer>15</integer>
+  <key>ProcessType</key><string>Background</string>
+  <key>StandardOutPath</key><string>/tmp/governance-audit-ingest.stdout.log</string>
+  <key>StandardErrorPath</key><string>/tmp/governance-audit-ingest.stderr.log</string>
+  <key>EnvironmentVariables</key>
+  <dict><key>PATH</key><string>/usr/bin:/bin:/usr/sbin:/sbin</string></dict>
+</dict>
+</plist>

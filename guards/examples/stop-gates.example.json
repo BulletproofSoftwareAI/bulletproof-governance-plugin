@@ -1,0 +1,9 @@
+{
+  "_comment": "Copy to guards/stop-gates.json (beside dead_end_gate.py / open_ended_question_gate.py), or point STOP_GATES_CONFIG at it. Changes block-message WORDING only, never a verdict.",
+  "operator_name": "Dana",
+  "ask_tool": "AskUserQuestion",
+  "dead_end_rule": "the no-dead-end rule in the team handbook",
+  "open_ended_rule": "the choices-not-questions rule in the team handbook",
+  "next_step_options": "continue the next open task / fix or verify what you just flagged / start a new session (say why) / stop here and park it",
+  "context_hint": "cite the relevant design doc first"
+}

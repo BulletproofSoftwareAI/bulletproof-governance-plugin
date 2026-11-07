@@ -1,0 +1,39 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # Full history lets scripts/tests/test_harden_gate_supersede.py cross-check its
+          # prior-patch fixture against every committed version of the vendored completion
+          # gate (only a shallow clone skips that case).
+          fetch-depth: 0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.11'
+      # Both files are compiled by pip-tools with --generate-hashes, so
+      # --require-hashes installs the exact artifacts recorded there and fails
+      # if any of them has been altered. Regenerate with:
+      #   docker run --rm -v "$PWD":/w -w /w python:3.11-slim sh -c \
+      #     'pip install pip-tools && pip-compile --generate-hashes \
+      #      --output-file=requirements.txt requirements.in'
+      # (run in the image CI uses, not on a dev machine — the hash set is
+      # resolved per platform).
+      - run: pip install --require-hashes -r requirements.txt
+      # Optional dashboard/HITL API deps (see docs/INSTALL.md) + the test
+      # runner, so the API modules import and their tests run in CI.
+      - run: pip install --require-hashes -r requirements-dev.txt
+      # The root installers refuse a file whose sha256 differs from their pin, so a stale
+      # pin fails here (scripts/tests/test_host_constants_repin.py checks the same).
+      - run: python3 scripts/repin-installers.py --check
+      - run: pytest

@@ -1,0 +1,164 @@
+# bulletproof-governance-plugin
+
+**An agent-governance framework for Claude Code: identity, trust, audit, policy, and memory governance.**
+
+![bulletproof-governance-plugin — overview](docs/media/infographic.png)
+
+`bulletproof-governance-plugin` adds a governance layer to Claude Code — agent identity
+manifests, a trust broker, an audit bus that only appends (by convention), a policy engine, and a memory
+governor that classifies and guards what gets written to memory. It installs as a
+Claude Code plugin with pre/post-tool hooks.
+
+> **Since 0.2.0** this plugin carries the production line: an external-communication
+> approval gate, a ledger-backed change-impact gate, opt-in guards, and the engines of
+> an optional root-owned hardened mode. See [CHANGELOG.md](CHANGELOG.md) — including
+> the upgrade notes — before updating.
+
+## What it does
+
+- **Identity manifests** — every agent has a declared manifest (kept in the data directory's `manifests/`)
+  defining its capabilities and permissions.
+- **Trust broker** — validates agent identity and brokers cross-agent trust.
+- **Audit bus** — audit log of governance-relevant events; the bus only appends
+  (`INSERT OR IGNORE`), but there is no trigger or hash chain to make it tamper-evident.
+- **Policy engine** — evaluates tool calls against policy (host allowlists, data
+  classification, approval gates).
+- **Memory governor** — classifies content (public/internal/…) and enforces rules
+  before memory writes.
+- **HITL API** — a human-in-the-loop review surface for gated actions.
+- **Approval gate** — outbound sends (Artifact publish, email) need the operator's
+  out-of-band approval of that exact content hash. Fails closed. The third-party-data
+  hard stop runs only when `CLAUDE_DATA_CLASSIFICATION_GATE=1` is in the environment
+  Claude Code starts with: it applies to the whole session, not per skill, because a
+  skill cannot set a hook's environment. ([CONFIGURATION.md](docs/CONFIGURATION.md#approval-gate-and-the-approver))
+- **Change-impact gate** — risky changes (keys, ssh, hooks/settings, launchd/systemd,
+  cron, firewall, destructive docker...) are denied until a ledger entry records what
+  depends on the target. ([change_impact/docs/spec.md](change_impact/docs/spec.md))
+- **Opt-in guards** — destructive-action, credential-write, secret-output redaction,
+  self-kill, estate-constraint, dead-end and open-ended-question gates you register
+  one at a time. ([guards/README.md](guards/README.md))
+
+### Two tiers
+
+| Tier | What | Install |
+|---|---|---|
+| **Plugin** (default) | Commands, libraries, the hooks in `hooks/hooks.json` | `claude plugin install` — no root |
+| **Hardened mode** (optional, macOS) | Gates run root-owned from managed settings through a verifying launcher, so the governed session cannot edit or disable them | Per-host sudo installers today; a generic installer is **proposed** in [docs/HARDENED-MODE.md](docs/HARDENED-MODE.md) |
+
+**Armed by default:** only the approval gate and the trust-broker pre-tool check. The
+pre-tool check needs an interpreter with PyYAML (it tries `GOVERNANCE_PYTHON`, the
+governance venv, the `python3` on your PATH, then `/usr/bin/python3`); with none it
+says once per session that it is not evaluating and lets tool calls through. The
+other hooks ship on disk but are not registered — arming every hook at once once
+blocked all tool calls. See [Arming more hooks](docs/HOW-TO-USE.md#arming-more-hooks).
+
+## Install (as a Claude Code plugin)
+
+```bash
+claude plugin marketplace add <path-or-URL-of-this-repo>
+claude plugin install governance@governance
+# later: claude plugin update governance@governance   (read CHANGELOG.md first)
+```
+
+> [!WARNING]
+> **`claude plugin uninstall` deletes the audit trail.** Claude Code removes the plugin's
+> data directory (`~/.claude/plugins/data/governance-<marketplace>/`, which holds
+> `audit.db`, the logs and your edited policy files) when you uninstall from the last
+> scope, and prints nothing about it. To keep it, uninstall with
+> `claude plugin uninstall --keep-data governance@<marketplace>`. To keep the audit trail
+> whatever happens to the plugin, set `GOVERNANCE_DATA_DIR` to a directory outside
+> `~/.claude/plugins/data/` in the environment Claude Code starts with. Set it before the
+> first session, or move the existing data directory there with no session running:
+> governance does not copy an existing data directory to a new location.
+
+The hooks self-register via `hooks/hooks.json`. Point `GOVERNANCE_PYTHON` at a Python
+3.11+ that has `requirements.txt` installed if the `python3` on your PATH does not
+(the approval gate runs `${GOVERNANCE_PYTHON:-python3}`; the pre-tool check wrapper
+tries the interpreters listed above and uses the first that can import PyYAML).
+Every setting is documented in [docs/CONFIGURATION.md](docs/CONFIGURATION.md); a
+placeholder template is in [config/](config/).
+
+## Configuration
+
+Since 0.3.0 the audit trail, the hook logs and your editable policy files live in a
+per-user **data directory** outside the plugin, so a plugin update keeps them: Claude
+Code's `${CLAUDE_PLUGIN_DATA}` (`~/.claude/plugins/data/governance-<marketplace>/`), or
+`${CLAUDE_CONFIG_DIR:-~/.claude}/governance/` for a git checkout. State left inside an
+older version's plugin directory is copied there once, automatically. Details and
+overrides: [docs/CONFIGURATION.md](docs/CONFIGURATION.md#where-governance-keeps-its-data).
+
+The plugin's `state/*.yaml` are read-only templates; on first run each is copied to the
+data directory, and that copy is the one to edit (updates never overwrite it):
+
+- **`host-allowlist.yaml`** — the network allowlist the policy engine enforces.
+  Ships with example entries; **replace with your own** servers/domains.
+- **`classification-patterns.yaml`** — data-classification patterns.
+- **`tool-tiers.yaml`**, **`security-config.yaml`** — tool tiers and monitor thresholds.
+- **`manifests/unknown.yaml`** — the shipped manifest for the top-level session;
+  add per-agent manifests beside it in the data directory.
+- **`change_impact/estate.json`**, **`guards/stop-gates.json`**, **`guards/redact-globs.txt`**
+  — your private estate/wording files, read from beside the code (examples ship as
+  `*.example.*`). See [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
+
+## Security collections
+
+`scripts/create_security_collections.py` provisions the Qdrant collections the
+governance layer uses. It reads `QDRANT_API_KEY` from the environment, else from the
+env file named by `BPM_ENV_FILE` (default `~/.bulletproof-memory/.env`), and connects to
+`QDRANT_URL` (default `http://localhost:6333`).
+
+## Development
+
+```bash
+python3.11 -m venv .venv
+.venv/bin/pip install --require-hashes -r requirements.txt -r requirements-dev.txt
+.venv/bin/pytest            # unit tests + guard suites + change-impact suites
+```
+
+Thirteen change-impact cases (ten in `change_impact/tests/test_root_scripts.py`, three in
+`test_build_settings_candidate.py`) exercise the installed hardened layer, or the live
+files, of the account the HOST CONSTANTS name. They print `SKIP` when that layer is not
+installed or another account runs them (a contributor checkout, CI); on the configured
+host itself a skip is a failure. The timing cases scale their bounds with the load average (capped at
+8x), so a very busy machine can still fail them.
+
+## Documentation
+
+- [docs/OVERVIEW.md](docs/OVERVIEW.md) — architecture and components
+- [docs/INSTALL.md](docs/INSTALL.md) — install and configuration
+- [docs/HOW-TO-USE.md](docs/HOW-TO-USE.md) — day-to-day usage and commands
+- [docs/ADMINISTRATOR.md](docs/ADMINISTRATOR.md) — operations and the HITL API
+- [docs/CONFIGURATION.md](docs/CONFIGURATION.md) — every environment variable and config file
+- [docs/HARDENED-MODE.md](docs/HARDENED-MODE.md) — the optional root-owned tier (proposed installer)
+- [guards/README.md](guards/README.md) — the opt-in guards
+- [docs/audit-ingest-receiver.md](docs/audit-ingest-receiver.md) — the audit-ingest receiver
+- [CHANGELOG.md](CHANGELOG.md) — releases and upgrade notes
+- [docs/SBOM.md](docs/SBOM.md) — software bill of materials (CycloneDX snapshot of the full lock, 2026-11-05)
+- [docs/scan/scan-report.md](docs/scan/scan-report.md) — security scan results. The "0 critical / 0 high" figure is from the
+  Code Hardener scan of 0.1.x on 2026-07-24 (scan `ae9709d8`). Current dependency result for 0.2.0, 2026-10-29:
+  trivy 0.69.1 reports 0 HIGH / 0 CRITICAL in both `requirements.txt` (after the certifi and urllib3 bumps) and
+  `requirements-dev.txt` (after the PyJWT 2.13.0 → 2.15.1 bump). The full 12-scanner Code Hardener scan has not been
+  re-run for 0.2.0. trivy's pip analyzer only reads files named `requirements.txt`, so a plain
+  `trivy fs --skip-dirs .venv .` silently skips `requirements-dev.txt`; scan each lock file as a copy:
+
+  ```bash
+  for f in requirements*.txt; do
+    d=$(mktemp -d); cp "$f" "$d/requirements.txt"
+    echo "== $f"; trivy fs --scanners vuln --severity HIGH,CRITICAL "$d"
+  done
+  ```
+
+## Media
+
+An explainer video, briefing doc, and [slide deck](media/bulletproof-governance-plugin-deck.pdf)
+(generated with NotebookLM from the docs above) live in [`media/`](media/). The overview infographic is
+`docs/media/infographic.png` (shown above). NotebookLM raster text may contain
+minor spelling artifacts.
+
+## Security
+
+See [SECURITY.md](SECURITY.md) for the vulnerability-reporting policy.
+
+## License
+
+Apache-2.0 © 2026 bulletproofsoftware-ai. See [LICENSE](LICENSE) and [NOTICE](NOTICE).

@@ -1,0 +1,22 @@
+{
+  "description": "Governance enforcement hooks. Conservative default: ONLY the external-communication / data-classification approval gate and the trust-broker pre-tool check are armed. The hooks left out, why, and how to arm them one at a time: docs/HOW-TO-USE.md (Arming more hooks).",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${GOVERNANCE_PYTHON:-python3}\" \"${CLAUDE_PLUGIN_ROOT}/hooks/approval_gate_hook.py\"",
+            "timeout": 180
+          },
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/pre_tool_check_wrapper.sh\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

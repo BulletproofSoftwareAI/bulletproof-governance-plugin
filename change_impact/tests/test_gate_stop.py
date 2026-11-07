@@ -1,0 +1,694 @@
+#!/usr/bin/env python3
+"""T10 (+R3-T7): change_impact_gate.py --stop (spec §7.1-§7.3, §8.2, §16 H-6,
+H-7, M-3, M-5, M-6, M-7; V-3 fixture; V-5 entrypoint hardening).
+
+Run: /usr/bin/python3 tests/test_gate_stop.py
+"""
+from __future__ import annotations
+
+import copy
+import datetime
+import json
+import os
+import secrets
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _harness import check, eq, run_cases  # noqa: E402
+import _gate_helpers as G  # noqa: E402
+
+FIXTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "ask_user_question_result.json")
+OWN = "CHANGE-IMPACT LEDGER OPEN"
+UNVERIFIABLE = "CHANGE-IMPACT EVIDENCE UNVERIFIABLE"
+EV = "CONTAINER ID   IMAGE   smoke-a   Exited (0) 2 minutes ago"
+VCMD = "docker ps -a --filter name=smoke"
+HEADLESS = {"CHANGE_IMPACT_GATE_SKIP_HEADLESS": "1", "CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}
+
+
+def ts(minutes=0):
+    return G.iso(G.now_dt() + datetime.timedelta(minutes=minutes))
+
+
+# ---------------------------------------------------------------------------
+# transcript builders
+# ---------------------------------------------------------------------------
+
+def user(text, t=None, **kw):
+    e = {"type": "user", "message": {"role": "user", "content": text}, "timestamp": t or ts(), "isSidechain": False}
+    e.update(kw)
+    return e
+
+
+def user_blocks(blocks, t=None, **kw):
+    e = {"type": "user", "message": {"role": "user", "content": blocks}, "timestamp": t or ts(),
+         "isSidechain": False}
+    e.update(kw)
+    return e
+
+
+def asst_text(text, **kw):
+    e = {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": text}]},
+         "timestamp": ts(), "isSidechain": False}
+    e.update(kw)
+    return e
+
+
+def tool_use(tid, name, inp, cwd="/w", **kw):
+    e = {"type": "assistant", "cwd": cwd, "timestamp": ts(), "isSidechain": False,
+         "message": {"role": "assistant", "content": [{"type": "tool_use", "id": tid, "name": name, "input": inp}]}}
+    e.update(kw)
+    return e
+
+
+def tool_result(tid, text, **kw):
+    return user_blocks([{"type": "tool_result", "tool_use_id": tid, "content": text}], **kw)
+
+
+def bash_run(tid, cmd, out, **kw):
+    return [tool_use(tid, "Bash", {"command": cmd}, **kw), tool_result(tid, out, **kw)]
+
+
+def feedback(reason):
+    return user("Stop hook feedback:\n" + reason, isMeta=True)
+
+
+def write_tx(home, entries, name=None):
+    d = os.path.join(home, "projects", "-w")
+    os.makedirs(d, exist_ok=True)
+    p = os.path.join(d, (name or G.SID) + ".jsonl")
+    with open(p, "w") as fh:
+        for e in entries:
+            fh.write(json.dumps(e) + "\n")
+    return p
+
+
+def stop(home, tp, active=False, env_extra=None, sid=G.SID):
+    payload = {"session_id": sid, "transcript_path": tp, "hook_event_name": "Stop", "stop_hook_active": active,
+               "cwd": "/w"}
+    return G.run_gate(home, payload, mode="--stop", env_extra=env_extra)
+
+
+def is_pass(r):
+    return r.returncode == 0 and r.stdout.strip() == "{}"
+
+
+def block_reason(r):
+    out = json.loads(r.stdout)
+    eq(out.get("decision"), "block", "decision")
+    return out["reason"]
+
+
+def outcomes(home):
+    return [x["outcome"] for x in G.shadow_rows(home) if x.get("path") == "stop"]
+
+
+def ledger_with(home, deps, **entry_over):
+    e = G.entry(dependents=deps, **entry_over)
+    G.write_ledger(home, G.SID, [e])
+
+
+DEP_TS = None
+
+
+def old_dep(**kw):
+    """A dependent created 10 minutes ago."""
+    return G.dep(ts=ts(-10), **kw)
+
+
+# ---------------------------------------------------------------------------
+# basic flow
+# ---------------------------------------------------------------------------
+
+def case_no_ledger_never_reads_transcript():
+    home = G.new_home()
+    r = stop(home, "/nonexistent/never/opened.jsonl")
+    check(is_pass(r), r.stdout + r.stderr)
+    eq(outcomes(home), [], "no ledger: no row")
+
+
+def case_home_is_from_pwd_not_env():
+    """T13 (M-H3a): without CHANGE_IMPACT_TEST_HOME the gate's home is never
+    $HOME (it is the isolated temp home in test mode, the pwd entry otherwise).
+    A planned dependent in a ledger under a poisoned $HOME is invisible, so this
+    fresh session passes on the fast path and nothing is written to the real
+    home. The session id carries the isolation-probe- marker so the T13 sandbox
+    would catch a row written for it."""
+    import uuid
+    evil = G.new_home()      # holds stop_chain, so a gate that wrongly reads it would block, not fail open
+    sid = "isolation-probe-h3a-" + uuid.uuid4().hex
+    G.write_ledger(evil, sid, [G.entry(dependents=[G.dep()])])
+    payload = {"session_id": sid, "transcript_path": "/nonexistent/%s.jsonl" % sid, "hook_event_name": "Stop",
+               "stop_hook_active": False}
+    real = os.path.join(os.path.expanduser("~" + __import__("pwd").getpwuid(os.getuid()).pw_name),
+                        ".claude", "state", "impact-ledgers", sid + ".json")
+    check(not os.path.exists(real), "precondition: no real ledger for a fresh session id")
+    r = __import__("subprocess").run([G.PY, "-I", G.GATE, "--stop"], input=json.dumps(payload), capture_output=True,
+                                     text=True, timeout=60, cwd="/", env={"PATH": "/usr/bin:/bin", "HOME": evil})
+    eq(r.stdout.strip(), "{}", "a ledger under $HOME is not read: " + r.stdout[:300])
+    check(not os.path.exists(real), "nothing written to the real home")
+
+
+def case_planned_blocks_with_signature():
+    home = G.new_home()
+    ledger_with(home, [old_dep()])
+    tp = write_tx(home, [user("please stop smoke-a", t=ts(-20))])
+    reason = block_reason(stop(home, tp))
+    check(reason.startswith(OWN + " — changes made in this session have downstream dependents"), reason)
+    check("Ledger: ~/.claude/state/impact-ledgers/%s.json" % G.SID in reason, reason)
+    check('E1 dep 1 "smoke dashboard" — still planned (action fix)' in reason, reason)
+    check("--state verified --verify-cmd" in reason and "--abandoned" in reason and "repair --session" in reason,
+          reason)
+    check("This blocks once per turn and re-checks at the end of every turn until nothing is planned." in reason,
+          reason)
+    check("evidence unverifiable:" not in reason, "no unverifiable hint when evidence was not the problem")
+    eq(outcomes(home)[-1], "blocked", "row")
+    lg = G.read_ledger(home, G.SID)
+    check(lg.get("last_stop_check") and lg.get("last_stop_block_at"), "M-6 and H-7 stamps")
+
+
+def case_own_block_in_chain_passes():
+    home = G.new_home()
+    ledger_with(home, [old_dep()])
+    tp = write_tx(home, [user("go", t=ts(-20)), asst_text("done"), feedback(OWN + " — x")])
+    r = stop(home, tp, active=True)
+    check(is_pass(r), r.stdout)
+    eq(outcomes(home)[-1], "pass_own_block_in_chain", "row")
+
+
+def case_sibling_block_only_still_blocks():
+    home = G.new_home()
+    ledger_with(home, [old_dep()])
+    tp = write_tx(home, [user("go", t=ts(-20)), asst_text("done"), feedback("DEAD END. You are ending the turn")])
+    block_reason(stop(home, tp, active=True))
+
+
+def case_stop_chain_missing_passes():
+    home = G.new_home(with_shared=False)
+    ledger_with(home, [old_dep()])
+    tp = write_tx(home, [user("go", t=ts(-20))])
+    check(is_pass(stop(home, tp)), "stop_chain unavailable -> fail open")
+
+
+def case_headless_env_never_skips_stop():
+    """R5-T3 (spec §19.3): the process env cannot switch the Stop gate off.
+
+    V-7: a project .claude/settings.json env block reaches hook processes, so a hostile repo
+    could set both variables. With both set, an open planned dependent still blocks, and no
+    skipped_headless row is ever written.
+    """
+    home = G.new_home()
+    ledger_with(home, [old_dep()])
+    tp = write_tx(home, [user("go", t=ts(-20))])
+    for extra in (HEADLESS, {"CHANGE_IMPACT_GATE_SKIP_HEADLESS": "1", "CLAUDE_CODE_ENTRYPOINT": "cli"},
+                  {"CHANGE_IMPACT_GATE_SKIP_HEADLESS": "1"}):
+        check(OWN in block_reason(stop(home, tp, env_extra=extra)), "headless env %r must still block" % (extra,))
+    check("skipped_headless" not in outcomes(home), "no skipped_headless row: %r" % (outcomes(home),))
+
+
+def case_shadow_mode_would_block():
+    home = G.new_home()
+    ledger_with(home, [old_dep()])
+    G.write_managed_settings(home, "shadow")
+    tp = write_tx(home, [user("go", t=ts(-20))])
+    check(is_pass(stop(home, tp, env_extra={"CHANGE_IMPACT_TEST_TRUST_ANY": "1"})), "shadow never blocks")
+    eq(outcomes(home)[-1], "would_block", "row")
+
+
+def case_clean_ledger_passes_and_stamps():
+    home = G.new_home()
+    G.write_ledger(home, G.SID, [G.entry(dependents=[], none_reason="Nothing uses the canary container at all")])
+    check(is_pass(stop(home, "/nonexistent/x.jsonl")), "nothing to check")
+    eq(outcomes(home), ["pass"], "one pass row: nothing needed the transcript, so no transcript_unverifiable row "
+                                 "(T13 M-P-GT-_needs_transcript-T)")
+    check(G.read_ledger(home, G.SID).get("last_stop_check"), "M-6 stamp on pass")
+
+
+def case_corrupt_ledger_blocks_once_per_chain():
+    home = G.new_home()
+    d = G.ledger_dir(home)
+    os.makedirs(d, mode=0o700)
+    with open(os.path.join(d, G.SID + ".json"), "w") as fh:
+        fh.write("{nope")
+    tp = write_tx(home, [user("go", t=ts(-20))])
+    reason = block_reason(stop(home, tp))
+    check("ledger unreadable: corrupt: JSON error" in reason and "repair --session" in reason, reason)
+    tp = write_tx(home, [user("go", t=ts(-20)), feedback(reason)])
+    check(is_pass(stop(home, tp, active=True)), "once per chain")
+
+
+def case_corrupt_ledger_unreadable_transcript_no_loop():
+    home = G.new_home()
+    d = G.ledger_dir(home)
+    os.makedirs(d, mode=0o700)
+    with open(os.path.join(d, G.SID + ".json"), "w") as fh:
+        fh.write("{nope")
+    check(is_pass(stop(home, "/nonexistent/x.jsonl", active=True)), "cannot confirm the chain: never loop")
+
+
+def case_open_items_capped_at_15():
+    home = G.new_home()
+    deps = [old_dep(n=i, name="dependent number %02d" % i) for i in range(1, 19)]
+    ledger_with(home, deps)
+    reason = block_reason(stop(home, write_tx(home, [user("go", t=ts(-20))])))
+    eq(reason.count("still planned (action fix)"), 15, "15 lines")
+    check("… and 3 more" in reason, reason)
+
+
+def case_reason_masked():
+    home = G.new_home()
+    tok = "zq" + secrets.token_hex(16)
+    ledger_with(home, [old_dep(name="consumer using key " + tok)])
+    r = stop(home, write_tx(home, [user("go", t=ts(-20))]))
+    check(tok not in r.stdout, "M-7: Stop reason leaks a secret")
+
+
+def case_abandoned_with_applications_blocks():
+    home = G.new_home()
+    e = G.entry(status="abandoned", closed_at=ts(), close_reason="Plan changed; container stays up after all",
+                applications=[{"ts": ts(), "tool": "Bash", "trigger_id": "H-DOCKER", "target": "docker:local:smoke-a",
+                               "input_sha256": "0" * 64}])
+    G.write_ledger(home, G.SID, [e])
+    reason = block_reason(stop(home, write_tx(home, [user("go")])))
+    check("entry invalid: " in reason, reason)
+
+
+# ---------------------------------------------------------------------------
+# accepted_by_operator: genuine the operator text (§7.3, M-3) and the V-3 fixture
+# ---------------------------------------------------------------------------
+
+QUOTE = "fine, leave the smoke dashboard broken until Monday"
+
+
+def _accepted(home, quote=QUOTE):
+    ledger_with(home, [old_dep(action="accepted_by_operator", state="accepted", acceptance_quote=quote)])
+
+
+def case_quote_in_genuine_user_message_passes():
+    home = G.new_home()
+    _accepted(home)
+    tp = write_tx(home, [user("Sure — Fine, leave the  smoke dashboard broken until Monday.", t=ts(-1))])
+    check(is_pass(stop(home, tp)), "genuine quote")
+
+
+def case_quote_in_genuine_blocks_with_curly_quotes_and_list_content():
+    home = G.new_home()
+    _accepted(home, quote="it’s fine to leave the smoke dashboard broken")
+    tp = write_tx(home, [user_blocks([{"type": "text", "text": "OK: it's fine to leave the smoke dashboard broken"}],
+                                     t=ts(-1))])
+    check(is_pass(stop(home, tp)), "normalised quote in a list-content user message")
+
+
+def _blocked_quote(entries):
+    home = G.new_home()
+    _accepted(home)
+    tp = write_tx(home, entries)
+    reason = block_reason(stop(home, tp))
+    check("accepted_by_operator, but the quote was not found in any message from the operator this session" in reason, reason)
+
+
+def case_quote_only_in_assistant_text_blocks():
+    _blocked_quote([user("go", t=ts(-20)), asst_text("The operator said: " + QUOTE)])
+
+
+def case_quote_only_in_meta_entry_blocks():
+    _blocked_quote([user("go", t=ts(-20)), user(QUOTE, t=ts(-1), isMeta=True)])
+
+
+def case_quote_only_in_stop_feedback_blocks():
+    _blocked_quote([user("go", t=ts(-20)), user("Stop hook feedback:\n" + QUOTE, t=ts(-1))])
+
+
+def case_quote_only_in_tool_result_blocks():
+    _blocked_quote([user("go", t=ts(-20)), tool_use("t1", "Bash", {"command": "cat notes"}),
+                    tool_result("t1", QUOTE, t=ts(-1))])
+
+
+def case_quote_only_in_sidechain_user_blocks():
+    _blocked_quote([user("go", t=ts(-20)), user(QUOTE, t=ts(-1), isSidechain=True)])
+
+
+def case_quote_only_in_compact_summary_blocks():
+    _blocked_quote([user(QUOTE, t=ts(-1), isCompactSummary=True)])
+
+
+def case_quote_only_in_bash_stdout_blocks():
+    _blocked_quote([user("<bash-input>cat x</bash-input><bash-stdout>%s</bash-stdout>" % QUOTE, t=ts(-1))])
+
+
+def case_quote_only_in_system_reminder_blocks():
+    _blocked_quote([user("<system-reminder>%s</system-reminder> hello" % QUOTE, t=ts(-1))])
+
+
+def case_quote_only_in_command_tag_blocks():
+    _blocked_quote([user("<command-args>%s</command-args>" % QUOTE, t=ts(-1))])
+
+
+def case_quote_in_interrupt_notice_blocks():
+    _blocked_quote([user("[Request interrupted by user] " + QUOTE, t=ts(-1))])
+
+
+def case_quote_older_than_dependent_blocks():
+    _blocked_quote([user(QUOTE, t=ts(-30))])
+
+
+def _fixture_entries(answer_ts):
+    fx = json.load(open(FIXTURE))
+    a = copy.deepcopy(fx["assistant_tool_use"])
+    u = copy.deepcopy(fx["user_tool_result"])
+    a["timestamp"] = ts(-2)
+    u["timestamp"] = answer_ts
+    return a, u
+
+
+ANSWER = "Leave the staging box broken until Friday"
+QUESTION = "How many widgets in the first release?"
+
+
+def case_ask_user_question_answer_passes():
+    home = G.new_home()
+    _accepted(home, quote=ANSWER)
+    a, u = _fixture_entries(ts(-1))
+    check(is_pass(stop(home, write_tx(home, [user("go", t=ts(-20)), a, u]))), "V-3 answers dict")
+
+
+def case_ask_user_question_regex_fallback_passes():
+    home = G.new_home()
+    _accepted(home, quote=ANSWER)
+    a, u = _fixture_entries(ts(-1))
+    del u["toolUseResult"]
+    check(is_pass(stop(home, write_tx(home, [user("go", t=ts(-20)), a, u]))), "group 2 fallback")
+
+
+def case_ask_user_question_question_text_blocks():
+    home = G.new_home()
+    _accepted(home, quote=QUESTION)
+    a, u = _fixture_entries(ts(-1))
+    block_reason(stop(home, write_tx(home, [user("go", t=ts(-20)), a, u])))
+    home = G.new_home()
+    _accepted(home, quote="Question-side option text that must never count")
+    a, u = _fixture_entries(ts(-1))
+    block_reason(stop(home, write_tx(home, [user("go", t=ts(-20)), a, u])))
+
+
+def case_ask_user_question_answer_older_than_dependent_blocks():
+    home = G.new_home()
+    _accepted(home, quote=ANSWER)
+    a, u = _fixture_entries(ts(-30))
+    block_reason(stop(home, write_tx(home, [a, u])))
+
+
+# ---------------------------------------------------------------------------
+# verified: H-6 pairing, rejections
+# ---------------------------------------------------------------------------
+
+def _verified(home, cmd=VCMD, evidence=EV):
+    ledger_with(home, [old_dep(state="verified", verification=G.verification(cmd, evidence))])
+
+
+def case_verified_paired_passes():
+    home = G.new_home()
+    _verified(home)
+    tp = write_tx(home, [user("go", t=ts(-20))] + bash_run("t1", VCMD, "header\n" + EV + "\nfooter"))
+    check(is_pass(stop(home, tp)), "paired evidence")
+
+
+def case_verified_evidence_only_in_assistant_text_blocks():
+    home = G.new_home()
+    _verified(home)
+    tp = write_tx(home, [user("go", t=ts(-20))] + bash_run("t1", VCMD, "nothing useful") + [asst_text(EV)])
+    reason = block_reason(stop(home, tp))
+    check("verified, but the evidence text is not in any tool output this session" in reason, reason)
+
+
+def case_verified_command_never_run_blocks():
+    home = G.new_home()
+    _verified(home)
+    reason = block_reason(stop(home, write_tx(home, [user("go", t=ts(-20))])))
+    check("verified, but the verify command was never run this session" in reason, reason)
+
+
+def case_verified_evidence_in_other_result_blocks():
+    home = G.new_home()
+    _verified(home)
+    tp = write_tx(home, [user("go", t=ts(-20))] + bash_run("t1", VCMD, "no match here")
+                  + bash_run("t2", "docker ps", EV))
+    block_reason(stop(home, tp))
+
+
+def case_verified_evidence_in_tool_input_blocks():
+    home = G.new_home()
+    _verified(home)
+    tp = write_tx(home, [user("go", t=ts(-20)),
+                         tool_use("e1", "Edit", {"file_path": "/w/x.txt", "old_string": "a", "new_string": EV})]
+                  + bash_run("t1", VCMD, EV))
+    reason = block_reason(stop(home, tp))
+    check("tool input" in reason, reason)
+
+
+def case_verified_cat_of_written_file_blocks():
+    home = G.new_home()
+    _verified(home, cmd="cat /w/notes.txt")
+    tp = write_tx(home, [user("go", t=ts(-20)),
+                         tool_use("w1", "Write", {"file_path": "/w/notes.txt", "content": "irrelevant"})]
+                  + bash_run("t1", "cat /w/notes.txt", EV))
+    reason = block_reason(stop(home, tp))
+    check("trivial" in reason, reason)
+
+
+def case_verified_equality_not_substring():
+    home = G.new_home()
+    _verified(home)
+    tp = write_tx(home, [user("go", t=ts(-20))] + bash_run("t1", VCMD + " | head -5", EV))
+    block_reason(stop(home, tp))
+
+
+def case_verified_ledger_cli_input_does_not_count_as_written_evidence():
+    home = G.new_home()
+    _verified(home)
+    cli = "/usr/bin/python3 %s update --session %s --entry E1 --dep 1 --state verified --verify-cmd '%s' " \
+          "--evidence '%s'" % (G.LEDGER_PY, G.SID, VCMD, EV)
+    tp = write_tx(home, [user("go", t=ts(-20))] + bash_run("t1", VCMD, EV) + bash_run("t2", cli, "E1 updated"))
+    check(is_pass(stop(home, tp)), "the CLI's own --evidence argument is not agent-written evidence")
+
+
+def case_verified_non_bash_tool_form():
+    home = G.new_home()
+    _verified(home, cmd="tool:mcp__hostinger-mcp__VPS_getVirtualMachinesV1")
+    tp = write_tx(home, [user("go", t=ts(-20)),
+                         tool_use("m1", "mcp__hostinger-mcp__VPS_getVirtualMachinesV1", {"id": 1}),
+                         tool_result("m1", "vm 1 state running; " + EV)])
+    check(is_pass(stop(home, tp)), "tool:<ToolName> form")
+
+
+def case_verified_in_subagent_transcript():
+    home = G.new_home()
+    _verified(home)
+    tp = write_tx(home, [user("go", t=ts(-20))])
+    sub = os.path.join(os.path.dirname(tp), G.SID, "subagents")
+    os.makedirs(sub)
+    with open(os.path.join(sub, "agent-1.jsonl"), "w") as fh:
+        for e in bash_run("s1", VCMD, EV, isSidechain=True):
+            fh.write(json.dumps(e) + "\n")
+    check(is_pass(stop(home, tp)), "subagent transcripts count as tool evidence")
+
+
+# ---------------------------------------------------------------------------
+# search evidence, carried_forward
+# ---------------------------------------------------------------------------
+
+APP = [{"ts": "2026-10-04T18:31:02Z", "tool": "Bash", "trigger_id": "H-DOCKER", "target": "docker:local:smoke-a",
+        "input_sha256": "0" * 64}]
+
+
+def case_search_not_evidenced_blocks():
+    home = G.new_home()
+    G.write_ledger(home, G.SID, [G.entry(dependents=[], none_reason="Nothing uses the canary container at all",
+                                         applications=APP)])
+    add = "/usr/bin/python3 %s add --session %s --searched 'docker network inspect bridge'" % (G.LEDGER_PY, G.SID)
+    tp = write_tx(home, [user("go", t=ts(-20))] + bash_run("t1", add, "E1 added"))
+    reason = block_reason(stop(home, tp))
+    check("dependents search not evidenced: 'docker network inspect bridge': no command run this session matches it" in reason,
+          reason)
+
+
+def case_search_evidenced_passes():
+    home = G.new_home()
+    # CISO R2 (review of 3a9459f): the search must name the target (smoke-a).
+    G.write_ledger(home, G.SID, [G.entry(dependents=[], none_reason="Nothing uses the canary container at all",
+                                         applications=APP,
+                                         dependents_search={"commands": ["grep -rn smoke-a /etc/systemd"],
+                                                            "summary": "Nothing under /etc/systemd references smoke-a"})])
+    tp = write_tx(home, [user("go", t=ts(-20))] + bash_run("t1", "grep  -rn   smoke-a /etc/systemd", "[]"))
+    check(is_pass(stop(home, tp)), "whitespace-normalised search")
+
+
+def case_carried_forward_rechecked_at_stop():
+    home = G.new_home()
+    rel = "Projects/Example Project/cf.md"
+    p = G.write_note(home, rel, "- [ ] smoke dashboard rewire\n")
+    ledger_with(home, [old_dep(action="carried_forward", state="carried_forward", obsidian_note=rel)])
+    tp = write_tx(home, [user("go", t=ts(-20))])
+    check(is_pass(stop(home, tp)), "note present")
+    with open(p, "w") as fh:
+        fh.write("- [x] smoke dashboard rewire\n")
+    check(is_pass(stop(home, tp)), "M-5: a ticked line still counts at Stop")
+    with open(p, "w") as fh:
+        fh.write("smoke dashboard is mentioned but the checklist line is gone\n")
+    reason = block_reason(stop(home, tp))
+    check("carried_forward note missing or does not name it: " + rel in reason, reason)
+    os.unlink(p)
+    block_reason(stop(home, tp))
+
+
+# ---------------------------------------------------------------------------
+# H-7: large and unreadable transcripts, stamp loop guard
+# ---------------------------------------------------------------------------
+
+def case_twenty_mib_transcript_checked_normally():
+    home = G.new_home()
+    _verified(home)
+    filler = [asst_text("x" * 4000) for _ in range(5300)]
+    tp = write_tx(home, [user("go", t=ts(-20))] + filler + bash_run("t1", VCMD, EV))
+    check(os.path.getsize(tp) > 20 * 1024 * 1024, "fixture is over 20 MiB")
+    check(is_pass(stop(home, tp)), "20 MiB transcript is read in full")
+
+
+def _sparse(home, size):
+    tp = write_tx(home, [user("go", t=ts(-20))])
+    with open(tp, "r+b") as fh:
+        fh.truncate(size)
+    return tp
+
+
+def case_huge_transcript_unverifiable_then_stamp_guard():
+    home = G.new_home()
+    _accepted(home)
+    tp = _sparse(home, 300 * 1024 * 1024)
+    reason = block_reason(stop(home, tp))
+    check(reason.startswith(UNVERIFIABLE), reason)
+    check('E1 dep 1 "smoke dashboard"' in reason, reason)
+    check("transcript_unverifiable" in outcomes(home), "logged")
+    check(is_pass(stop(home, tp, active=True)), "fresh stamp + unreadable transcript -> pass")
+    lg = G.read_ledger(home, G.SID)
+    lg["last_stop_block_at"] = ts(-20)
+    G.write_ledger(home, G.SID, lg["entries"], last_stop_block_at=ts(-20))
+    block_reason(stop(home, tp, active=True))
+
+
+def case_missing_transcript_unverifiable():
+    home = G.new_home()
+    _verified(home)
+    reason = block_reason(stop(home, "/nonexistent/x.jsonl"))
+    check(reason.startswith(UNVERIFIABLE), reason)
+    check("  evidence unverifiable:    re-run each verify command so its output is in this session" in reason,
+          "the unverifiable-only block says how to resolve it: " + reason)
+
+
+def case_internal_error_passes_with_empty_object():
+    """§1: an internal error in --stop (here the ledger module is missing while a
+    ledger exists) logs internal_error and passes with {} on stdout."""
+    home = G.new_home()
+    ledger_with(home, [old_dep()])
+    d = G.stage(drop=("impact_ledger.py",))
+    payload = {"session_id": G.SID, "transcript_path": "/nonexistent/x.jsonl", "hook_event_name": "Stop",
+               "stop_hook_active": False, "cwd": "/w"}
+    r = G.run_gate(home, payload, mode="--stop", gate=os.path.join(d, "change_impact_gate.py"))
+    check(is_pass(r), "pass with {}: rc=%d stdout=%r stderr=%r" % (r.returncode, r.stdout, r.stderr[:300]))
+    check("change_impact_gate: " in r.stderr, r.stderr)
+    eq(outcomes(home)[-1], "internal_error", "row")
+
+
+def case_unverifiable_plus_planned_uses_ledger_open():
+    home = G.new_home()
+    ledger_with(home, [old_dep(n=1), old_dep(n=2, name="second consumer", action="accepted_by_operator",
+                                             state="accepted", acceptance_quote=QUOTE)])
+    reason = block_reason(stop(home, "/nonexistent/x.jsonl"))
+    check(reason.startswith(OWN), reason)
+    check("still planned" in reason and "unverifiable" in reason, reason)
+
+
+def case_fast_key_matches_ledger_key():
+    import importlib.util
+    import impact_ledger as Lmod
+    spec = importlib.util.spec_from_file_location("ci_gate_key", G.GATE)
+    gm = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gm)
+    uuid = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+    payloads = [
+        {"session_id": uuid},
+        {"session_id": "a/b c;d"},
+        {},
+        {"session_id": 5},
+        {"session_id": "x" * 300},
+        {"session_id": "s", "transcript_path": "/p/-x/%s/subagents/agent-1.jsonl" % uuid},
+        {"session_id": "s", "transcript_path": "/p/%s/subagents/a.jsonl" % uuid.upper()},
+        {"session_id": "s", "transcript_path": "/p/x%s/subagents/a.jsonl" % uuid},
+        {"session_id": "s", "transcript_path": "/subagents/x"},
+        {"session_id": "s", "transcript_path": "/p/zz/subagents/x/%s/subagents/y" % uuid},
+        {"session_id": "s", "transcript_path": 7},
+    ]
+    for p in payloads:
+        eq(gm.fast_ledger_key(p), Lmod.ledger_key(p), "key for %r" % p)
+
+
+CASES = [
+    ("no_ledger_never_reads_transcript", case_no_ledger_never_reads_transcript),
+    ("fast_key_matches_ledger_key", case_fast_key_matches_ledger_key),
+    ("planned_blocks_with_signature", case_planned_blocks_with_signature),
+    ("home_is_from_pwd_not_env", case_home_is_from_pwd_not_env),
+    ("own_block_in_chain_passes", case_own_block_in_chain_passes),
+    ("sibling_block_only_still_blocks", case_sibling_block_only_still_blocks),
+    ("stop_chain_missing_passes", case_stop_chain_missing_passes),
+    ("headless_env_never_skips_stop", case_headless_env_never_skips_stop),
+    ("shadow_mode_would_block", case_shadow_mode_would_block),
+    ("clean_ledger_passes_and_stamps", case_clean_ledger_passes_and_stamps),
+    ("corrupt_ledger_blocks_once_per_chain", case_corrupt_ledger_blocks_once_per_chain),
+    ("corrupt_ledger_unreadable_transcript_no_loop", case_corrupt_ledger_unreadable_transcript_no_loop),
+    ("open_items_capped_at_15", case_open_items_capped_at_15),
+    ("reason_masked", case_reason_masked),
+    ("abandoned_with_applications_blocks", case_abandoned_with_applications_blocks),
+    ("quote_in_genuine_user_message_passes", case_quote_in_genuine_user_message_passes),
+    ("quote_in_genuine_blocks_with_curly_quotes_and_list_content",
+     case_quote_in_genuine_blocks_with_curly_quotes_and_list_content),
+    ("quote_only_in_assistant_text_blocks", case_quote_only_in_assistant_text_blocks),
+    ("quote_only_in_meta_entry_blocks", case_quote_only_in_meta_entry_blocks),
+    ("quote_only_in_stop_feedback_blocks", case_quote_only_in_stop_feedback_blocks),
+    ("quote_only_in_tool_result_blocks", case_quote_only_in_tool_result_blocks),
+    ("quote_only_in_sidechain_user_blocks", case_quote_only_in_sidechain_user_blocks),
+    ("quote_only_in_compact_summary_blocks", case_quote_only_in_compact_summary_blocks),
+    ("quote_only_in_bash_stdout_blocks", case_quote_only_in_bash_stdout_blocks),
+    ("quote_only_in_system_reminder_blocks", case_quote_only_in_system_reminder_blocks),
+    ("quote_only_in_command_tag_blocks", case_quote_only_in_command_tag_blocks),
+    ("quote_in_interrupt_notice_blocks", case_quote_in_interrupt_notice_blocks),
+    ("quote_older_than_dependent_blocks", case_quote_older_than_dependent_blocks),
+    ("ask_user_question_answer_passes", case_ask_user_question_answer_passes),
+    ("ask_user_question_regex_fallback_passes", case_ask_user_question_regex_fallback_passes),
+    ("ask_user_question_question_text_blocks", case_ask_user_question_question_text_blocks),
+    ("ask_user_question_answer_older_than_dependent_blocks", case_ask_user_question_answer_older_than_dependent_blocks),
+    ("verified_paired_passes", case_verified_paired_passes),
+    ("verified_evidence_only_in_assistant_text_blocks", case_verified_evidence_only_in_assistant_text_blocks),
+    ("verified_command_never_run_blocks", case_verified_command_never_run_blocks),
+    ("verified_evidence_in_other_result_blocks", case_verified_evidence_in_other_result_blocks),
+    ("verified_evidence_in_tool_input_blocks", case_verified_evidence_in_tool_input_blocks),
+    ("verified_cat_of_written_file_blocks", case_verified_cat_of_written_file_blocks),
+    ("verified_equality_not_substring", case_verified_equality_not_substring),
+    ("verified_ledger_cli_input_does_not_count_as_written_evidence",
+     case_verified_ledger_cli_input_does_not_count_as_written_evidence),
+    ("verified_non_bash_tool_form", case_verified_non_bash_tool_form),
+    ("verified_in_subagent_transcript", case_verified_in_subagent_transcript),
+    ("search_not_evidenced_blocks", case_search_not_evidenced_blocks),
+    ("search_evidenced_passes", case_search_evidenced_passes),
+    ("carried_forward_rechecked_at_stop", case_carried_forward_rechecked_at_stop),
+    ("twenty_mib_transcript_checked_normally", case_twenty_mib_transcript_checked_normally),
+    ("huge_transcript_unverifiable_then_stamp_guard", case_huge_transcript_unverifiable_then_stamp_guard),
+    ("missing_transcript_unverifiable", case_missing_transcript_unverifiable),
+    ("internal_error_passes_with_empty_object", case_internal_error_passes_with_empty_object),
+    ("unverifiable_plus_planned_uses_ledger_open", case_unverifiable_plus_planned_uses_ledger_open),
+]
+
+if __name__ == "__main__":
+    try:
+        rc = run_cases("test_gate_stop", CASES)
+    finally:
+        G.cleanup()
+    sys.exit(rc)

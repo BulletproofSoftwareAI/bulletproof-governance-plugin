@@ -1,0 +1,812 @@
+#!/usr/bin/env python3
+"""PreToolUse(Bash) guard: require explicit operator confirmation before any
+irreversible destructive action.
+
+WHY THIS EXISTS: an agent can read a DESCRIPTION of a thing ("that directory is
+a copy", "those are the old ones") as an instruction to destroy it. A description
+is not authorization. Instructions held in memory or in a prompt ("confirm before
+destructive actions") do not prevent this: they are advisory context the model can
+reason past. Only the harness can stop a tool call, so the rule lives here as a hook.
+
+CLOUD-SIDE OBJECTS. A filesystem/git/SQL/docker-shaped pattern list says nothing
+about a vendor CLI that deletes remote objects (`notebooklm delete`, `gh repo
+delete`, ...), and a path-based "everything it touches is scratch" exemption is
+meaningless for them: the target is not a path, so the absolute paths in the
+command say nothing about the blast radius. VENDOR_CLI_DESTRUCTIVE therefore lists
+those CLIs separately, and the scratch-path exemption never applies to them.
+
+WHY "deny" AND NOT "ask" (do not change without re-measuring):
+The goal is a confirmation prompt rather than a wall, but under some permission
+modes Claude Code auto-approves a hook's permissionDecision="ask": the command runs
+with no prompt, while "deny" is enforced. An "ask" that silently passes is worse
+than useless -- it reads like a gate in source and is a no-op at runtime. So "deny"
+is the mechanism and the confirmation happens in CONVERSATION: the assistant hits
+this wall, explains in plain language what would be destroyed and how much, the
+operator answers, and only then does the assistant re-issue with the override
+token. See ask() for the re-measurement procedure.
+
+MATCHER: settings.json invokes this on matcher "" -- EVERY tool call.
+A narrower matcher (a tool-NAME regex such as
+`.*(delete|forget|prune|recreate|restore|reset|revoke|trash).*`) would be a
+pre-filter duplicating MCP_DESTRUCTIVE below, and it would silently drop every
+destructive tool whose name lacks one of those verbs -- syncFirewall,
+stopVirtualMachine, setRootPassword, updateDNSRecords, updateDomainNameservers and
+others would never reach this guard. The dict below is the single source of truth.
+The guard is a short Python process per tool call.
+
+DESIGN NOTES
+  - Fails OPEN on any parser error: a broken guard must never wedge the session.
+  - Denies rather than warns. A warning is another thing that can be reasoned past.
+  - Scoped to genuinely irreversible operations. Ordinary `rm file.txt`, and
+    anything under the session scratchpad / OS temp, are allowed so normal work
+    is not gated into uselessness.
+  - Read-only commands that merely MENTION a dangerous pattern (grep 'rm -rf',
+    echo, a comment, a --help) are allowed; the pattern must be the command.
+  - The operator can always run the command themselves, or tell the assistant to
+    proceed, after which the assistant re-issues it with the override token.
+
+OVERRIDE
+  Prefix the command with the token below once the operator has confirmed IN
+  PLAIN LANGUAGE what will be destroyed:
+      CONFIRMED_DESTRUCTIVE=1 rm -rf /path/to/thing
+  The token is deliberately verbose and un-guessable-by-habit so it cannot be
+  added reflexively without the assistant noticing it is asserting consent.
+"""
+
+import json
+import os
+import re
+import shlex
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+OVERRIDE_TOKEN = "CONFIRMED_DESTRUCTIVE=1"
+
+# ---------------------------------------------------------------- MCP tools --
+# Non-Bash tools whose effect is irreversible. Bash is pattern-matched below;
+# these are matched on tool NAME, because the danger is the operation itself
+# rather than any argument. Matched case-insensitively as a substring of the
+# fully-qualified tool name (e.g. "mcp__claude-memory__memory_forget").
+#
+# The override for these is a confirmation phrase in the tool's own arguments is
+# NOT possible, so instead the assistant must ask, then the operator answers, and
+# the assistant sets CONFIRMED_DESTRUCTIVE in the environment for the session --
+# see ENV_OVERRIDE below. Deliberately harder than the Bash path: these tools hit
+# live infrastructure (DNS, VPS, mailboxes, calendars) where "undo" often does
+# not exist at all.
+ENV_OVERRIDE = "CLAUDE_CONFIRMED_DESTRUCTIVE"
+
+# ------------------------------------------------------- memory curation --
+# EXCEPTION (routine memory curation): memory_forget was matched on tool
+# NAME alone, so EVERY call was denied -- including mode="search", which deletes
+# nothing, and confirm=false, which the server treats as a no-op. That made
+# routine memory hygiene (/remember reconciling a stale memory, /memory-review
+# pruning) impossible without a session-wide override, which is a far blunter
+# instrument than the operation deserves.
+#
+# The carve-out is deliberately narrow. What makes a memory delete safe is not
+# "it's only memory" -- it is that the BLAST RADIUS IS VISIBLE IN THE ARGUMENTS.
+# An explicit list of N ids is auditable before the call; a query-driven delete
+# is not, because the match set is computed server-side and could be anything.
+# That is the bulk-delete failure mode (each call looks ordinary; the count is
+# invisible), so query-driven deletes stay gated.
+#
+# ALLOWED without confirmation:
+#   - mode="search"            -- read-only, finds candidates, deletes nothing
+#   - confirm is not true      -- server no-ops; nothing is destroyed
+#   - mode="delete" with an explicit memory_ids list of <= MEMORY_MAX_IDS
+# STILL GATED:
+#   - mode="delete" driven by `query` with no explicit ids (invisible count)
+#   - explicit id lists longer than MEMORY_MAX_IDS (bulk by any other name)
+#   - memory_prune (bulk by definition -- there is no small-N form of it)
+MEMORY_CURATION_TOOL = "memory_forget"
+MEMORY_MAX_IDS = 5
+
+# UNATTENDED-CHILD AUDIT. The carve-out above is
+# sound for an interactive session: the operator sees the call and its <=5 ids go by.
+# The session-remember SessionEnd child is different -- it is an unattended
+# agent acting on a digest of arbitrary conversation text, with NO operator
+# watching, and it legitimately needs memory_forget to supersede stale
+# memories. Blocking it would degrade reconciliation to append-only.
+#
+# So the carve-out STAYS and every delete it permits inside that child is
+# recorded instead. This does not prevent a bad delete; it makes the blast
+# radius visible after the fact, which is the same bargain the carve-out
+# itself makes (auditable arguments over prohibition).
+CHILD_ENV = "CLAUDE_REMEMBER_CHILD"
+CURATION_AUDIT_LOG = Path.home() / ".claude" / "state" / "memory-forget-review.jsonl"
+
+
+def record_child_curation(tool, tool_input):
+    """Append a permitted unattended memory_forget to the review queue.
+
+    Only fires for calls that actually destroy something (mode=delete AND
+    confirm=true) inside the session-remember child. Best effort: an audit
+    write must never be able to block a tool call.
+    """
+    if not os.environ.get(CHILD_ENV):
+        return
+    if not isinstance(tool_input, dict):
+        return
+    if str(tool_input.get("mode") or "").strip().lower() != "delete":
+        return
+    if tool_input.get("confirm") is not True:
+        return
+    try:
+        CURATION_AUDIT_LOG.parent.mkdir(parents=True, exist_ok=True)
+        entry = {
+            "ts": datetime.now(timezone.utc).isoformat(),
+            "tool": tool,
+            "memory_ids": tool_input.get("memory_ids"),
+            "query": tool_input.get("query"),
+            # CLAUDE_SESSION_ID is not present in a child process's env, which
+            # would record session_id null and make the row untraceable to a run.
+            # A caller that spawns one passes the parent id explicitly in
+            # CLAUDE_REMEMBER_PARENT_SESSION; CLAUDE_SESSION_ID stays the fallback.
+            "session_id": (
+                os.environ.get("CLAUDE_REMEMBER_PARENT_SESSION")
+                or os.environ.get("CLAUDE_SESSION_ID")
+            ),
+        }
+        fd = os.open(
+            str(CURATION_AUDIT_LOG),
+            os.O_WRONLY | os.O_CREAT | os.O_APPEND,
+            0o600,
+        )
+        with os.fdopen(fd, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry) + "\n")
+    except Exception:
+        pass
+
+MCP_DESTRUCTIVE = {
+    # memory -- deleting these destroys durable context, not just data
+    "memory_forget": "permanently delete stored memories",
+    "memory_prune": "bulk-prune stored memories",
+    # notes / files
+    "obsidian_delete_file": "delete a file from the Obsidian vault",
+    "delete_file": "delete a file from a GitHub repository",
+    "sharepoint_delete_item": "delete a SharePoint item",
+    # source control
+    "repo_delete": "delete a repository",
+    # automation
+    "n8n_delete_workflow": "delete an n8n workflow",
+    "n8n_delete_execution": "delete an n8n execution record",
+    # DNS -- misconfiguration here takes domains offline
+    "deleteDNSRecords": "delete DNS records",
+    "resetDNSRecords": "reset DNS records to defaults",
+    "restoreDNSSnapshot": "roll DNS back to a snapshot",
+    # VPS / hosting -- these can destroy running systems
+    "deleteVirtualMachine": "delete a virtual machine",
+    "recreateVirtualMachine": "REBUILD a VPS from scratch (wipes the disk)",
+    "restoreSnapshot": "roll a VPS back to a snapshot",
+    "restoreBackup": "roll a VPS back to a backup",
+    "deleteSnapshot": "delete a VPS snapshot",
+    "deleteFirewall": "delete a firewall",
+    "deleteFirewallRule": "delete a firewall rule",
+    "deleteProject": "delete a hosting project",
+    "deletePublicKey": "delete an SSH public key",
+    "deletePostInstallScript": "delete a post-install script",
+    "deleteWebsite": "delete a website",
+    "deleteAccountDatabase": "delete a hosting database",
+    "deleteWordPressInstallation": "delete a WordPress installation",
+    "deleteStore": "delete an e-commerce store",
+    "deleteMailbox": "delete a mailbox",
+    "deleteForwarder": "delete a mail forwarder",
+    "deleteAutoreply": "delete an autoreply",
+    "deleteWebhook": "delete a webhook",
+    "revokeAPIToken": "revoke an API token",
+    "deleteAContact": "delete a contact",
+    "deleteWHOISProfile": "delete a WHOIS profile",
+    "deleteDomainForwarding": "delete domain forwarding",
+    # comms -- deleted mail/calendar entries are often unrecoverable
+    "batch_delete_messages": "bulk-delete mail messages",
+    "delete_event": "delete a calendar event",
+    "delete_label": "delete a mail label",
+    "delete_draft": "delete a draft",
+    "trash_thread": "trash a mail thread",
+    "delete_filter": "delete a mail filter",
+
+    # --- disruptive but NOT named "delete" -------------------------------------
+    # A tool-name pre-filter (matcher `.*(delete|forget|prune|recreate|restore|reset|revoke|trash).*`)
+    # would never invoke this guard for these names, which lack those verbs.
+    # The matcher is "" so the dict below is the only thing that decides.
+    # Each of these can take production infrastructure offline.
+    "syncFirewall": "SYNC a Hostinger firewall -- syncing, deactivating or "
+                    "activating it in quick succession can corrupt hypervisor "
+                    "routing for every VM that shares the firewall",
+    "deactivateFirewall": "DEACTIVATE a Hostinger firewall (same corruption risk; "
+                          "also drops the server's packet filtering)",
+    "activateFirewall": "ACTIVATE a Hostinger firewall (same corruption risk)",
+    "stopVirtualMachine": "STOP a VPS -- takes the host and everything on it offline",
+    "restartVirtualMachine": "REBOOT a VPS -- drops all running services",
+    "startRecoveryMode": "boot a VPS into recovery mode (takes it out of service)",
+    "stopRecoveryMode": "reboot a VPS out of recovery mode",
+    "setRootPassword": "change a VPS root password (can lock the operator out)",
+    "setPanelPassword": "change a control-panel password (can lock the operator out)",
+    "setNameservers": "change VPS nameservers (can take every hosted domain offline)",
+    "updateDNSRecords": "overwrite DNS records (can take domains and mail offline)",
+    "updateDomainNameservers": "repoint a domain's nameservers (takes it offline)",
+    "installMonarx": "install Monarx agent on a VPS",
+    "uninstallMonarx": "uninstall Monarx agent from a VPS",
+}
+
+# Paths where destruction is routine and cheap. Anything fully inside one of
+# these is allowed without confirmation.
+SAFE_PREFIXES = (
+    "/private/tmp/claude-",
+    "/tmp/claude-",
+    "/var/folders/",
+    "/private/var/folders/",
+)
+
+# (regex, human-readable description of what is irreversible about it)
+DESTRUCTIVE = [
+    (r"\brm\s+(-[a-zA-Z]*[rR][a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*[rR])\b",
+     "recursive force delete (rm -rf)"),
+    (r"\brm\s+-[a-zA-Z]*[rR]\b",
+     "recursive delete (rm -r)"),
+    (r"\bgit\s+push\b[^\n|;&]*(--force\b(?!-with-lease)|(?<![\w-])-f(?![\w-]))",
+     "git force-push (rewrites published history)"),
+    (r"\bgit\s+reset\s+--hard\b",
+     "git reset --hard (discards uncommitted work)"),
+    (r"\bgit\s+clean\b[^\n|;&]*-[a-zA-Z]*[dfx]",
+     "git clean (deletes untracked files)"),
+    (r"\bgit\s+branch\s+-D\b",
+     "force-delete a git branch"),
+    (r"\bgit\s+tag\s+-d\b",
+     "delete a git tag"),
+    (r"\bgit\s+filter-(branch|repo)\b",
+     "git history rewrite"),
+    (r"\bgh\s+repo\s+delete\b",
+     "delete a GitHub repository"),
+    (r"\bgh\s+api\b[^\n|;&]*-X\s*DELETE",
+     "DELETE via the GitHub API"),
+    (r"\bDROP\s+(TABLE|DATABASE|SCHEMA)\b",
+     "SQL DROP"),
+    (r"\bTRUNCATE\s+TABLE\b",
+     "SQL TRUNCATE"),
+    (r"\bmkfs(\.\w+)?\b",
+     "format a filesystem"),
+    (r"\bdd\b[^\n|;&]*\bof=/dev/",
+     "raw write to a block device"),
+    (r"\bshred\b",
+     "shred (unrecoverable overwrite)"),
+    (r"\bdocker\s+(volume\s+rm|system\s+prune)\b",
+     "remove docker volumes / prune"),
+]
+
+# Vendor / SaaS CLIs that destroy CLOUD-SIDE objects. Separate from DESTRUCTIVE
+# because these are NOT subject to the scratchpad path exemption: the target is a
+# remote object, so the absolute paths appearing in the command say nothing about
+# what gets destroyed (see CLOUD-SIDE OBJECTS above).
+#
+# Patterns are written to survive being embedded in a script rather than typed at
+# a shell -- a loop in a script can reach the CLI as the Python list
+# ['notebooklm','delete',...], which a strict `\bnotebooklm\s+delete\b` would
+# miss. The bounded gap below matches both forms.
+_GAP = r"[\s\S]{0,120}?"
+
+VENDOR_CLI_DESTRUCTIVE = [
+    (rf"\bnotebooklm\b{_GAP}\bdelete\b",
+     "delete NotebookLM notebooks / sources / artifacts (cloud-side, no undo)"),
+    (rf"\bgh\b{_GAP}\b(repo|release|cache|secret)\s+delete\b",
+     "delete a GitHub repo / release / cache / secret"),
+    (rf"\bhostinger(-mcp)?\b{_GAP}\bdelete\b",
+     "delete Hostinger infrastructure (VPS, DNS, mail, hosting)"),
+    (rf"\bnetbird\b{_GAP}\b(delete|remove)\b",
+     "delete a NetBird peer / route / setup-key (breaks the ZTNA mesh)"),
+    (rf"\baws\b{_GAP}\b(delete-|terminate-|remove-)",
+     "delete/terminate an AWS resource"),
+    (rf"\bgcloud\b{_GAP}\bdelete\b",
+     "delete a Google Cloud resource"),
+    (rf"\bsupabase\b{_GAP}\bdelete\b",
+     "delete a Supabase project / branch"),
+    (rf"\bqdrant\b{_GAP}\b(delete|drop)\b",
+     "delete a Qdrant collection / points (destroys durable memory)"),
+    (rf"\bcurl\b{_GAP}-X\s*DELETE\b",
+     "HTTP DELETE against a remote API"),
+]
+
+# Bulk-operation heuristic. A per-command matcher cannot tell "delete one thing"
+# from "delete everything" -- in a delete loop each individual call looks
+# ordinary. If a destructive verb appears together with a looping construct,
+# escalate regardless of which pattern matched.
+BULK_CONSTRUCTS = [
+    (r"\bfor\s+\w+\s+in\b", "a for-loop"),
+    (r"\bwhile\s+(read|true)\b", "a while-loop"),
+    (r"\bxargs\b", "xargs"),
+    (r"\bparallel\b", "GNU parallel"),
+    (r"\bfind\b[^\n|;&]*-(exec|delete)\b", "find -exec/-delete"),
+    (r"ThreadPoolExecutor|ProcessPoolExecutor|\.map\(", "a parallel executor"),
+    (r"\bsubprocess\.(run|call|Popen)\b", "subprocess calls from a script"),
+    (r"\bfor\s+\w+\s+in\s+.*:", "a Python for-loop"),
+]
+
+DESTRUCTIVE_VERB = re.compile(
+    r"\b(delete|destroy|terminate|purge|drop|remove|revoke|wipe)\b", re.IGNORECASE
+)
+
+# Commands that only inspect text. If the whole command is one of these, a match
+# inside it is a false positive (e.g. `grep -r "rm -rf" .`).
+READ_ONLY_HEADS = {
+    "grep", "rg", "ag", "ack", "cat", "less", "more", "head", "tail",
+    "echo", "printf", "awk", "sed", "comm", "diff", "wc", "sort", "uniq",
+    "man", "which", "type", "history",
+    # Common tail-of-pipe text tools, so a read-only pipeline is not a false
+    # positive. All strictly read-only.
+    "tr", "cut", "column", "nl", "strings", "file", "stat", "ls", "basename",
+    "dirname", "jq", "plutil", "date", "true",
+}
+
+# git subcommands that cannot destroy anything (they create or read). Used by
+# the pipeline exemption below so that prose inside `git commit -m "..."` is
+# not pattern-matched as if it were the command (a commit message containing
+# the words "qdrant" and "delete" must not be denied). Deliberately absent:
+# push, reset, clean, branch, tag, checkout, restore, filter-branch, rebase --
+# anything with a destructive form stays OUT so the DESTRUCTIVE patterns see it.
+SAFE_GIT_SUBCOMMANDS = {
+    "status", "log", "show", "diff", "add", "commit", "fetch", "remote",
+    "rev-parse", "describe", "blame", "shortlog", "ls-files", "check-ignore",
+}
+
+# Indiscriminate staging. NOT destructive -- nothing is lost -- so it is kept
+# out of DESTRUCTIVE, which speaks the language of irreversibility and would
+# give a misleading message here. Wildcard staging must be reviewed, because it
+# sweeps in files nobody looked at. `add` sits in SAFE_GIT_SUBCOMMANDS above
+# (correctly -- it is there so prose inside `git commit -m "..."` is not
+# pattern-matched), which on its own would leave the wildcard forms unguarded.
+#
+# Fires on `.`, `-A`, `--all`, `*`, `:/` and combined short flags (-Av).
+# Does NOT fire on an explicit pathspec: `git add src/app.py` is the wanted form.
+INDISCRIMINATE_STAGING = re.compile(
+    r"\bgit\s+add\b(?:\s+(?:-[a-zA-Z]*[uUv][a-zA-Z]*|--(?:verbose|dry-run|intent-to-add|patch)))*"
+    r"\s+(?:\.|\*|:/|-[a-zA-Z]*A[a-zA-Z]*|--all)(?:\s|$|;|\||&)",
+    re.IGNORECASE,
+)
+
+# Shell metacharacters that mean "and then run something else". Their presence
+# disqualifies the READ_ONLY_HEADS exemption above.
+CHAINS_ONWARD = re.compile(r"[|;&\n]|\$\(|`")
+
+# Substitution constructs whose CONTENT executes: a pipeline of read-only heads
+# is still not exempt if it embeds $( ... ) or backticks, because the inner
+# command is arbitrary. (Plain chaining via | ; && is handled per-segment.)
+EMBEDS_EXECUTION = re.compile(r"\$\(|`")
+
+_SEGMENT_SPLIT = re.compile(r"\|\||&&|[|;\n]")
+
+_QUOTED = re.compile(r"'[^']*'|\"[^\"]*\"")
+
+# Shared implementation preferred; local _QUOTED above is the fallback. See
+# _mask_quotes() for why this guard does not fail open on import failure.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+try:
+    from text_masking import mask_shell_quotes as _shared_mask_shell_quotes
+except Exception:
+    _shared_mask_shell_quotes = None
+
+
+def _mask_quotes(cmd):
+    """Replace quoted spans with a placeholder so segmentation and head
+    classification are not fooled by metacharacters INSIDE strings (a commit
+    message containing ';' would otherwise split mid-quote and its prose become a
+    segment headed by 'qdrant'). Used for the read-only-exemption decision and
+    the INDISCRIMINATE_STAGING check; the DESTRUCTIVE matchers always see the
+    original text, deliberately -- they are the security boundary and should
+    tolerate false positives rather than miss a real one.
+
+    Delegates to the shared text_masking module, but KEEPS the local
+    regex as a fallback. Unlike the Stop-hook gates, this guard must NOT fail
+    open on an import error -- degrading a destructive-action control to
+    allow-everything is a safety regression, not a nag.
+    """
+    if _shared_mask_shell_quotes is not None:
+        try:
+            return _shared_mask_shell_quotes(cmd)
+        except Exception:
+            pass
+    return _QUOTED.sub("'Q'", cmd)
+
+
+def _segment_is_read_only(seg):
+    """One pipeline/chain segment is read-only if its head is a read-only text
+    tool (sed only without -i), a safe git subcommand, or xargs whose invoked
+    command is itself a read-only head. Empty segments (trailing ;) pass."""
+    seg = seg.strip()
+    if not seg:
+        return True
+    try:
+        parts = shlex.split(seg)
+    except ValueError:
+        parts = seg.split()
+    words = [p for p in parts if not ("=" in p and not p.startswith("-"))]
+    if not words:
+        return True
+    head = os.path.basename(words[0])
+    if head == "git":
+        sub = next((w for w in words[1:] if not w.startswith("-")), "")
+        return sub in SAFE_GIT_SUBCOMMANDS
+    if head == "xargs":
+        # xargs executes its argument; exempt only `xargs <read-only-head>`.
+        inner = next((w for w in words[1:] if not w.startswith("-")
+                      and not w.lstrip("-").isdigit()), "")
+        return os.path.basename(inner) in READ_ONLY_HEADS and inner != "sed"
+    if head == "sed":
+        return not any(w == "-i" or w.startswith("-i.") for w in words[1:])
+    return head in READ_ONLY_HEADS
+
+
+def command_is_read_only(cmd):
+    """True if EVERY segment of the command is read-only and nothing executes
+    via substitution. Replaces the old single-segment check, which lost the
+    exemption the moment a read-only command was piped to head/wc (`grep ... |
+    head` was denied because grep's match text mentioned a vendor CLI)."""
+    # Substitution check runs with only SINGLE-quoted spans masked: the shell
+    # does not expand $()/backticks inside '...', but DOES inside "..." — so a
+    # double-quoted $( ) is live execution and must disqualify (for example
+    # echo "$(rm -rf ...)" | head).
+    if EMBEDS_EXECUTION.search(re.sub(r"'[^']*'", "'Q'", cmd)):
+        return False
+    return all(_segment_is_read_only(s) for s in _SEGMENT_SPLIT.split(_mask_quotes(cmd)))
+
+
+def fail_open(reason=""):
+    sys.exit(0)
+
+
+def ask(reason):
+    """Stop the call and force the assistant to explain and get confirmation.
+
+    Do not "improve" this back to permissionDecision=ask: under some permission
+    modes an "ask" decision from this hook is auto-approved and the command runs
+    with NO prompt, while "deny" is enforced. To measure your mode, emit ask for
+    a harmless command such as `notebooklm delete --help` and deny for another,
+    and see which one prompts. An "ask" that silently passes is worse than
+    useless: it reads like a gate in the source and is a no-op at runtime.
+
+    So: deny is the mechanism, and the confirmation happens in conversation --
+    the assistant hits this wall, explains in plain language what would be
+    destroyed and how much, the operator answers, and only then does the
+    assistant re-issue with the override token. The message below is that
+    prompt: a clear explanation of what would happen, then a request for
+    confirmation.
+
+    If the permission mode later changes such that "ask" genuinely prompts,
+    switching the decision string here is a one-word change -- but re-measure
+    first with the test above.
+    """
+    print(json.dumps({
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": reason,
+        }
+    }))
+    sys.exit(0)
+
+
+def first_word(cmd):
+    try:
+        parts = shlex.split(cmd)
+    except ValueError:
+        parts = cmd.split()
+    for p in parts:
+        if "=" in p and not p.startswith("-"):
+            continue  # leading VAR=value assignments
+        return os.path.basename(p)
+    return ""
+
+
+def memory_curation_verdict(tool_low, tool_input):
+    """Classify a memory_forget call.
+
+    Returns (allow, note). `allow` True means the call cannot destroy anything
+    unexpected and may proceed without confirmation. `note` is appended to the
+    deny message when allow is False, so the operator sees WHY it was gated and
+    what the count is -- a gate that does not show the count lets a bulk delete
+    look routine.
+    """
+    if MEMORY_CURATION_TOOL not in tool_low:
+        return False, ""
+
+    if not isinstance(tool_input, dict):
+        return False, ""
+
+    mode = str(tool_input.get("mode") or "").strip().lower()
+    confirm = tool_input.get("confirm")
+    ids = tool_input.get("memory_ids")
+
+    # Read-only: finds candidates, destroys nothing.
+    if mode and mode != "delete":
+        return True, ""
+
+    # The server requires confirm=true to actually delete; anything else no-ops.
+    if confirm is not True:
+        return True, ""
+
+    if isinstance(ids, list) and ids:
+        if len(ids) <= MEMORY_MAX_IDS:
+            return True, ""
+        return False, (
+            f"\n!! BULK — {len(ids)} memory ids in one call "
+            f"(threshold is {MEMORY_MAX_IDS}).\n"
+            "   Confirm the operator wants all of them gone, or split the call.\n"
+        )
+
+    # mode=delete, confirm=true, but no explicit ids: the match set is computed
+    # server-side from `query`, so the number of memories destroyed is unknown
+    # until after the fact. This is the NotebookLM shape. Always gate it.
+    q = tool_input.get("query")
+    return False, (
+        "\n!! UNBOUNDED — this deletes by QUERY"
+        + (f" ({q!r})" if q else "")
+        + ", not by explicit id.\n"
+        "   The number of memories destroyed is NOT knowable from this call.\n"
+        "   Run it with mode='search' first, report the actual count and what\n"
+        "   they are, then delete the specific ids the operator approves.\n"
+    )
+
+
+def _own_mktemp_dir_vars(cmd):
+    """Shell vars assigned from `mktemp -d` WITHIN THIS SAME command string.
+
+    A directory the command itself just created is garbage it owns, so removing
+    it cannot destroy operator data. Requiring the assignment to be VISIBLE IN
+    THE SAME STRING is what keeps this narrow: an inherited $TMPDIR or a var set
+    by some earlier call is NOT trusted, because nothing here proves what it
+    points at.
+    """
+    found = set()
+    # The leading class includes quotes so that an assignment inside a quoted
+    # remote command -- ssh host 'T=$(mktemp -d); ... ' -- is still recognised.
+    for m in re.finditer(r"""(?:^|[;&|(\s'"])([A-Za-z_]\w*)=\$\(([^)]*)\)""", cmd):
+        inner = m.group(2)
+        if re.search(r"\bmktemp\b", inner) and re.search(r"(?<![\w-])-[a-zA-Z]*d", inner):
+            found.add(m.group(1))
+    return found
+
+
+#: An `rm` invocation and the remainder of its shell segment. Deliberately
+#: LIBERAL about what counts as an rm (bare, absolute, or inside a quoted
+#: string handed to ssh): finding MORE rm invocations only ever adds scrutiny.
+_RM_INVOCATION = re.compile(r"""(?:^|[;&|(\s'"])(?:/[\w./-]*/)?rm\b([^;&|)\n]*)""")
+_TOKEN = re.compile(r"""\"[^\"]*\"|'[^']*'|\S+""")
+_VAR_HEAD = re.compile(r"^\$\{?([A-Za-z_]\w*)\}?")
+
+
+def _rm_targets(cmd):
+    """Non-flag arguments of every `rm` in the command, or None if there is no rm.
+
+    None (no rm) is distinct from [] (an rm with no parseable target); the
+    latter is refused, because an rm whose target could not be read is exactly
+    the case that must not fail open.
+    """
+    saw_rm = False
+    targets = []
+    for m in _RM_INVOCATION.finditer(cmd):
+        saw_rm = True
+        for tok in _TOKEN.findall(m.group(1)):
+            if tok.startswith("-"):
+                continue
+            # A lone quote left over from an outer quoting layer (ssh host
+            # '... rm -rf "$T"') is punctuation, not a target. Without this it
+            # was treated as an unprovable path and refused the whole command.
+            if not tok.strip("\"'"):
+                continue
+            targets.append(tok)
+    return targets if saw_rm else None
+
+
+def _target_is_scratch(token, tmp_vars):
+    """True only if this single rm target is provably disposable."""
+    t = token.strip()
+    if len(t) >= 2 and t[0] == t[-1] and t[0] in "\"'":
+        t = t[1:-1]
+    t = t.strip()
+    if not t:
+        return False
+    var = _VAR_HEAD.match(t)
+    if var:
+        # $T or "$T/sub" — safe only if THIS command created it via mktemp -d.
+        return var.group(1) in tmp_vars
+    if t.startswith("/"):
+        return t.startswith(SAFE_PREFIXES)
+    # Relative paths, ~ paths, globs and anything else are unproven.
+    return False
+
+
+def targets_are_all_safe(cmd):
+    """True only if everything the command could destroy is scratch.
+
+    Two ways to qualify, and a command must satisfy BOTH clauses it triggers:
+      * every ABSOLUTE path it names lives under a SAFE_PREFIXES scratch root;
+      * every VARIABLE it dereferences is a directory this same command created
+        with `mktemp -d`.
+
+    The variable clause exists because the guard used to return False whenever a
+    command named no absolute path at all — which made the single most common
+    cleanup idiom in the world, `T=$(mktemp -d) ... rm -rf "$T"`, permanently
+    un-runnable. That did not protect anything; it just meant temp directories
+    got abandoned on disk instead of removed. Litter is not safety.
+
+    When the command contains `rm`, the verdict is scoped to WHAT rm ACTUALLY
+    TARGETS rather than to every path the command happens to mention. Scanning
+    the whole string conflated reads with deletes: a command that merely READ
+    ~/.local/bin/foo.py and deleted only its own mktemp dir was refused, because
+    the path regex sees `~/.local/...` as the absolute path `/.local/...`, which
+    is not under a scratch root. Scoping to rm's own arguments is also STRICTER
+    where it matters — `rm -rf ~/Code "$T"` is refused on ~/Code even though $T
+    is a self-made temp dir, which a whole-string tilde exclusion would miss.
+    """
+    tmp_vars = _own_mktemp_dir_vars(cmd)
+    rm_targets = _rm_targets(cmd)
+
+    if rm_targets is not None:
+        if not rm_targets:
+            return False
+        return all(_target_is_scratch(t, tmp_vars) for t in rm_targets)
+
+    # Not an `rm` at all (git force-push, truncate, vendor CLI, ...). Fall back
+    # to the original whole-command verdict, unchanged.
+    paths = re.findall(r"(?<![\w=])(/[^\s'\";|&()]+)", cmd)
+    if paths:
+        return all(p.startswith(SAFE_PREFIXES) for p in paths)
+    if not tmp_vars:
+        return False
+    refs = set(re.findall(r"\$\{?([A-Za-z_]\w*)\}?", cmd))
+    return refs <= tmp_vars
+
+
+def main():
+    try:
+        payload = json.load(sys.stdin)
+    except Exception:
+        fail_open()
+
+    tool = payload.get("tool_name") or ""
+
+    # ---- non-Bash: destructive MCP tools, matched on tool name -------------
+    if tool != "Bash":
+        if os.environ.get(ENV_OVERRIDE):
+            fail_open()  # operator confirmed for this session
+        low = tool.lower()
+        tool_input = payload.get("tool_input") or {}
+
+        # Narrow carve-out for auditable memory curation. See MEMORY_CURATION_TOOL.
+        mem_allow, mem_note = memory_curation_verdict(low, tool_input)
+        if mem_allow:
+            if MEMORY_CURATION_TOOL in low:
+                record_child_curation(tool, tool_input)
+            fail_open()
+
+        for frag, desc in MCP_DESTRUCTIVE.items():
+            if frag.lower() in low:
+                args = json.dumps(tool_input)[:300]
+                ask(
+                    "CONFIRM — irreversible destructive tool call.\n\n"
+                    f"Tool:   {tool}\n"
+                    f"Effect: {desc}\n"
+                    f"Args:   {args}\n"
+                    f"{mem_note}\n"
+                    "Many of these hit live infrastructure (DNS, VPS, mailboxes) "
+                    "where no undo exists.\n\n"
+                    "STOP. Tell the operator in plain language WHAT will be "
+                    "destroyed, HOW MUCH, and whether any recovery path exists.\n"
+                    "Then ASK, and WAIT for an answer. A description ('it's a "
+                    "copy', 'that's stale') is not authorization.\n\n"
+                    f"Once confirmed, re-run with {ENV_OVERRIDE}=1 exported."
+                )
+        fail_open()
+
+    cmd = (payload.get("tool_input") or {}).get("command", "")
+    if not cmd or not cmd.strip():
+        fail_open()
+
+    if OVERRIDE_TOKEN in cmd:
+        fail_open()  # operator confirmed; assistant asserted it explicitly
+
+    # Read-only exemption, per-SEGMENT (not just the first segment). Every
+    # segment of the pipeline/chain must itself be read-only:
+    # `grep 'delete' f | head` is exempt, `cat ids.txt | xargs notebooklm delete`
+    # is not (xargs's inner command is not a read-only head), and $(...)/backtick
+    # substitution disqualifies outright. Piping into a destructive command
+    # stays gated because the exemption inspects every segment.
+    # Review discipline. MUST be checked BEFORE command_is_read_only(): `add` is
+    # in SAFE_GIT_SUBCOMMANDS, so the read-only exemption below would fail_open on
+    # a bare `git add .` before this ever ran (only the `cd x && git add .` form
+    # would reach this check, because `&&` disqualifies the exemption). Staging
+    # is not a read operation.
+    # Its message is separate from DESTRUCTIVE because nothing here is
+    # irreversible -- it is merely unreviewed.
+    # Quotes are masked for THIS check only. Unmasked, the check fires on
+    # `grep -n 'git add -A && git commit' file` -- the pattern is the search
+    # STRING, nothing is being staged. That is the quoted-text false-positive
+    # class text_masking.py describes.
+    # TRADE-OFF, deliberate: `sh -c "git add ."` therefore evades this check. That
+    # is acceptable because this is review discipline, not a security boundary --
+    # the DESTRUCTIVE matchers below are the boundary, and they still see the
+    # original unmasked text on purpose.
+    if INDISCRIMINATE_STAGING.search(_mask_quotes(cmd)):
+        ask(
+            "STOP — indiscriminate staging.\n\n"
+            f"Command: {cmd.strip()[:300]}\n\n"
+            "No `git add .` without review. Nothing "
+            "is destroyed here, but wildcard staging is how unrelated edits, "
+            "scratch files, generated artifacts and credential-bearing files get "
+            "committed by accident.\n\n"
+            "Do this instead:\n"
+            "  1. `git status --short` and `git diff` — actually look at what "
+            "changed.\n"
+            "  2. Stage the paths you intend, explicitly: `git add path/one "
+            "path/two`.\n"
+            "  3. If a large set is genuinely all wanted, say so to the operator with the "
+            "file count and let them confirm.\n\n"
+            f"If the operator has already confirmed, re-run with {OVERRIDE_TOKEN} in the "
+            "command."
+        )
+
+    if command_is_read_only(cmd):
+        fail_open()
+
+    local_hits = [desc for pat, desc in DESTRUCTIVE
+                  if re.search(pat, cmd, re.IGNORECASE)]
+
+    # Cloud-side hits are tracked separately: the scratchpad path exemption below
+    # must NOT apply to them. A command whose only absolute paths are scratch can
+    # still delete every notebook in a SaaS account.
+    cloud_hits = [desc for pat, desc in VENDOR_CLI_DESTRUCTIVE
+                  if re.search(pat, cmd, re.IGNORECASE)]
+
+    if not local_hits and not cloud_hits:
+        fail_open()
+
+    if local_hits and not cloud_hits and targets_are_all_safe(cmd):
+        fail_open()  # scratchpad / OS temp only, and nothing cloud-side
+
+    hits = sorted(set(local_hits + cloud_hits))
+
+    # Bulk escalation: a destructive verb inside a looping construct means the
+    # blast radius is N, not 1, and N is not visible in the command text.
+    bulk = ""
+    if DESTRUCTIVE_VERB.search(cmd):
+        constructs = [d for pat, d in BULK_CONSTRUCTS
+                      if re.search(pat, cmd, re.IGNORECASE)]
+        if constructs:
+            bulk = (
+                "\n!! BULK OPERATION — this runs the destructive verb inside "
+                f"{', '.join(sorted(set(constructs)))}.\n"
+                "   The number of objects affected is NOT visible in the command "
+                "text below.\n"
+                "   Require a count before approving.\n"
+            )
+
+    scope = "cloud-side (remote objects — local backups do not cover these)" \
+        if cloud_hits else "local (files, repos, databases on this machine)"
+
+    ask(
+        "CONFIRM — irreversible destructive action.\n\n"
+        f"Detected: {'; '.join(hits)}\n"
+        f"Scope:    {scope}\n"
+        f"{bulk}"
+        f"\nCommand:  {cmd.strip()[:400]}\n\n"
+        "STOP. Do not retry, do not reword, do not route around this. Tell the\n"
+        "operator, in plain language, BEFORE asking to proceed:\n"
+        "  1. WHAT will be destroyed (paths, repos, refs, remote objects) and HOW MUCH\n"
+        "     -- an actual count, not 'some' or 'the old ones'.\n"
+        "  2. The recovery path if this is wrong -- or state plainly that there is none.\n"
+        "  3. Then ASK, and WAIT for an answer.\n\n"
+        "Do NOT treat a description as authorization. 'it's a copy', 'that's old',\n"
+        "'I have it saved' describe a thing; they do not instruct you to destroy it.\n"
+        "Ask anyway. The operator saying 'yes, go ahead' is the only green light.\n\n"
+        "An 'it's just a copy' assumption, or a loop of ordinary-looking deletes,\n"
+        "looks routine at the prompt and cannot be undone.\n\n"
+        f"Once the operator has confirmed, re-run prefixed with: {OVERRIDE_TOKEN}"
+    )
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:
+        fail_open()

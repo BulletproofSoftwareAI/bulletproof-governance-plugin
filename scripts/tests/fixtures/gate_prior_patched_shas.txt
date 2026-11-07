@@ -1,0 +1,43 @@
+# sha256 of every earlier committed version of scripts/vendor/completion_claim_gate.py
+# (the GATE_PATCHED_SHA of its time). A host that installed one must still install and
+# --revert, so harden-hook-env.sh GATE_PRIOR_PATCHED_SHAS must list exactly these.
+# Committed so the check survives a release squash, which leaves no earlier version in
+# git history. Read by scripts/tests/test_harden_gate_supersede.py (PriorPatchFixture,
+# PreSquashBlock, GitHistoryCrossCheck).
+# Format: one "<sha256>  # <short commit that introduced it>" per line, oldest first.
+#
+# History boundary: exactly one line of this file begins with "# history-starts-at:"
+# followed by a description of where the published history starts.
+# - Lines above that marker name commits that predate the published history (the release
+#   squash removes them). They are exempt from reach: where history does reach one, its
+#   commit must hold exactly its sha; where it does not, the line is not checked against git.
+#   So that a squashed clone cannot change them unseen, the test pins their bytes
+#   (PRE_SQUASH_BLOCK_SHA256 in test_harden_gate_supersede.py): every non-comment line above
+#   the marker, with its line ending.
+# - Lines below the marker name commits on the published history. In a full (not shallow)
+#   clone each must be on HEAD's history of the vendored gate, holding exactly its sha, or
+#   GitHistoryCrossCheck fails. Only a shallow clone skips that.
+# - In every clone, each version of the vendored gate that HEAD's history reaches must be
+#   listed here or be the current GATE_PATCHED_SHA.
+#
+# After a change to the vendored gate:
+#   1. append the OLD GATE_PATCHED_SHA at the end of this file (below the marker) with the
+#      short commit that introduced that version;
+#   2. add the same sha to GATE_PRIOR_PATCHED_SHAS in harden-hook-env.sh;
+#   3. run `python3 scripts/repin-installers.py`: it sets GATE_PATCHED_SHA and the gate's
+#      PINS line to the new file's sha256 (`repin-installers.py --check` must then say OK;
+#      the suite and CI check it);
+#   4. review and commit the result.
+# Never put a new line above the marker, and never edit one there: only commits absent from
+# the published history belong there, and their bytes are pinned. (Before the first release
+# squash, a version whose commit the squash will remove goes above the marker, and the pin
+# is updated with it.)
+09c9971872040ea746908242107c70fd49adf31052e97c0ac87ad51b4032cab2  # de64602
+6d4a4a778e8c99045c8e7598de4eb173133c7a600b21993057dab0b8330ac82c  # a7996f5
+99f6bfdb4d7822cb2a6b2b924f1fc81070fc66e4241ec89a4e3608b09424c39e  # 65a9be5
+3373a3a69fce0562c42fc2af887747c5e26dc39504c14eba11de498ce3c3aaa1  # f9741a0
+2c233db0cbb8dd3bf7d6834212c49fe8933f339a137fc2b9342bd7c8db711983  # 73acb06
+8ce31b0f3d47e1d8ae66fb6f9fa0cf43e9d28bcb71a2c2f6254da97cf3152f91  # f58e13a
+f9e3eba9258b109f0eb0ab264181d0474e92e2b89486b8c49d43f5825f4c764a  # 2fd54d8
+ed8c121eeabe6f272727a8485e724cd240c8490d35562ed8eceb29eec04d4e25  # 1c768a8
+# history-starts-at: the release squash (one orphan commit); every line above predates it

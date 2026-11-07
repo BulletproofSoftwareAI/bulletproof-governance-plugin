@@ -1,0 +1,620 @@
+# Changelog
+
+All notable changes to this plugin. Versions follow semver; the version source is
+`.claude-plugin/plugin.json` (mirrored in `plugin.json`, `.claude-plugin/marketplace.json`
+and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
+
+## 0.3.4 — 2026-11-07
+
+Patch: fixes from the release audit. The armed pre-tool check now really runs on a stock
+install, hook timeouts are seconds, a second pending send no longer loses its approval,
+and the docs say what the code does. Upgrade notes are marked inline and collected under
+"Upgrade notes" at the end of this entry.
+
+### Known limitations
+
+- A double-encoded `%2540` is not treated as an `@`: `http://u:pa%2540host/` is used and shown exactly as
+  written, so keep credentials out of URLs.
+- Non-ASCII text in a URL's path or query passes the credential rule, but the urllib-based clients cannot send
+  it and fail without sending anything (docs/CONFIGURATION.md).
+- The test suite's service-port guard judges the host and port it is given; a test that deliberately passes a
+  str or tuple subclass that misreports its value, or that connects from a child process, is not stopped by it.
+
+### Fixed
+- The armed trust/policy pre-tool check failed open on every call of a stock install. Its
+  wrapper fell back from `/usr/local/governance-venv` straight to `/usr/bin/python3`,
+  which has no PyYAML on stock macOS, so every call was an ImportError, an allow and a
+  traceback. It now uses the first of `GOVERNANCE_PYTHON`, the governance venv, the
+  `python3` on `PATH` and `/usr/bin/python3` that can import PyYAML (the docs always said
+  "the python3 on your PATH"). With none, it says once per session that the check is not
+  evaluating, instead of a traceback per call. `pre_tool_security_wrapper.sh` (shipped,
+  not armed) picks its interpreter the same way.
+- `hooks/hooks.json` timeouts were `10000`, which Claude Code reads as seconds (2.8 hours).
+  The pre-tool check now gets 10 s. The approval gate gets 180 s: a hook killed by its
+  timeout emits nothing, which Claude Code treats as allow, and the gate's worst-case
+  Telegram round trip is about 127 s.
+- Telegram approver: with two sends pending, checking one confirmed the other's tap to
+  Telegram (the saved offset passed it), so the other send's retry never saw its approval
+  and no new request was sent. An approval for another pending send is now held until its
+  own check consumes it, and an approval already used is recorded beside the offset file
+  (`<offset file>.used`) so it never approves twice.
+- `scripts/create_security_collections.py` read a fixed `~/docker/local/.env` and ignored
+  the documented `BPM_ENV_FILE`; with the key missing it raised NameError. It now reads
+  `BPM_ENV_FILE` (default `~/.bulletproof-memory/.env`) and `QDRANT_URL`.
+- The default Qdrant URL was `http://localhost:6334`, Qdrant's gRPC port, while
+  qdrant-client with a URL speaks REST. It is now `http://localhost:6333`.
+  **Upgrade note:** `state/security-config.yaml` is copied once and never overwritten, so
+  an install made before 0.3.4 keeps `qdrant_url: "http://localhost:6334"` until you edit it
+  (or set `QDRANT_URL`).
+- `scripts/run-audit-ingest.sh` required `./venv` and exited 78 with the `.venv` the README
+  creates; it now accepts `./.venv` or `./venv`.
+- `scripts/verify-governance-venv.sh` printed a revert command for a fixed operator checkout
+  path; it now names the script's own directory. It also checked the hooks and package of
+  `$HOME/Code/plugins/governance-plugin` whatever checkout it ran from; it now checks the
+  checkout it ships in (the parent of its `scripts/` directory), or `GOVERNANCE_PLUGIN_DIR`
+  when set, and prints which one.
+- `pytest` was red on every host but the one the HOST CONSTANTS name: 14 change-impact cases need the
+  hardened layer installed for the account the HOST CONSTANTS name, and skips were failures
+  for uid 501, the first account on every Mac. Ten of those cases now skip, visibly, when
+  that layer is not installed, and three `test_build_settings_candidate.py` cases that compare
+  against the live files skip when another account runs them; a skip is a failure only for
+  the configured account. The eleventh `test_root_scripts.py` case checked the shared-module pins against a commit in a private `~/.claude`
+  repo and now checks them against the copies this repo ships.
+
+### Security
+- `h2` 4.4.0 → **4.4.1** (transitive via httpx, `requirements.txt` re-locked with
+  `pip-compile --generate-hashes --upgrade-package h2==4.4.1`; no other pin moved) fixes
+  PYSEC-2026-3628 / GHSA-6hr6-w5qg-qmwg / CVE-2026-71554 (duplicate Host headers forwarded).
+  Uploaded to PyPI 2026-08-03, which clears the 14-day minimum. `pip-audit -r requirements.txt`
+  now reports no known vulnerabilities. Re-install with
+  `.venv/bin/pip install --require-hashes -r requirements.txt`.
+- The vendored completion gate (`scripts/vendor/completion_claim_gate.py`) sent an
+  `OLLAMA_URL` holding `user:password@` with the password: with `http_proxy` / `https_proxy`
+  set, urllib put the whole URL in the proxy's request line and Host header, or in the
+  CONNECT line for https. Some such URLs also made urllib raise with the password in the
+  text, which the gate printed in its block message, log, verdict file and notifier body; a
+  URL with a compatibility '@' (U+FF20) crashed the gate, and a crashed Stop hook lets the
+  claim through. A URL whose userinfo is not empty (after NFKC; a percent-encoded '@' counts)
+  is now refused before any request is built: a verifier ERROR, which fails closed, naming
+  the URL without the password. A URL urllib cannot build a request from is an ERROR too,
+  not a crash. Same rule as the standalone validation gate.
+- The vendored completion gate followed redirects from the judge URL: urllib turned a POST
+  answered 301/302/303 into a GET of the `Location`, and the gate took that other origin's
+  body as its verdict (a `PASS` there let the claim through; it would also have received any
+  credential the `Location` carried). A 3xx is now never followed: a verifier ERROR ("HTTP
+  302 redirect not followed"), which fails closed. Same rule as the standalone validation
+  gate. **Upgrade note:** these two fixes change the gate's logic, so `GATE_PATCHED_SHA` is
+  now `0de70f3a…`. `2c233db0…`, `8ce31b0f…` (the credential fix alone), `f9e3eba9…` (both
+  fixes, with an earlier anywhere-`@` rule) and `ed8c121e…` (an earlier authority rule that
+  read only the NFKC form, see below) are the fifth to eighth `GATE_PRIOR_PATCHED_SHAS`
+  entries. A hardened host gets the fixes when it reinstalls
+  with the release's `harden-hook-env.sh`.
+- The embedding client and the Guardian webhook use httpx, which does not follow redirects,
+  but the embedding warning quoted the `Location` (with any password it held), and the
+  Guardian recorded a webhook that answered a redirect or an error as sent. A 3xx is now
+  logged as "answered HTTP 302 (a redirect, never followed)" without the `Location`, and a
+  webhook answer outside 2xx is a failed notification. `SecurityQdrantClient` does not follow
+  redirects and never sends its `api-key` header to a redirect target (probed).
+- The runtime-security embedding clients (`memory_integrity.EmbeddingClient`,
+  `threat_detection.PromptInjectionDetector`) had the same hole through httpx: an
+  `ollama_url` / `OLLAMA_URL` with `user:password@` went to an `HTTP_PROXY` as a Basic
+  Authorization header, and the warning `Embedding failed: …` logged the URL with the
+  password. Such a URL is now refused before any request (`url_credential_refusal` in
+  `security_config.py`); the embedding is skipped with a warning naming the URL without the
+  password.
+- Every other client built from a configured URL had the same hole, or connected without
+  saying the credential was dropped. Probed with `user:password@` through a recording proxy:
+  - the Guardian webhook (`guardian.notification.webhook_url`, httpx) sent the userinfo to an
+    `HTTP_PROXY` as Basic auth and logged it in `Notification failed: …`;
+  - `TELEGRAM_API_BASE` (`guards/telegram_approval.py`) and the vendored notifier's
+    `CONDUCTOR_NOTIFY_URL` (`scripts/vendor/notify_shim.py`) sent it in the proxy request
+    line and Host header (CONNECT for https);
+  - `scripts/create_security_collections.py` printed `Cannot connect to Qdrant at <url>` with
+    the password;
+  - `SecurityQdrantClient` leaked nothing (qdrant-client drops the userinfo) but connected
+    without the credential the URL seemed to carry.
+
+  Each now refuses such a URL before any request and names it without the password. The
+  Qdrant API key stays in the `api-key` header (tested: in no request line and no log
+  record); CONFIGURATION.md says to use `https://` for a remote Qdrant. **Upgrade note:**
+  `notify_shim.py` is pinned by `harden-hook-env.sh` (`615090d9…` → `decafcf6…`), so an
+  installed hardened copy differs from the pin until it is reinstalled.
+- How "holds `user:password@`" is judged. The rule has five copies: `security_config.py`,
+  `create_security_collections.py`, `telegram_approval.py`, `notify_shim.py` and the vendored
+  gate.
+  - Every copy reads the URL twice, as written and in its NFKC form, and refuses it when
+    either reading finds userinfo in the authority. The authority is what follows the scheme,
+    up to the first `/`, `?` or `#`, which is how urllib and httpx split the URL as written.
+  - An `@` in the path, query or fragment is not userinfo. A webhook with `@` in its path,
+    or a query like `?to=ops@example.com`, is used as configured; an earlier form of the rule
+    refused it and showed its host wrong.
+  - Still refused: a password holding `/`, `?` or `#` that cuts the authority short; an
+    authority holding a control character or a space (urllib drops tab, CR and LF before it
+    splits, so `http:/<TAB>/u:pw@host/` has a password for it); and an authority holding any
+    non-ASCII character (write an IDN host in punycode).
+  - A compatibility character that NFKC turns into `/`, `#` or `?` (U+FF0F, U+FF03, U+FF1F,
+    U+FE16, U+FE5F, U+2105 and others) therefore cannot hide a password. An earlier form of
+    the rule read only the NFKC form, so `http://u／:pw@host/` passed while httpx sent the
+    password.
+  - A refused URL that holds a non-ASCII character is shown as its scheme part only.
+  - CONFIGURATION.md states the rule and its two limits. One of them: a double-encoded
+    `%2540` is used as written.
+
+### Changed (vendored)
+- Re-vendored `guards/_vendor/stop_chain.py` from validation-gate 0.3.1 (c7db40d; docstring-only
+  changes, sha256 `cf5cdcea…`); the installer pins follow.
+
+### Removed
+- Removed operator-specific integration rules: the change-impact classifier no longer
+  carries rules for a single deployment's agent platform. Gone: the `pc.sh` wrapper-script HTTP
+  form (and its `http:<platform>:` targets), the loopback port-3100 exception to the
+  local-dev-server rule (every loopback PATCH/DELETE on the local host is now B-HTTP), the
+  agent-shell wrapper path in H-FILE-SSH, the platform's entries in the daemon and
+  infrastructure-MCP lists, its account in the example estate, and the clauses that named
+  it in the dependents hints and the deny message. Generic rules whose examples named it
+  keep their tests with neutral names.
+
+### Changed
+- The change-impact ledger's accept-broken action is now `accepted_by_operator`, and the CLI
+  offers only that name. **Upgrade note:** a ledger written before 0.3.4 with the earlier
+  action name still loads and validates (the reader matches that name by its sha256 digest),
+  and the next write stores it as `accepted_by_operator`.
+- `harden-hook-env.sh` messages no longer name an unshipped installer; a gate it did
+  not install is "a later installer's gate" and is rolled back with the installer that
+  installed it.
+- The change-impact estate model is generic and configurable. macOS homes (`~` → `/Users/<user>`,
+  `root` → `/var/root`) used to apply to one fixed host alias only; they now apply to every alias
+  listed in the new `estate.json` key `workstation_hosts`, with homes from `workstation_homes`.
+  The built-in defaults are exactly the synthetic `change_impact/estate.example.json` (now
+  `srv1`…`srv4`, `srv4m` and `workstation-2` / `workstation-2.local`, `ops.example.com`); a test
+  pins the two together. **Upgrade note:** a local `estate.json` that used the old home-map key
+  must rename it to `workstation_homes` and list its macOS hosts in `workstation_hosts`.
+- The second-workstation installer is now `scripts/install-second-workstation-core-guards.sh`
+  (with `scripts/tests/test_second_workstation_shared_modules.py` and fixture
+  `managed-settings.workstation-2.sample.json`); its header describes only what
+  it installs. **Upgrade note:** its revert backup is now `$LIB/backups/second-workstation-pre-core-guards`,
+  so an install made by the old-named installer is reverted with the copy that installed it.
+  The installer pins for `hook_env_wrap.py` and `governance_pycache.py` (docstrings only) and the
+  classifier, settings-candidate builder and ctl were recomputed (`repin-installers.py --check` OK).
+- `guards/estate_constraint_gate.py` no longer names hosts in its advice: "route the component
+  to …" and "deploy to …" list the hosts the estate model marks `accepts_new_services: true`
+  (they named two hosts of the example estate whatever the model said).
+- Comments in the pinned `guards/destructive_action_guard.py` and `guards/redact-secrets.py` were reworded (comments only) and their second-workstation installer pins recomputed; **Upgrade note:** installed copies no longer match the pins, so reinstall them.
+- Shipped comments, docstrings and messages no longer carry personal history: requests, complaints, dated operator decisions and reviewer rulings, builder-session notes, a notes-vault path, instruction-file sections, or details of one deployment's machines. The credential-write and wildcard-staging deny messages state the rule itself ("No hardcoded secrets.", "No `git add .` without review."). The destructive-action guard's firewall-sync message no longer quotes a notes file or a firewall ID; the self-kill guard's deny message no longer cites a dated incident with process ids; the audit-ingest receiver lists its security requirements instead of an approval record; the vendored `harness/gates.py` docstring and the installer comments no longer describe the build sessions or one deployment's workstation. The pins for `destructive_action_guard.py`, `credential_write_guard.py`, `redact-secrets.py`, `disable_all_hooks_tripwire.py`, `harness/gates.py`, `build_settings_candidate.py` and `change-impact-ctl.sh` were recomputed; **Upgrade note:** reinstall with `install-second-workstation-core-guards.sh` / `harden-hook-env.sh` / `install-change-impact-gate.sh` (see "Upgrade notes").
+- Comments, docstrings and three messages no longer narrate incidents of one installation (dates, counts, what an agent did in a session, quoted private notes); each now states what it prevents and why. This covers the destructive-action guard's header, comments and deny message (which ended with a dated "History:" line); the secret-output guard and the redactor; the credential-write guard and its deny message (which said when the rule became enforced); `text_masking.py`; the Telegram approver (its "correction" note and a timeout comment) and its tests; the security hook and both hook wrappers; the dead-end, open-ended-question and trust-broker modules; `estate_constraint_gate.py`, whose header now describes the generic configurable estate model and names no unshipped file; `hook_env_wrap.py` and the `harden-hook-env.sh` header; the vendored completion gate's comments and three module-docstring lines; comments in the change-impact gate, ledger and classifier; and test docstrings and labels. Spec §19 describes the deployment model and what the dry runs report instead of one install's measurements and hand-off steps, and no longer cites review records or a backlog file that do not ship (nor does `verification.md`'s FP-backlog heading). The installer pins were recomputed with `scripts/repin-installers.py`; `GATE_PATCHED_SHA` moved to `2c233db0…` and the previous patch `3373a3a6…` became the fourth `GATE_PRIOR_PATCHED_SHAS` entry (that change left the gate's logic unchanged; the credential-URL fix under Security changes it again). **Upgrade note** under "Upgrade notes".
+- The vendored `scripts/vendor/completion_claim_gate.py` no longer cites instruction-file sections, a personal constraint, a dated incident, a billing rule or tools of one deployment; its verifier prompt states the rule itself with the same wording and evidence list, and the verifier-unavailable advice is `Check with: ollama ps`. `harden-hook-env.sh` recognises the three earlier reviewed patches (`GATE_PRIOR_PATCHED_SHAS`) as already patched, so a host running one still installs (which updates it to the current patch) and `--revert` still restores the pre-vendor backup.
+- A comment in the pinned `change_impact/impact_ledger.py` no longer refers to an earlier review; its pin in `install-change-impact-gate.sh` was recomputed. **Upgrade note:** reinstall with `install-change-impact-gate.sh`.
+- The change-impact gate and ledger state the rule itself: the PreToolUse and TAMPER denies, both Stop blocks, the SessionStart context, the printed repairs and `impact_ledger.py --help` no longer cite instruction-file sections, a dated incident or one person (gendered pronouns); the accept-broken placeholder is now `'<their exact words>'`, which the ledger refuses as quote text (the old placeholder was not refused). Spec §0/§12, verification notes, comments and tests no longer carry session ids, vault paths, quoted instruction-file text or "(The operator, date)" attributions; replay labels read "waived (departure 11)" and "accepted (departure 14/15)". New `change_impact/tests/test_neutral_messages.py`. Pins for `change_impact_gate.py`, `impact_ledger.py`, `change_impact_classifier.py`, `destructive_action_guard.py` and `credential_write_guard.py` recomputed; **Upgrade note:** reinstall with `install-change-impact-gate.sh` / `install-second-workstation-core-guards.sh`.
+- `GATE_PRIOR_PATCHED_SHAS` is now tested against a committed fixture of the earlier vendored-gate patch shas (`scripts/tests/fixtures/gate_prior_patched_shas.txt`, each with the commit it came from), so the test still holds after a release squash. The fixture has one history boundary line, `# history-starts-at: <description>`: lines above it name commits that predate the published history (the release squash removes them) and are exempt from reach; lines below it must each be on HEAD's history of the vendored gate in a full clone, or the cross-check fails. Wherever history reaches a fixture commit, that commit must hold exactly its sha, and every committed version of the vendored gate on HEAD's history must be in the fixture or be the current patch. Only a shallow clone skips the cross-check; a squashed clone is a normal full clone whose fixture lines all sit above the marker. After a future change to the vendored gate, append the old `GATE_PATCHED_SHA` at the end of the fixture (below the marker) with the commit that introduced it, add it to `GATE_PRIOR_PATCHED_SHAS`, then run `python3 scripts/repin-installers.py`, which sets `GATE_PATCHED_SHA` and the gate's `PINS` line to the new file's sha256, and check that `repin-installers.py --check` says OK. The non-comment lines above the marker are pinned by sha256 in the test (`PRE_SQUASH_BLOCK_SHA256`, line endings included), so in a squashed clone, where no history reaches them, an added, dropped, reordered or edited line there still fails. All eight current lines sit above the marker, because the release squash removes every commit they name. `harden-hook-env.sh` / `docs/HARDENED-MODE.md` say "one of eleven reviewed hashes" (was "three").
+- `disable_all_hooks_tripwire.py` no longer hard-codes one allowed `CODEX_PATH` (a shim under the governed account's `~/.local/bin`) and refuses every other value. By default `CODEX_PATH` is not a governance knob. `scripts/set-host-constants.py --codex-path <path>` sets `CODEX_PATH_ALLOWED` in the tripwire; a project env may then set `CODEX_PATH` only to that path (`docs/HARDENED-MODE.md`). **Upgrade note** under "Upgrade notes".
+
+### Tests
+- The suite no longer reaches services on the test host. A root `conftest.py` refuses, in
+  the test process, connections to the ports of common local services (8085 telemetry,
+  6333/6334 Qdrant, 11434 Ollama and others) on any address of this machine, and the test
+  that tried fails at teardown. It also points `QDRANT_URL` / `OLLAMA_URL` at the closed
+  port 9 for every child process.
+  - The guard judges the parsed address, never its spelling: IPv4-mapped IPv6, `::`,
+    expanded `::1`, numeric and bytes hosts, and resolved names all count, including the
+    machine's own hostname and its LAN and mesh addresses.
+  - It covers `_socket.socket` and class-level `connect` calls through an audit hook.
+  - It judges a port as the int `connect()` takes from it (`operator.index`), so an int
+    subclass, an IntEnum or an `__index__` object counts too.
+  `test_vendor_gates.GateBehaviour` ran the vendored gate with the real `emit.py`, which
+  posts to 127.0.0.1:8085 on every gate run; it now installs a recording stub and asserts the
+  gate's one telemetry call reached it. `scripts/tests/test_service_port_guard.py` checks the
+  guard itself:
+  - each connection form, against the test's own listener on an ephemeral port, with the
+    port list monkeypatched and the guard asserted as installed before any connect;
+  - the exact port list, and every listed port against every loopback form (a decision
+    only, with no connection);
+  - the teardown failure, in a child pytest run. The guard found two more: the `config` fixtures of `test_threat_detection` and
+  `test_integration_security` left `ollama_url` at its default, so the semantic scan posted an
+  embedding request to localhost:11434; they now use the closed port 9.
+- URL-credential refusal tests for the Guardian webhook, `SecurityQdrantClient`, the
+  collections script, `TELEGRAM_API_BASE` and the notifier (`tests/test_release_fixes_034.py`,
+  `test_vendor_gates.ShimCredentialUrl`), each with a plain-URL control.
+  - Every copy of the rule is tested, as a unit and through each client, over the 40 forms
+    in `tests/url_forms.py`. They include:
+    - `@`, `%40`, `%EF%BC%A0` and `%EF%B9%AB` in upper, lower and mixed case;
+    - the NFKC forms, among them characters that become an authority end;
+    - tab and newline forms;
+    - an `@` inside the password with text after it.
+  - Every copy and client is also tested over a generated sweep. It takes every non-ASCII
+    code point whose NFKC form holds `/`, `?`, `#`, `@`, `\`, `:` or `%` (23 of them) and
+    places each in four positions around the userinfo, which gives 92 URLs.
+  - A parser oracle checks every form. Whenever urllib or httpx reads userinfo (on the URL as
+    written or on its NFKC form), or raises with the password in its message, every copy
+    refuses the URL. The same holds for a parser that also stops at `\`.
+  - The password must reach no proxy (raw or as a Basic credential), log, exception, output,
+    verdict file or notifier body.
+  - Six forms with an `@` outside the authority must be sent as configured.
+- `test_vendor_gates.CredentialUrl`: a recording proxy on a free 127.0.0.1 port receives
+  nothing for every credentialed `OLLAMA_URL` form of `tests/url_forms.py` (and one without a
+  port), and the password is in no output or file; a URL with an `@` outside the authority is
+  sent; a plain URL
+  does reach it (control); an unbuildable URL blocks instead of crashing; a 301/302/303/307/308
+  from the judge is not followed (the redirect target receives nothing) and blocks.
+  `test_patch_is_only_the_vendor_substitutions` undoes the credential fix exactly
+  (`_without_credential_fix`) before comparing with the reviewed base. On every host,
+  `test_credential_fix_undo_applies` asserts that the undone gate's sha256 is the 73acb06
+  gate's (`2c233db0…`).
+- `tests/test_release_fixes_034.py`: the embedding clients refuse every credentialed URL
+  form before any request reaches a recording proxy; control with a plain URL.
+- `scripts/tests/test_verify_governance_venv_location.py`: the venv check run from a
+  skeleton checkout in another directory checks that checkout; `GOVERNANCE_PLUGIN_DIR`
+  overrides it.
+- `test_bypass_classes` H-8 bounds (50 ms) and `test_gate_session_start` listing work (60 ms) now use the harness's `load_scaled` factor, as `test_fuzz` does for the same 50 ms budget: exact at a 1-minute load of 2 or less, scaled by load / 2 above it, capped at 8x, with a TIMING line. They failed on a busy machine at load 13 with an unscaled bound. A 10x slower classifier or listing still fails. `test_timing_load` pins that both files use the helper.
+- `test_ledger` pins that case and whitespace variants of the pre-0.3.4 accept action name are not mapped to `accepted_by_operator`: the reader hashes the exact string, never a normalised one.
+- A stale installer pin now fails the suite and CI: `scripts/tests/test_host_constants_repin.py::CommittedPinsAreCurrent` runs `repin-installers.py --check` on the tree, and `.github/workflows/ci.yml` runs it as its own step before `pytest` (its comment now says that only a shallow clone skips the history cross-check).
+- `test_harden_gate_supersede`: `PreSquashBlock` pins the fixture's pre-squash block and checks what the block covers (data lines and their endings above the marker; not comments, not lines below it).
+- `test_vendor_gates`: the vendored `harness/gates.py` must equal the root-owned original in code (its module docstring was reworded); decisions of an installed gate and the vendored patch are compared without the reworded "Check with:" advice line; the base-patch shape check lists the reworded docstring lines and ignores blank lines.
+
+### Docs
+- `change_impact/docs/verification.md` was a 1,462-line build log (task readbacks, review
+  rounds, replay figures of one installation, tooling incidents). It is now a verification
+  guide: what the gate assumes about Claude Code and how to check it before installing
+  (V-1 to V-6), which test suite covers what and how to run them, how to prove an installed
+  gate denies, records and blocks (V-2, V-6 part 2), the latency budgets, the classifier
+  narrowings and the H-DOCKER decision, the departure numbers the replay report prints, and
+  the known limits (accepted residuals R5-*, the Stop gate's evidence limits, open classifier
+  limits, each checked against the current classifier). The spec and test references point
+  at its sections.
+- `guards/examples/estate.example.yaml` is now an invented estate (edge proxy, application
+  host, database, CI build host) with different roles and rules; it no longer mirrors one
+  operator's estate. It still has an enforced constraint of every predicate kind the engine
+  implements, plus `external` and `false` entries. Its suite gains a kind-coverage layer
+  (every implemented kind has an enforced constraint, each of those fires in a case, all
+  three `enforced` states appear, `--coverage` lists every id) and runs 62 checks (was 47).
+  `estate_constraint_gate.py` lists `forbidden_path` among its kinds, and its precondition
+  and SSH-port messages no longer assume a mesh-VPN restart or the operator's SSH config.
+- Said honestly: `harden-hook-env.sh` installs only on the host it was written for (it pins
+  two user scripts of that host, which are not shipped); the data-classification hard
+  stop runs only with `CLAUDE_DATA_CLASSIFICATION_GATE=1` in Claude Code's environment, for the
+  whole session; a policy `human_gate` is an audited allow with no permission prompt;
+  `forensic_retention_days` and `dashboard_port` are loaded and unused and nothing purges
+  forensic events; the audit log is append-only by convention (no trigger, hash chain or
+  signature); `--migrate-from` should run with no session open on the old install; the
+  approval files live under `~/.claude/state` whatever `CLAUDE_CONFIG_DIR` is.
+- OVERVIEW lists the two armed hooks (it listed seven); CONFIGURATION documents 15 more
+  environment variables; INSTALL, SECURITY, ADMINISTRATOR, audit-ingest-receiver,
+  guards/README and the change-impact spec correct stale versions, paths, pins, counts and
+  commands.
+- SBOM: `docs/governance.cyclonedx.json` is regenerated from the current lock (trivy 0.74.0,
+  CycloneDX 1.7, all 21 packages in `requirements.txt`, dated 2026-11-05). The committed file
+  was a 2026-07-27 trivy 0.69.1 snapshot (CycloneDX 1.6) that lagged the lock on certifi, h2
+  and urllib3. `docs/SBOM.md` now says what the file is; it described a hand-authored
+  CycloneDX 1.5 document of direct dependencies only. The new snapshot carries no artifact
+  hashes; `requirements.txt` holds them.
+- The change-impact spec and verification notes describe the product, not one installation:
+  no notes-vault frontmatter, no unshipped host gates in the install-impact table (§13) or in
+  V-4, no named deployment machines in §19, and no build-session byline or shadow-log
+  census of one run.
+- Removed two estate-specific documents that were not product documentation:
+  `scripts/docs/hook-env-audit.md` (an install log with private hashes and hosts) and
+  `change_impact/docs/analysis.md` (an analysis of one installed tree). Machine-specific
+  temp paths in test fixtures are now synthetic.
+
+### Upgrade notes
+- **Frozen root installers refuse this release's files until they are replaced.** 0.3.4
+  changes files the root installers pin by sha256:
+  - `harden-hook-env.sh` pins `scripts/vendor/harness/gates.py` (was `7d8c5271…`),
+    `scripts/vendor/completion_claim_gate.py`, `scripts/vendor/notify_shim.py`,
+    `scripts/disable_all_hooks_tripwire.py`,
+    `scripts/hook_env_wrap.py` and `scripts/governance_pycache.py`;
+  - `install-second-workstation-core-guards.sh` pins the tripwire, `hook_env_wrap.py`,
+    `governance_pycache.py`, `guards/destructive_action_guard.py`,
+    `guards/credential_write_guard.py`, `guards/secret_output_guard.py`,
+    `guards/redact-secrets.py` and the shared modules `guards/text_masking.py` and
+    `guards/_vendor/stop_chain.py`;
+  - `install-change-impact-gate.sh` pins `change_impact/change_impact_gate.py`,
+    `change_impact/impact_ledger.py`, `change_impact/change_impact_classifier.py`,
+    `change_impact/build_settings_candidate.py`, `scripts/change-impact-ctl.sh` and the two
+    shared modules.
+
+  Every one of these changed in comments, docstrings or messages only, except where an
+  entry above says otherwise. An installed hardened copy of any of them therefore differs
+  from the release's pin (`harden-hook-env.sh --status` reports `DIFFERS from pin` for its
+  files) until it is reinstalled
+  from the release's installers.
+
+  A frozen copy of an earlier installer (for example the root-owned
+  `/usr/local/governance-lib/harden-hook-env.sh`) checks the files it stages from the checkout
+  against its own pins. Its install therefore stops before it changes anything, with
+  `Refusing: gates.py sha256 <new> != pinned 7d8c5271…` (or `MANIFEST PIN MISMATCH` for
+  the change-impact installer). With the frozen `harden-hook-env.sh`, `--status` and
+  `--revert` keep working. `--check-v7b` and `--upgrade-v7b` from the frozen copy refuse too
+  (`Refusing: hook_env_wrap.py sha256 <new> != pinned <old>`): V-7b stages `verified_run.py`,
+  `hook_env_wrap.py` and `governance_pycache.py`, and 0.3.4 changes the docstrings of the
+  last two. Run them from the release's installer once it is the frozen copy. The steps to
+  install 0.3.4:
+  1. Review the release's installer.
+  2. Copy it over the frozen copy (root-owned, as its header and spec §11.1 describe).
+  3. Run the install from that new frozen copy. On an already hardened host, run `--revert`
+     first: the install refuses managed commands that are already converted.
+
+  Until then, the release's `harden-hook-env.sh --status` reports an installed earlier
+  `gates.py` as `DIFFERS from pin`. The install overwrites `gates.py` whatever is installed,
+  so no earlier `gates.py` sha needs to stay accepted. The installed completion gate is
+  different: the install refuses an unknown one. `harden-hook-env.sh` therefore accepts every
+  earlier vendored patch (`GATE_PRIOR_PATCHED_SHAS`, now including `99f6bfdb…`, `3373a3a6…`, `2c233db0…`, `8ce31b0f…`, `f9e3eba9…` and `ed8c121e…`).
+- **`CODEX_PATH`.** The old tripwire allowed exactly one `CODEX_PATH` in a project env, the
+  QA shim under the governed account's `~/.local/bin`, and refused every other value. 0.3.4
+  allows any value by default. To keep the old restriction, run
+  `python3 scripts/set-host-constants.py --user <you> --codex-path <home>/.local/bin/<shim file name>`
+  with the shim path the old tripwire allowed. Review and commit the change, then reinstall the
+  tripwire (`harden-hook-env.sh` or `install-second-workstation-core-guards.sh`): the script
+  re-pins the installers, so the installed tripwire no longer matches until it is reinstalled.
+
+## 0.3.3 — 2026-11-02
+
+Patch: archive labels belong to a source however its path is spelled, and tests pin five
+more migration guarantees. Nothing to do by hand.
+
+### Fixed
+- `--migrate-from` with a relative path could mix two old installs in one archive
+  folder again. The migration marker recorded the path as typed (`governance`), and a
+  later run resolved it against its own working directory, so a different
+  `.../governance` given relatively from elsewhere was taken for the first one: its
+  database went to `audit.1.db` in the first source's folder and its edited files with
+  the same names were not archived. The same source given absolutely got a second,
+  duplicate folder. No data was lost (sources are never modified and every event was
+  merged). The marker now records the resolved path (realpath), and a source reuses the
+  label it already owns whatever the spelling: relative, absolute, through a symlink, or
+  `.`.
+- Markers written by 0.3.0-0.3.2 are still read. Absolute paths in them are resolved as
+  before. A relative path in them cannot be resolved (the directory it was relative to is
+  unknown), so its label is treated as owned by no source that can be named: it is never
+  reused and nothing is mixed into it. A later `--migrate-from` of that source writes a
+  new `<label>-N` folder (a duplicate copy, never a mix or a loss).
+
+### Tests
+- Relative, absolute and symlinked spellings of the same source, from different working
+  directories, keep one label; a different same-named source keeps its own; the marker
+  holds resolved paths; nothing is lost and the sources are unchanged.
+- A relative path in a 0.3.2-style marker is never reused and never mixed into.
+- The first run that recorded a label owns it (a 0.3.1 marker can name two sources under
+  one label).
+- With the marker lost, an archive folder already on disk is never reused.
+- Making `migrated/` owner-only never follows a symlink (the target's mode is unchanged).
+- A symlinked sibling version that points to another sibling is skipped too, so that
+  version is archived once.
+
+### Docs
+- `scripts/install-change-impact-gate.sh`: the `SHARED_SHA256_*` comment now says the
+  pins are the sha256 of this repo's shipped `guards/_vendor/stop_chain.py` and
+  `guards/text_masking.py` (installed into the governance dir by
+  `install-second-workstation-core-guards.sh`). It named a `~/.claude` commit whose `text_masking.py`
+  does not match the pin.
+
+## 0.3.2 — 2026-11-01
+
+Patch: migration archives become private and stay apart per source, and tests pin four
+more migration guarantees. Nothing to do by hand.
+
+### Fixed
+- `migrated/` archives (copies of old audit dbs, policy files and logs) are now
+  owner-only: directories 0700, files 0600, whatever the umask. They used to keep the
+  umask's 0755/0644 and were private only because the data directory itself is 0700.
+  Archives written by 0.3.0/0.3.1 get the new modes on the next
+  `python -m governance.lib.paths --migrate-from DIR`; or run
+  `chmod -R go= <data dir>/migrated`.
+- Two old installs in directories with the same name (for example `/a/governance` and
+  `/b/governance`, through `GOVERNANCE_LEGACY_ROOTS` or `--migrate-from`) are archived
+  under `migrated/governance/` and `migrated/governance-2/` instead of being mixed into
+  one folder, where the second one's edited files with the same names were dropped. Each
+  label belongs to one source path, as recorded in the migration marker, so a repeat
+  `--migrate-from` of either reuses its own folder. No data was lost before (sources are
+  never modified, and every event was merged); only the archive was mixed.
+
+### Tests
+- A repeat `--migrate-from` after live edits to policy files, manifests,
+  `session-state.json` and logs leaves those live files byte-identical.
+- The data directory is 0700, and every archive directory/file is 0700/0600, under umask
+  022 with 0644 sources, also after a repeat run that writes `audit.<n>.db`.
+- A legacy row whose `event_id` is already in the live audit trail never replaces the
+  live row (INSERT OR IGNORE, not OR REPLACE).
+- A symlinked sibling version directory in the plugin cache is never a migration source,
+  wherever it points, and is left untouched (documented in `governance/lib/paths.py`).
+
+### Docs
+- `scripts/install-second-workstation-core-guards.sh` and `scripts/docs/hook-env-audit.md` now say that
+  the `stop_chain.py` / `text_masking.py` pins are the sha256 of this repo's shipped
+  `guards/_vendor/stop_chain.py` (cb579852a2e2…) and `guards/text_masking.py`
+  (28b4ad259903…). The audit table listed an older `text_masking.py` hash (ff73acaf…)
+  that the installer refuses.
+
+## 0.3.1 — 2026-10-31
+
+Patch: one migration fix, tests that pin the 0.3.0 migration guarantees, and docs.
+Nothing to do by hand.
+
+### Fixed
+- A repeat `python -m governance.lib.paths --migrate-from DIR` no longer overwrites the
+  archived `migrated/<label>/state/audit.db`, as the documentation always said. An
+  unchanged source is skipped; a source with new events since the last run is archived
+  to `audit.<n>.db` beside the first copy. Its new events are still merged into the live
+  audit trail as before.
+
+### Tests
+- 12 hook processes starting a first run at once on one data directory give exactly
+  one migration run, no tracebacks and the full row count (pins the migration lock).
+- A legacy audit db left by a killed session (`audit.db` with a non-empty `-wal` and a
+  `-shm`, no process holding it) stays byte-identical after migration, and its
+  WAL-only events are migrated (pins the read-through-a-private-copy rule).
+- `scripts/tests/test_second_workstation_shared_modules.py` checks the installer's sha256 pins
+  against the files this repo ships (`guards/`, `guards/_vendor/`, `scripts/`), which
+  are the only bytes the installer accepts, instead of a private `~/.claude` checkout.
+
+### Docs
+- README: a warning that `claude plugin uninstall` deletes the data directory, and the
+  audit trail with it, without printing anything. Keep it with
+  `claude plugin uninstall --keep-data`, or set `GOVERNANCE_DATA_DIR` to a directory
+  outside `~/.claude/plugins/data/`.
+
+## 0.3.0 — 2026-10-31
+
+Minor bump, not a patch: where the plugin keeps its data changes, and existing
+installs are migrated on first run. Nothing to do by hand in the common case.
+
+### Changed
+- **State lives outside the plugin directory.** The audit trail (`audit.db`), the
+  audit buffer, the manifest registry, session state, the audit token, agent manifests,
+  the hook logs (formerly `governance/state/`) and your editable policy files now live
+  in a per-user data directory: `GOVERNANCE_DATA_DIR`, else Claude Code's
+  `${CLAUDE_PLUGIN_DATA}` (`~/.claude/plugins/data/governance-<marketplace>/`), else
+  `${CLAUDE_CONFIG_DIR:-~/.claude}/governance/`. Before this, every plugin update
+  installed into a new version directory and silently started an empty audit trail.
+  See docs/CONFIGURATION.md, "Where governance keeps its data".
+- **`state/*.yaml` are read-only templates.** `tool-tiers.yaml`, `host-allowlist.yaml`,
+  `classification-patterns.yaml`, `security-config.yaml` and `manifests/unknown.yaml`
+  are copied into the data directory on first run and never overwritten after that,
+  so your edits survive updates. Edit the data-directory copies.
+- `GOVERNANCE_PLUGIN_ROOT` now only says where to import the code from; it no longer
+  moves state. The slash commands import from `${CLAUDE_PLUGIN_ROOT}` and read the same
+  data directory as the hooks.
+- The wrappers' "no QDRANT_API_KEY ... runs without Qdrant" and "venv python missing"
+  notes print once per session (keyed by the `session_id` in the hook's stdin payload)
+  instead of on every tool call. `GOVERNANCE_DEBUG=1` restores every-call output.
+- `hooks/hooks.json` no longer carries `_history`, `_staged_out`, `_known_limitation`
+  or `_revert`; Claude Code reported the top-level ones as unknown keys at ERROR level
+  on every start. Their text is in docs/HOW-TO-USE.md ("Arming more hooks").
+
+### Migration (automatic)
+- On first run, under a lock, 0.3.0 copies state from the current plugin directory and
+  from older version directories Claude Code still keeps beside it
+  (`plugins/cache/<marketplace>/governance/<version>/`, kept 14 days after an update).
+  Audit events from every old database are merged by `event_id`; each YAML file,
+  manifest and state file comes from the newest old copy that has it; whole untouched
+  copies go to `<data dir>/migrated/<plugin>-<version>/`. Nothing in the old
+  directories is changed or deleted; each gets a `state/.migrated-to` note. The run is
+  recorded in `<data dir>/.migrated-from-plugin-root.json` and does not repeat.
+- **If your old install is somewhere else** (for example a hand-installed copy under
+  `~/.claude/plugins/local/`, or an update older than 14 days whose directory Claude Code
+  already removed), import it explicitly:
+  `python -m governance.lib.paths --migrate-from /path/to/old/governance` (safe to repeat).
+  `GOVERNANCE_LEGACY_ROOTS` replaces the automatic source list.
+- **Uninstall now deletes the audit trail** with the rest of `CLAUDE_PLUGIN_DATA`
+  unless you pass `claude plugin uninstall --keep-data`.
+- Sessions still running 0.2.x keep writing to their old directory until restarted;
+  events they write after the migration ran are not copied automatically (use
+  `--migrate-from` on that directory).
+
+### Added
+- `governance/lib/paths.py` (resolution, seeding, migration; `python -m
+  governance.lib.paths [--ensure | --migrate-from DIR]`), `hooks/lib/data-dir.sh` (the
+  same resolution for the bash wrappers), `tests/test_data_dir.py`.
+
+## 0.2.0 — 2026-10-29 dogfood port
+
+Ports three months of production use back into the public plugin. Highlights first,
+then everything a user must know to upgrade.
+
+### Added
+- **External-communication approval gate** (`governance/lib/approval_gates.py`,
+  `hooks/approval_gate_hook.py`): outbound sends in the enforced tier (Artifact
+  publish, email send/draft, calendar invites) are denied until the operator approves
+  that exact content SHA-256 out of band; other outbound categories (code hosting,
+  deploys, cloud storage, web fetch, automation, shell egress) are logged, not blocked.
+  A data-classification hard stop for third-party data in gated skills. **Fails
+  closed.** The outbound surface is one module, `guards/outbound_surface.py`.
+- **Bundled out-of-band approver** `guards/telegram_approval.py` (off until
+  `GOVERNANCE_BOT_TOKEN` / `GOVERNANCE_APPROVER_ID` are configured).
+- **Change-impact gate** (`change_impact/`): a ledger-backed gate that denies
+  high-risk changes (keys, ssh, settings/hooks, launchd/systemd, cron, firewall,
+  destructive docker/compose, account and permission changes...) until a ledger entry
+  lists what depends on the target and how each dependent is handled; Stop and
+  SessionStart checks, shadow replay, smoke test, and its full test matrix. Estate
+  catalogue externalized to `change_impact/estate.json` (synthetic default).
+- **Audit-ingest receiver** (`governance/lib/audit_ingest_api.py`,
+  `scripts/run-audit-ingest.sh`, example LaunchAgent, `docs/audit-ingest-receiver.md`)
+  and the external-producer path in the audit bus.
+- **Opt-in guards** (`guards/`, see `guards/README.md`): destructive-action guard,
+  credential-write guard, secret-output guard + redactor, self-kill guard, estate
+  constraint gate (generic engine + `examples/estate.example.yaml`), and the two
+  interactive Stop gates — **dead-end gate** and **open-ended-question gate** — with
+  their operator wording now in `stop-gates.json` instead of the code. None is armed by
+  installing the plugin.
+- **Shared dependency, vendored:** `guards/_vendor/stop_chain.py` (the "did this gate
+  already block in this chain?" walk) is owned by the validation-gate project and
+  vendored here unchanged (sha256 pinned by the installers). Update it from there.
+- **Hardened-mode engines** (`scripts/verified_run.py`, `disable_all_hooks_tripwire.py`,
+  `hook_env_wrap.py`, `governance_pycache.py`) and the per-host sudo installers, with
+  `scripts/set-host-constants.py` and `scripts/repin-installers.py`. The generic
+  installer is **proposed, not implemented**: `docs/HARDENED-MODE.md`.
+- `state/manifests/unknown.yaml` — shipped top-level manifest (see Fixed).
+- Docs: `docs/CONFIGURATION.md`, `docs/HARDENED-MODE.md`, `guards/README.md`,
+  `config/governance.env.example`, this changelog.
+- Tests: approval gates, audit ingest, external audit bus, provenance hook, the guard
+  suites, the change-impact suites (run from `pytest` via `tests/test_script_suites.py`),
+  a fresh-install test for the default hooks, version-sync test, stop-gate wording tests.
+
+### Changed
+- **Default hook set is conservative:** only the approval gate and the trust-broker
+  pre-tool check (`pre_tool_check_wrapper.sh`) are registered in `hooks/hooks.json`.
+  0.1.x registered all seven hooks; that set once caused a total tool blockage. The
+  rest stay on disk — `docs/HOW-TO-USE.md#arming-more-hooks`.
+- Hook wrappers take `GOVERNANCE_PYTHON` and `GOVERNANCE_SECRETS_HELPER`, and use an
+  already-exported `QDRANT_API_KEY` first.
+- `threat_detection.py`: curl `--request`/`-T` exfiltration detection.
+  `trust_broker.py`: a Task/Agent call with no `subagent_type` maps to the harness
+  default agent instead of being refused. `pre_tool_check.py` logs its fail-open path.
+- `verified_run.py` and the tripwire derive the governed account's home from the
+  password database (no hardcoded home).
+
+### Fixed
+- An armed `pre_tool_check` on a fresh install denied every tool ("Tool not in agent's
+  permitted_tools") because no top-level manifest existed; `state/manifests/unknown.yaml`
+  now ships.
+- Kept from 0.1.x and re-applied onto the ported code: dashboard token minting requires
+  the bootstrap secret (no anonymous operator tokens); manifest loading rejects path
+  traversal; the audit buffer redacts credential-named fields and is created `0600`.
+- `scripts/set-host-constants.py` now re-pins the installers in the same run (`--no-repin`
+  opts out). A rewrite without a repin left `install-change-impact-gate.sh` refusing its
+  own manifest. The launcher refusal now prints the installed and pinned sha256 and says
+  to install this tree's launcher first (`harden-hook-env.sh --upgrade-v7b`).
+- The change-impact host-integration suites read the governed account from the
+  installers' HOST CONSTANTS instead of hardcoding the example account, so they give the
+  same results on a tree configured for another account.
+- The bytecode-cache tests (`test_governance_pycache`, `test_verified_run_pycache`) build
+  their pyc names, forged bytecode and user-site path for `/usr/bin/python3`, the
+  interpreter under test, instead of the interpreter running pytest. They failed when
+  pytest ran from a venv of another Python version.
+
+### Security
+- **Dependency bumps (transitive, `requirements.txt`, re-locked with
+  `pip-compile --generate-hashes --upgrade-package`):**
+  - `certifi` 2026.7.22 → **2026.10.18** fixes CRITICAL GHSA-6q48-6c7w-9gw2 (via httpx/httpcore).
+    **Release age:** PyPI `upload_time` is 2026-10-18T16:21:06, 11 days before this entry.
+    That is under the project's 14-day minimum, but it is the only fixed release for a
+    CRITICAL, so it is taken anyway.
+  - `urllib3` 2.7.0 → **2.8.0** fixes HIGH CVE-2026-97687 and CVE-2026-97689 (via
+    qdrant-client). Uploaded 2026-09-15, which clears the 14-day minimum.
+  - `trivy fs --scanners vuln --severity HIGH,CRITICAL --skip-dirs .venv .` now reports
+    0 HIGH / 0 CRITICAL. Re-install with
+    `.venv/bin/pip install --require-hashes -r requirements.txt`.
+- **PyJWT 2.13.0 → 2.15.1** (`requirements-dev.txt`, used at runtime by the optional
+  dashboard API) fixes 1 CRITICAL (CVE-2026-102268, auth bypass) and 6 HIGH advisories.
+  `requirements-dev.in` now floors `PyJWT>=2.14.0`; 2.15.1 was uploaded 2026-09-28, which
+  clears the 14-day minimum. Dashboard installs: `pip install fastapi 'PyJWT>=2.14.0'`.
+  The README and scan report now show how to trivy-scan every `requirements*.txt` file.
+- **Scan claims dated:** the README and `docs/scan/scan-report.md` now tie "0 critical / 0 high"
+  to the 0.1.x Code Hardener scan of 2026-07-24 and show the current trivy result next to it.
+  `requirements-dev.txt` is outside trivy's default scope, and it still pins `pyjwt` 2.13.0
+  (1 CRITICAL and 6 HIGH, fixed in 2.14.0). The scan report records this.
+- Test fixture: a container name in `change_impact/tests/test_classifier.py` that pointed at
+  an operator's private deployment is now the neutral `agent_api_1`. It keeps the same
+  compose `<project>_<service>_<n>` shape and the same `H-DOCKER` expectation.
+
+### Upgrade notes (config migration)
+1. **Hooks:** if you relied on the 0.1.x hooks other than the two above, re-arm them
+   one at a time (HOW-TO-USE). After upgrading, open a fresh session and confirm
+   ordinary tools work.
+2. **Approval gate:** Artifact publishes and email sends are now denied until you
+   configure an approver (`docs/CONFIGURATION.md#approval-gate-and-the-approver`) —
+   or remove the gate's entry from `hooks/hooks.json`.
+3. **Manifests:** if you keep your own `state/manifests/unknown.yaml`, it is now a
+   tracked file; keep your local edits or move them to a per-agent manifest.
+4. **Interpreter:** point `GOVERNANCE_PYTHON` at a Python 3.11+ with
+   `requirements.txt` installed if `python3` on your PATH lacks it.
+5. **Guards / change-impact / hardened mode:** new and opt-in; nothing to migrate.
