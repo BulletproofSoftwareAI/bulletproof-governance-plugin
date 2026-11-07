@@ -5,7 +5,7 @@
 If you discover a security vulnerability in `bulletproof-governance-plugin`,
 please report it responsibly:
 
-- Open a [private security advisory](https://github.com/bulletproofsoftware-ai/bulletproof-governance-plugin/security/advisories/new)
+- Open a [private security advisory](https://github.com/BulletproofSoftwareAI/bulletproof-governance-plugin/security/advisories/new)
   on GitHub (preferred), or
 - Open a regular issue **only** if the vulnerability is already public.
 

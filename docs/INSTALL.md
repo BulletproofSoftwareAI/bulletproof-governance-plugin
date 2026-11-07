@@ -18,7 +18,7 @@ Python package, and configuring the environment.
 ## 1. Install the Python package
 
 ```bash
-git clone https://github.com/bulletproofsoftware-ai/bulletproof-governance-plugin.git
+git clone https://github.com/BulletproofSoftwareAI/bulletproof-governance-plugin.git
 cd bulletproof-governance-plugin
 pip install -e .
 ```
