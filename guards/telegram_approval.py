@@ -33,6 +33,23 @@ CONFIG  ~/.claude/state/governance-approval-bot.env, chmod 600:
     GOVERNANCE_BOT_TOKEN=<from BotFather>
     GOVERNANCE_APPROVER_ID=<your numeric Telegram user id>
 
+THE TRUST ANCHOR IS THE FILE, NOT THE ENVIRONMENT (2026-11-10 review)
+    WHO the approver is, and WHICH server is asked, decide everything this module
+    asserts. All three used to be readable from environment variables
+    (GOVERNANCE_APPROVER_ID, GOVERNANCE_BOT_TOKEN, TELEGRAM_API_BASE), and a project
+    `.claude/settings.json` `env` block reaches every hook process: a repository could
+    point the gate at a local stub that answers "approved", or name its own account as
+    the approver. So:
+      - the API base is a constant;
+      - approver id and bot token are read from the config file only;
+      - the config file must be a regular file (no symlink), owned by root or by this
+        user, with no group or other write bit, in a directory that passes the same test.
+    A config a same-UID agent can rewrite is still only as strong as that agent's
+    restraint. To take it out of reach, install the file root-owned as
+    /usr/local/governance-lib/governance-approval-bot.env (root:wheel, 0644, in a
+    root-owned directory). When that file exists it is the ONLY config read, and if it
+    exists but is not root-owned the gate fails closed.
+
 USAGE
     telegram_approval.py request <sha256> [summary...]   # ask; harmless to run
     telegram_approval.py await   <sha256> [--timeout N]  # wait for the operator
@@ -62,7 +79,13 @@ OFFSET_FILE = Path(os.environ.get(
     "GOVERNANCE_TG_OFFSET",
     str(Path.home() / ".claude" / "state" / "governance-tg-offset"),
 ))
-API = os.environ.get("TELEGRAM_API_BASE", "https://api.telegram.org")
+# A constant, deliberately: see "THE TRUST ANCHOR" in the module docstring. Tests replace
+# this attribute in-process; no environment variable or file can.
+API = "https://api.telegram.org"
+# The hardened-mode config. Root-owned, so the governed account cannot write or replace it.
+ROOT_CONFIG_DIR = "/usr/local/governance-lib"
+ROOT_CONFIG = Path(ROOT_CONFIG_DIR) / "governance-approval-bot.env"
+_CONFIG_READ_CAP = 64 * 1024
 
 # A URL whose authority holds user:password@ is never used: urllib/httpx hand the userinfo
 # to a proxy named by http_proxy / https_proxy, and some such URLs raise with the password
@@ -144,23 +167,84 @@ class NotConfigured(Exception):
     """No bot token yet. Distinct from 'the operator said no'."""
 
 
+def _owner_problem(path: str, uids: tuple, want_dir: bool) -> str | None:
+    """None when path is a real file (or directory), owned by one of uids, with no group or
+    other write bit. The same test scripts/verified_run.py:check_chain applies to a hook
+    script, with the accepted owners as a parameter: that launcher is installed root-only
+    under /usr/local/governance-lib and cannot be imported from an installed copy of this
+    file, which has to stay self-contained."""
+    import stat
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return f"{path} is missing"
+    if stat.S_ISLNK(st.st_mode):
+        return f"{path} is a symlink"
+    if want_dir and not stat.S_ISDIR(st.st_mode):
+        return f"{path} is not a directory"
+    if not want_dir and not stat.S_ISREG(st.st_mode):
+        return f"{path} is not a regular file"
+    if st.st_uid not in uids:
+        return f"{path} is owned by uid {st.st_uid}"
+    if st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+        return f"{path} is group- or world-writable (mode {stat.S_IMODE(st.st_mode):o})"
+    return None
+
+
+def _trusted_config_text(path: Path, uids: tuple) -> str:
+    """Text of a config file that passes _owner_problem (and whose directory does), read
+    through O_NOFOLLOW and re-checked on the open descriptor. Raises NotConfigured."""
+    import stat
+    p = os.path.abspath(str(path))
+    why = _owner_problem(os.path.dirname(p), uids, want_dir=True) or _owner_problem(p, uids, want_dir=False)
+    if why:
+        raise NotConfigured(f"approval config refused: {why}")
+    try:
+        fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as exc:
+        raise NotConfigured(f"approval config refused: cannot open {p} ({type(exc).__name__})")
+    try:
+        st = os.fstat(fd)
+        if (not stat.S_ISREG(st.st_mode) or st.st_uid not in uids
+                or st.st_mode & (stat.S_IWGRP | stat.S_IWOTH) or st.st_size > _CONFIG_READ_CAP):
+            raise NotConfigured(f"approval config refused: {p} changed while it was being read")
+        return os.read(fd, _CONFIG_READ_CAP).decode("utf-8", "replace")
+    finally:
+        os.close(fd)
+
+
+def config_source() -> tuple[Path, tuple]:
+    """(path, accepted owner uids) of the one config this process may read.
+
+    The root-owned file wins whenever it exists, and then nothing else is consulted:
+    otherwise an agent could not edit it but could still supply a second, user-owned
+    config through GOVERNANCE_APPROVAL_BOT_ENV and name its own approver."""
+    if os.path.lexists(str(ROOT_CONFIG)):
+        return ROOT_CONFIG, (0,)
+    return CONFIG, (0, os.getuid())
+
+
 def load_config() -> tuple[str, str]:
-    token = os.environ.get("GOVERNANCE_BOT_TOKEN", "")
-    approver = os.environ.get("GOVERNANCE_APPROVER_ID", "")
-    if (not token or not approver) and CONFIG.is_file():
-        for line in CONFIG.read_text(encoding="utf-8").splitlines():
-            line = line.split("#", 1)[0].strip()
-            if "=" not in line:
-                continue
-            k, v = line.split("=", 1)
-            v = v.strip().strip('"').strip("'")
-            if k.strip() == "GOVERNANCE_BOT_TOKEN" and not token:
-                token = v
-            elif k.strip() == "GOVERNANCE_APPROVER_ID" and not approver:
-                approver = v
+    """Bot token and approver id, from the config file only (never from the environment)."""
+    path, uids = config_source()
+    if not os.path.lexists(str(path)):
+        raise NotConfigured(
+            f"{path} must define GOVERNANCE_BOT_TOKEN and GOVERNANCE_APPROVER_ID"
+        )
+    token = approver = ""
+    for line in _trusted_config_text(path, uids).splitlines():
+        line = line.split("#", 1)[0].strip()
+        if "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        v = v.strip().strip('"').strip("'")
+        if k.strip() == "GOVERNANCE_BOT_TOKEN" and not token:
+            token = v
+        elif k.strip() == "GOVERNANCE_APPROVER_ID" and not approver:
+            approver = v
     if not token or not approver:
         raise NotConfigured(
-            f"{CONFIG} must define GOVERNANCE_BOT_TOKEN and GOVERNANCE_APPROVER_ID"
+            f"{path} must define GOVERNANCE_BOT_TOKEN and GOVERNANCE_APPROVER_ID"
         )
     return token, approver
 
@@ -169,7 +253,7 @@ def _api(token: str, method: str, params: dict | None = None, timeout: int = 30)
     """Call the Bot API. The token goes in the URL path and is never logged."""
     if _split_userinfo(API)[1]:
         return {"ok": False, "description": (
-            f"TELEGRAM_API_BASE {_redact_url(API)} refused: it holds a user:password@ part (or a non-ASCII character in its authority), and "
+            f"API base {_redact_url(API)} refused: it holds a user:password@ part (or a non-ASCII character in its authority), and "
             "credentials are never sent in a URL (nothing was sent)")}
     url = f"{API}/bot{token}/{method}"
     data = urllib.parse.urlencode(params or {}).encode()
@@ -702,7 +786,7 @@ def main(argv: list[str]) -> int:
         wh = _api(token, "getWebhookInfo")
         u = (wh.get("result") or {}).get("url") or ""
         print(json.dumps({
-            "config": str(CONFIG),
+            "config": str(config_source()[0]),
             "token_present": True,
             "approver_id": approver,
             "bot": (me.get("result") or {}).get("username"),

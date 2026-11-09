@@ -73,8 +73,11 @@ claude plugin install governance@governance
 
 The hooks self-register via `hooks/hooks.json`. Point `GOVERNANCE_PYTHON` at a Python
 3.11+ that has `requirements.txt` installed if the `python3` on your PATH does not
-(the approval gate runs `${GOVERNANCE_PYTHON:-python3}`; the pre-tool check wrapper
-tries the interpreters listed above and uses the first that can import PyYAML).
+(the pre-tool check wrapper tries the interpreters listed above and uses the first that
+can import PyYAML). The approval gate does not read `GOVERNANCE_PYTHON`: its launcher,
+`hooks/approval_gate_run.sh`, runs a system Python 3.9+ from a fixed list
+(`/usr/bin/python3` first) in isolated mode, needs only the standard library, and denies
+an outbound call if the gate cannot run.
 Every setting is documented in [docs/CONFIGURATION.md](docs/CONFIGURATION.md); a
 placeholder template is in [config/](config/).
 

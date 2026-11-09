@@ -51,6 +51,14 @@ ALLOW = [
     ("sed without -i", "sed -n '1,10p' guard.py"),
     ("mention in echo", 'echo "never run rm -rf blindly"'),
     ("grep for rm -rf", "grep -r 'rm -rf' ."),
+    # --- 2026-11-10 review: the new checks must not gate ordinary work -------
+    ("scratch rm, split flags", "rm -f -r /private/tmp/claude-501/foo/bar"),
+    ("scratch rm, long flags", "rm --recursive --force /private/tmp/claude-501/foo"),
+    ("scratch path with a harmless ..", "rm -rf /private/tmp/claude-501/a/../b"),
+    ("plain rm -f single file", "rm -f notes.txt"),
+    ("awk filter that mentions rm -rf", "awk '/rm -rf/ {print $1}' history.log"),
+    ("awk comparison", "grep -c 'rm -r' x.log | awk '$1 > 5 {print}'"),
+    ("sed print mentioning rm -rf", "sed -n '/rm -rf/p' history.log"),
 ]
 
 DENY = [
@@ -73,6 +81,26 @@ DENY = [
     # --- SQL / docker ------------------------------------------------------
     ("sql drop", 'psql -c "DROP TABLE memory.session_transcripts"'),
     ("docker volume rm", "docker volume rm local_qdrant_data"),
+    # --- 2026-11-10 review: rm flags are read as tokens ----------------------
+    ("rm split flags", "rm -f -r /Users/alice/Code/something"),
+    ("rm split flags, r first", "rm -r -f /Users/alice/Code/something"),
+    ("rm long flags", "rm --recursive --force /Users/alice/Code/something"),
+    ("rm long + short mix", "rm --force -R /Users/alice/Code/something"),
+    ("rm harmless flag first", "rm -v -rf /Users/alice/Code/something"),
+    ("rm flags after the target", "rm /Users/alice/Code/something -rf"),
+    # --- 2026-11-10 review: scratch prefixes are tested after normalisation --
+    ("dotdot out of /var/folders", "rm -rf /var/folders/../../../Users/alice/Code"),
+    ("dotdot out of the scratchpad", "rm -rf /private/tmp/claude-501/../../../Users/alice"),
+    ("dotdot out of a mktemp dir", 'T=$(mktemp -d); rm -rf "$T/../../Users/alice"'),
+    ("non-rm dotdot path", "git clean -dfx /var/folders/../../Users/alice/Code"),
+    # --- 2026-11-10 review: awk/sed can execute; no blanket exemption --------
+    ("awk system()", "awk 'BEGIN { system(\"rm -rf /Users/alice/Code\") }'"),
+    ("awk print to a pipe", "awk '{ print | \"xargs rm -rf\" }' /Users/alice/list.txt"),
+    ("awk getline from a command",
+     "awk 'BEGIN { \"rm -rf /Users/alice/x\" | getline }'"),
+    ("sed e command", "sed '1e rm -rf /Users/alice/Code' notes.txt"),
+    ("piped into awk system()",
+     "cat list.txt | awk '{ system(\"rm -rf /Users/alice/\" $1) }'"),
 ]
 
 MCP_DENY = [

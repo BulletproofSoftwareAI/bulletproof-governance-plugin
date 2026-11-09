@@ -550,9 +550,29 @@ def _t3_oversize_launchd():
 
 
 def _t3_oversize_nokw():
+    # 2026-11-10 review: this used to allow with an error. A Bash command past a parser
+    # bound now fails closed without a keyword, on one stable target.
     hits, err = _oversize("echo " + "z" * (C.BASH_CAP + 1))
-    eq(hits, [])
-    check(err is not None, "internal error reported")
+    eq(summarize(hits), [("high", "H-UNCLASSIFIABLE", ["cmd:local:unclassifiable-unparsed"])])
+    eq(err, None)
+
+
+def _t3_encoded_payload_past_segment_bound():
+    # The review's input: no cleartext keyword, padded past MAX_SEPARATORS so the parser
+    # raised before the decode-to-interpreter check ran.
+    import base64
+    blob = base64.b64encode(b"launchctl bootout gui/501/com.example.agent").decode()
+    cmd = "echo %s | base64 -d | bash; " % blob + ":;" * (C.MAX_SEPARATORS + 1)
+    eq(C.keyword_class(cmd), None, "the payload names no HIGH keyword")
+    hits, err = _oversize(cmd)
+    eq(summarize(hits), [("high", "H-UNCLASSIFIABLE", ["cmd:local:unclassifiable-unparsed"])])
+    eq(err, None)
+    padded = "echo %s | base64 -d | bash # " % blob + "x" * (C.BASH_CAP + 1)
+    hits, err = _oversize(padded)
+    eq(summarize(hits), [("high", "H-UNCLASSIFIABLE", ["cmd:local:unclassifiable-unparsed"])])
+    # Unpadded, the same payload is still caught by the opaque decode-to-interpreter check.
+    hits, err = _oversize("echo %s | base64 -d | bash" % blob)
+    check(any(h.level == "high" for h in hits), "unpadded payload is HIGH: %r" % summarize(hits))
 
 
 def _t3_raise_kw():
@@ -577,7 +597,8 @@ def _t3_cap_value():
 
 
 unit("t3_h8", "oversize launchd commands share a stable class target", _t3_oversize_launchd)
-unit("t3_h8", "oversize without keyword allows with error", _t3_oversize_nokw)
+unit("t3_h8", "oversize Bash without keyword fails closed", _t3_oversize_nokw)
+unit("t3_h8", "encoded payload past the segment bound fails closed", _t3_encoded_payload_past_segment_bound)
 unit("t3_h8", "classifier exception fails closed only with keyword", _t3_raise_kw)
 unit("t3_h8", "caps", _t3_cap_value)
 

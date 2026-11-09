@@ -513,10 +513,13 @@ def test_collections_script_refuses_credentialed_url(name, tmp_path):
 
 
 def _run_telegram_api(tmp_path, base, proxy_port):
+    # The API base is a module constant since the 2026-11-10 review (TELEGRAM_API_BASE is
+    # no longer read); the userinfo refusal in _api is still exercised by setting it here.
     code = ("import json, sys; sys.path.insert(0, %r); import telegram_approval as T; "
-            "print(json.dumps(T._api('123:not-a-token', 'getMe', timeout=5)))" % str(ROOT / "guards"))
+            "T.API = %r; "
+            "print(json.dumps(T._api('123:not-a-token', 'getMe', timeout=5)))"
+            % (str(ROOT / "guards"), base))
     env = {"HOME": str(tmp_path), "PATH": "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1",
-           "TELEGRAM_API_BASE": base,
            "HTTP_PROXY": "http://127.0.0.1:%d" % proxy_port, "http_proxy": "http://127.0.0.1:%d" % proxy_port,
            "HTTPS_PROXY": "http://127.0.0.1:%d" % proxy_port, "https_proxy": "http://127.0.0.1:%d" % proxy_port}
     return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env,

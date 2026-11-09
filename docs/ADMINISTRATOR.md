@@ -83,9 +83,11 @@ exists and has no caller. Nothing starts the dashboard on `dashboard_port`.
 `governance/lib/hitl_api.py` is a **read-only** HTTP surface over the
 approval-gate audit trail. It has **no approve/deny endpoint by design** — the
 gate has no external control point, so a write-back endpoint would be a fake control.
-A policy-engine `human_gate` is an audited allow: the `human_gate` event is written to
-audit.db and the tool call proceeds. Governance does not ask Claude Code for a permission
-prompt.
+A policy-engine `human_gate` blocks the tool call and writes the `human_gate` event to
+audit.db. There is no in-session approval: the operator changes the agent manifest or
+the conductor tier, or runs the tool themselves. `GOVERNANCE_HUMAN_GATE_MODE=audit`
+restores the earlier behaviour (record the event, let the call proceed). Governance does
+not ask Claude Code for a permission prompt.
 
 Run it:
 
@@ -122,7 +124,7 @@ environment or from the env file named by `BPM_ENV_FILE` (default
 ## Optional security dashboard
 
 `governance/lib/security/dashboard_api.py` is a JWT-authenticated FastAPI service
-(its docstring says port 8101; nothing in this repo launches it) exposing sessions, threats, quarantine, Guardian actions,
+(its docstring says port 8101; nothing in this repo launches it; `run_dashboard()` binds `127.0.0.1` and refuses another address without `SECURITY_DASHBOARD_ALLOW_NONLOOPBACK=1`; cross-origin browser access is off unless `SECURITY_DASHBOARD_CORS_ORIGINS` lists the origin) exposing sessions, threats, quarantine, Guardian actions,
 CSS/TUE scores, identities, forensic replay, and compliance reports. It requires
 `fastapi` and `PyJWT`, which are **not** in the core `requirements.txt`; install
 them separately if you run the dashboard, with `PyJWT` at 2.14.0 or later
@@ -142,7 +144,8 @@ these two, but it is not a production install file.
 | `session_start.py` | Never blocks session start. |
 | `pre_tool_security.py` | Fail **closed** on unknown errors; fail **open** on missing deps or infra-class errors (DB/network/FS) so a package or backend outage does not brick every tool call. |
 | `memory_integrity_hook.py` | Fail **closed** (blocks the memory write). |
-| `pre_tool_check.py` | Fail **open**. A `human_gate` verdict degrades to *allow* because there is no reachable external approval channel (the event is still audited). |
+| `pre_tool_check.py` | Fail **open** on an exception (logged), so a bug or missing dependency cannot stop every tool call. Verdicts are enforced: `deny` and `human_gate` both block (`GOVERNANCE_HUMAN_GATE_MODE=audit` turns a human gate back into an audited allow). A named agent with no manifest gets the restrictive default (no tools); only the top-level session falls back to `state/manifests/unknown.yaml`. |
+| `approval_gate_run.sh` (approval gate launcher) | Fail **closed** for outbound tools (`Artifact`, `WebFetch`, `WebSearch`, `mcp__*`) when the gate cannot run or exits non-zero; other tools pass. |
 | `post_tool_*` / cleanup | Fail **open** / non-blocking. |
 
 ## Testing

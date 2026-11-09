@@ -230,7 +230,9 @@ def case_window_budget_fails_closed():
     eq(C.MAX_WINDOW_WORDS, 16384, "operand window budget per reading")
     rm = "r" + "m"
     hits_, err = C.classify_with_status("Bash", {"command": " ".join([rm + " /etc/a%d" % (i % 50) for i in range(500)])}, CWD)
-    check(err and "operand words" in err, "500 sites x 64 words is over budget: %r" % err)
+    check(err is None and [h.trigger_id for h in hits_] == ["H-UNCLASSIFIABLE"]
+          and hits_[0].targets == ["cmd:local:unclassifiable-unparsed"],
+          "500 sites x 64 words is over budget and fails closed without a keyword: %r %r" % (hits_, err))
     many = " ".join([rm + " /etc/a%d" % (i % 50) for i in range(500)]) + "; crontab -r"
     hits_, err = C.classify_with_status("Bash", {"command": many}, CWD)
     check(any(h.trigger_id == "H-UNCLASSIFIABLE" for h in hits_), "with a HIGH keyword it fails closed: %r" % err)

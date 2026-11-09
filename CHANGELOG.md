@@ -4,6 +4,73 @@ All notable changes to this plugin. Versions follow semver; the version source i
 `.claude-plugin/plugin.json` (mirrored in `plugin.json`, `.claude-plugin/marketplace.json`
 and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
+## Unreleased
+
+Fixes for the High and Medium findings of the 2026-11-10 security review. No version
+bump yet. Regression tests: `tests/test_review_2026_11_10.py`,
+`guards/tests/test_destructive_action_guard.py`, `change_impact/tests/`.
+
+### Security
+- **Change-impact gate: a shell command past a parser bound is denied.** A Bash command
+  over 256 KiB, or one that exhausts the parser's segment budget, used to be allowed when
+  it named no HIGH keyword, so an encoded payload padded past the bound ran unclassified.
+  It is now `H-UNCLASSIFIABLE` with the target `cmd:local:unclassifiable-unparsed`, which
+  a ledger entry covers like any other target.
+- **Approval gate: the approver's identity no longer comes from the environment.**
+  `TELEGRAM_API_BASE` is gone (the base is fixed), and the bot token and approver id are
+  read only from the config file. A root-owned
+  `/usr/local/governance-lib/governance-approval-bot.env`, when present, is the only
+  config read. The user-tier file must be a regular file owned by you or root that group
+  and other cannot write, in a directory with the same property. The gate imports `outbound_surface.py`, `data_classifier.py` and
+  the approver from `~/.claude/scripts/governance` only when that directory chain is
+  root-owned. The registered command no longer takes its interpreter from
+  `GOVERNANCE_PYTHON` or `PATH`; `hooks/approval_gate_run.sh` uses a fixed list, runs
+  Python with `-I`, and denies an outbound call when the gate cannot run. **Not closed on
+  a plugin-only install:** a config file or plugin copy owned by the session's user can
+  still be rewritten by the session; only the root-owned tier removes that.
+- **Approval hash covers what is sent.** Canonical JSON of the tool input (key names,
+  booleans, numbers) plus the whole of every referenced file, including `file_paths[]`
+  and `writes[].file_path`, streamed without the old 2,000,000-character cut. The
+  approval request shows a preview of the payload. A file replaced after the gate read
+  it is outside what a hook can prevent.
+- **Pre-tool check enforces its verdicts.** Delegation is mediated for the `Agent` tool
+  as well as `Task`; a named agent with no manifest keeps the restrictive default instead
+  of the shipped wildcard manifest; a `human_gate` blocks. An exception in the hook
+  still fails open and is logged, as documented in docs/ADMINISTRATOR.md, because a bug
+  there would otherwise stop every tool call.
+- **Destructive-action guard.** `rm` flags are read as tokens (`-f -r`,
+  `--recursive --force`, `-v -rf`, flags after the target); scratch prefixes are tested
+  after `..` is resolved; `awk` programs using `system()`, a pipe or `getline`, and `sed`
+  programs using `e`, lose the read-only exemption.
+- **Secret-output guard.** A safe shape in one segment no longer exempts the rest of the
+  command, and a safe shape named only in a trailing comment does not count.
+- **Dashboard API.** `run_dashboard()` binds `127.0.0.1` and refuses another address
+  without `SECURITY_DASHBOARD_ALLOW_NONLOOPBACK=1`. CORS allows only the origins in
+  `SECURITY_DASHBOARD_CORS_ORIGINS` (none by default), without credentials.
+
+### Upgrade notes
+- If you set `GOVERNANCE_BOT_TOKEN` / `GOVERNANCE_APPROVER_ID` as environment variables,
+  move them into `~/.claude/state/governance-approval-bot.env` (mode 600); until then the
+  gate reports the approver as unconfigured and denies enforced sends.
+- A config file that group or other can write, or that is a symlink, is now
+  refused: `chmod 600` it and point `GOVERNANCE_APPROVAL_BOT_ENV` at the real path.
+- A copy of the guards under `~/.claude/scripts/governance` that is not root-owned is no
+  longer imported; the bundled `guards/` are used instead.
+- Approvals requested before the upgrade do not match the new hash; request again.
+- The approval gate now runs under a system Python 3.9+ (`/usr/bin/python3` first), not
+  `GOVERNANCE_PYTHON`.
+- Now blocked by the pre-tool check where it was previously allowed: an elevated or
+  unclassified tool under the MAJOR conductor tier, any tool for an agent whose manifest
+  sets `human_required`, a tool call once `max_autonomy_depth` is exhausted, any tool for
+  a named agent (`CLAUDE_AGENT_ID` set) that has no manifest, and an `Agent` dispatch the
+  trust broker refuses. Set `GOVERNANCE_HUMAN_GATE_MODE=audit` to keep human gates as
+  audited allows.
+- The destructive-action guard now asks for confirmation on the `rm` forms above and on
+  scratch paths that climb out with `..`.
+- A dashboard started with `run_dashboard()` is reachable on loopback only, and a browser
+  front end on another origin must be listed in `SECURITY_DASHBOARD_CORS_ORIGINS` and
+  send its bearer token in the `Authorization` header.
+
 ## 0.3.4 — 2026-11-07
 
 Known issues found after release (see README "Known issues in this release"): 13 macOS-only tests fail on the Linux CI runner, and the OpenSSF Scorecard image cannot be pulled.

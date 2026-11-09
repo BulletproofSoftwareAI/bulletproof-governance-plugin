@@ -124,6 +124,33 @@ NEVER use grep -A/-B/-C near secret material: context lines pull in adjacent sec
 """
 
 
+# `;`, `&&`, `||`, `&` and newlines separate independent commands; a pipe does not (the
+# last stage decides what a pipeline prints, so `cat .env | wc -l` is one segment).
+_SEGMENT_SPLIT = re.compile(r"\|\||&&|[;\n]|(?<![&|>])&(?![&>])")
+_TRAILING_COMMENT = re.compile(r"(?:^|\s)#.*$")
+
+
+def all_emitting_segments_safe(cmd: str) -> bool:
+    """True when the command has a safe shape and EVERY segment that can print content
+    has one too.
+
+    This used to be `any(SAFE_SHAPES match anywhere in the command)`, so one harmless
+    segment exempted the rest: `cat .env; cat .env | wc -l` and
+    `cat ~/.ssh/id_ed25519 # shasum` both ran unredacted (2026-11-10 review). The split is
+    not quote-aware. Splitting too often only produces more segments to judge, and a
+    segment judged unsafe is wrapped in the redactor, which is transparent."""
+    if not any(p.search(cmd) for p in SAFE_SHAPES):
+        return False
+    for seg in _SEGMENT_SPLIT.split(cmd):
+        if not seg.strip() or not any(p.search(seg) for p in EMITTERS):
+            continue
+        # A safe shape named only in a trailing comment proves nothing about the output.
+        code = _TRAILING_COMMENT.sub("", seg)
+        if not any(p.search(code) for p in SAFE_SHAPES):
+            return False
+    return True
+
+
 def emit(obj) -> None:
     print(json.dumps(obj))
     sys.exit(0)
@@ -144,7 +171,7 @@ def main():
         sys.exit(0)
 
     # Already safe, or already redacted -> stay silent.
-    if any(p.search(cmd) for p in SAFE_SHAPES):
+    if all_emitting_segments_safe(cmd):
         sys.exit(0)
 
     hit = next((p for p in RISKY if p.search(cmd)), None)

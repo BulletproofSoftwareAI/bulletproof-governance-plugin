@@ -78,8 +78,9 @@ Shipped but not registered (arm them one at a time, HOW-TO-USE.md): `session_sta
 
 - **No external approval control point.** The HITL API (`governance/lib/hitl_api.py`)
   is deliberately **read-only** — it exposes gate observability, not an
-  approve/deny endpoint. A policy-engine `human_gate` is an audited allow: the event
-  is recorded and the call proceeds; governance requests no permission prompt.
+  approve/deny endpoint. A policy-engine `human_gate` blocks the call and is recorded;
+  the operator resolves it outside the session (`GOVERNANCE_HUMAN_GATE_MODE=audit`
+  records and allows instead). Governance requests no permission prompt.
 - **No bundled Qdrant/Ollama.** The security modules connect to a Qdrant
   instance (`QDRANT_URL`, default `localhost:6333`) and, where used, Ollama
   (`localhost:11434`) that you run separately.

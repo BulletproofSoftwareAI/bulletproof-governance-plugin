@@ -1649,6 +1649,7 @@ Concrete paths elsewhere in `.claude/state`, such as `rm ~/.claude/state/srv_ssh
   | `kill`, `pkill`, `killall` | `process` |
 
   The target is `cmd:local:unclassifiable-<class>`, using the class of the **first keyword in map order** that is present. The same class of command always yields the same target, so one ledger entry (for example `--target cmd:local:unclassifiable-launchd`) covers repeats within its 24 h TTL.
+- **Addendum, 2026-11-10 review.** "No keyword → allow" no longer applies to Bash. A shell command that hits a parser bound (`Unclassifiable`: over the 256 KiB cap or past the segment budget, or a `RecursionError`) and names no keyword is denied with the target `cmd:local:unclassifiable-unparsed`. The keyword list cannot see an encoded payload, so the bound itself is the trigger. Write/Edit/MCP inputs without a keyword, and other classifier exceptions, still allow and log `internal_error`.
 - **The deny text adds:** `the operator can check the gate with: /bin/bash /usr/local/governance-lib/change-impact-ctl.sh --status — and, if this is blocking legitimate work, switch to log-only with: sudo /bin/bash /usr/local/governance-lib/change-impact-ctl.sh --shadow`.
 - **SessionStart** adds `H-UNCLASSIFIABLE denials in the last 24h: N (classes: …)` when N > 0, counted from the shadow logs. This line sits outside the 20-item cap but within the 4 KB cap.
 - **T:**

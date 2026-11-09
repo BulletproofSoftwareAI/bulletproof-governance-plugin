@@ -437,6 +437,37 @@ def _segment_is_read_only(seg):
     return head in READ_ONLY_HEADS
 
 
+#: awk and sed are in READ_ONLY_HEADS because they are nearly always text filters, but
+#: both can run a shell command from inside their (quoted) program: awk via system(),
+#: `print | "cmd"` and `"cmd" | getline`; GNU sed via the `e` command and the s///e flag.
+#: The program is quoted, so the masked segment check below never sees it.
+_AWK_EXECUTES = re.compile(r"\bsystem\s*\(|\bgetline\b|\|")
+_SED_EXECUTES = re.compile(
+    r"""(?:^|[;{\s\d$/'"])e\s+\S|\bs([^\w\s]).*\1\w*e\w*\s*(?:[;}'"]|$)""")
+_ARGS_END = re.compile(r"[|;&]")
+
+
+def _text_tool_executes(cmd):
+    """True if an awk or sed invocation in `cmd` carries a program that can execute a
+    command. Reads the ORIGINAL text, because that is where the program is. Losing the
+    read-only exemption does not deny anything by itself: it only means the DESTRUCTIVE
+    matchers get to look at the command."""
+    tokens = _TOKEN.findall(cmd)
+    for i, tok in enumerate(tokens):
+        tool = os.path.basename(tok.strip("\"'"))
+        if tool not in ("awk", "sed"):
+            continue
+        executes = _AWK_EXECUTES if tool == "awk" else _SED_EXECUTES
+        for arg in tokens[i + 1:]:
+            # An UNQUOTED separator ends this invocation's arguments; one inside
+            # quotes (awk -F'|') is part of them.
+            if _ARGS_END.search(_QUOTED.sub("", arg)):
+                break
+            if executes.search(arg):
+                return True
+    return False
+
+
 def command_is_read_only(cmd):
     """True if EVERY segment of the command is read-only and nothing executes
     via substitution. Replaces the old single-segment check, which lost the
@@ -447,6 +478,8 @@ def command_is_read_only(cmd):
     # double-quoted $( ) is live execution and must disqualify (for example
     # echo "$(rm -rf ...)" | head).
     if EMBEDS_EXECUTION.search(re.sub(r"'[^']*'", "'Q'", cmd)):
+        return False
+    if _text_tool_executes(cmd):
         return False
     return all(_segment_is_read_only(s) for s in _SEGMENT_SPLIT.split(_mask_quotes(cmd)))
 
@@ -598,6 +631,44 @@ def _rm_targets(cmd):
     return targets if saw_rm else None
 
 
+_RM_RECURSIVE_FORCE = "recursive force delete (rm -rf)"
+_RM_RECURSIVE = "recursive delete (rm -r)"
+
+
+def _rm_flag_hits(cmd):
+    """DESTRUCTIVE descriptions for every recursive `rm`, read from its TOKENS.
+
+    The two rm regexes in DESTRUCTIVE only recognise the flags as the first argument
+    in one cluster. Split flags (`-f -r`), long flags (`--recursive --force`) and a
+    harmless flag in front (`-v -rf`) all walked past them (2026-11-10 review). Flags
+    are collected up to a `--` terminator; the regexes stay as a second net."""
+    hits = []
+    for m in _RM_INVOCATION.finditer(cmd):
+        recursive = force = False
+        for tok in _TOKEN.findall(m.group(1)):
+            tok = tok.strip("\"'")
+            if tok == "--":
+                break
+            if tok.startswith("--"):
+                recursive = recursive or tok == "--recursive"
+                force = force or tok == "--force"
+            elif tok.startswith("-") and len(tok) > 1:
+                recursive = recursive or "r" in tok or "R" in tok
+                force = force or "f" in tok
+        if recursive:
+            hits.append(_RM_RECURSIVE_FORCE if force else _RM_RECURSIVE)
+    return hits
+
+
+def _under_scratch(path):
+    """True if an absolute path is inside a scratch root AFTER normalisation.
+
+    A raw prefix test accepted /var/folders/../../Users/<u>/Code as scratch. normpath
+    resolves `..` textually; it cannot see symlinks, so a link planted inside a scratch
+    root that points outside it is still accepted (the guard reads text, not disk)."""
+    return os.path.normpath(path).startswith(SAFE_PREFIXES)
+
+
 def _target_is_scratch(token, tmp_vars):
     """True only if this single rm target is provably disposable."""
     t = token.strip()
@@ -608,10 +679,11 @@ def _target_is_scratch(token, tmp_vars):
         return False
     var = _VAR_HEAD.match(t)
     if var:
-        # $T or "$T/sub" — safe only if THIS command created it via mktemp -d.
-        return var.group(1) in tmp_vars
+        # $T or "$T/sub" — safe only if THIS command created it via mktemp -d,
+        # and only if the rest of the path does not climb back out of it.
+        return var.group(1) in tmp_vars and ".." not in t.split("/")
     if t.startswith("/"):
-        return t.startswith(SAFE_PREFIXES)
+        return _under_scratch(t)
     # Relative paths, ~ paths, globs and anything else are unproven.
     return False
 
@@ -651,7 +723,7 @@ def targets_are_all_safe(cmd):
     # to the original whole-command verdict, unchanged.
     paths = re.findall(r"(?<![\w=])(/[^\s'\";|&()]+)", cmd)
     if paths:
-        return all(p.startswith(SAFE_PREFIXES) for p in paths)
+        return all(_under_scratch(p) for p in paths)
     if not tmp_vars:
         return False
     refs = set(re.findall(r"\$\{?([A-Za-z_]\w*)\}?", cmd))
@@ -751,6 +823,7 @@ def main():
 
     local_hits = [desc for pat, desc in DESTRUCTIVE
                   if re.search(pat, cmd, re.IGNORECASE)]
+    local_hits += _rm_flag_hits(cmd)
 
     # Cloud-side hits are tracked separately: the scratchpad path exemption below
     # must NOT apply to them. A command whose only absolute paths are scratch can
