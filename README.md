@@ -123,7 +123,8 @@ Thirteen change-impact cases (ten in `change_impact/tests/test_root_scripts.py`,
 files, of the account the HOST CONSTANTS name. They print `SKIP` when that layer is not
 installed or another account runs them (a contributor checkout, CI); on the configured
 host itself a skip is a failure. The timing cases scale their bounds with the load average (capped at
-8x), so a very busy machine can still fail them.
+8x) and measure a miss again, at most three times in total (each one logged as `TIMING-RETRY`), so a very
+busy machine can still fail them.
 
 ## Documentation
 

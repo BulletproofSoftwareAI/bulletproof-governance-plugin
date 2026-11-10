@@ -25,7 +25,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _harness import GOV_DIR, PY, check, eq, load_scaled, run_cases  # noqa: E402
+from _harness import GOV_DIR, PY, assert_within, check, eq, run_cases  # noqa: E402
 import _gate_helpers as G  # noqa: E402
 
 RUNS = 50
@@ -81,18 +81,24 @@ def _one_round(home, payload, mode, flags, n):
     return out, last
 
 
-def timed_runs(home, payload, mode, flags, n=RUNS, budget=None):
-    """n runs after warm-up. With a budget, a round over it is repeated once
-    and the round with the lower p95 is kept: a transient load spike on the
-    machine must not fail a budget the gate meets (cf. best-of-3 in test_fuzz)."""
+def timed_runs(home, payload, mode, flags, n=RUNS):
+    """One round: n timed runs after warm-up."""
     for _ in range(WARMUP):
         G.run_gate(home, payload, mode=mode, interp_flags=flags)
-    out, last = _one_round(home, payload, mode, flags, n)
-    if budget is not None and p95(out) >= load_scaled(budget, "perf %s %.0f ms" % (mode, budget)):
-        out2, last2 = _one_round(home, payload, mode, flags, n)
-        if p95(out2) < p95(out):
-            out, last = out2, last2
-    return out, last
+    return _one_round(home, payload, mode, flags, n)
+
+
+def p95_within(timing_label, budget, what, name, home, payload, mode, flags, verify):
+    """Assert that the p95 of a round is under the budget. A round over it is measured
+    again by the harness (assert_within: bounded attempts, each one logged), so a stall
+    on the machine does not fail a budget the gate meets and a slower gate still fails.
+    verify(last) checks the gate's answer in every round."""
+    def measure():
+        samples, last = timed_runs(home, payload, mode, flags)
+        verify(last)
+        _report(what, name, samples)
+        return p95(samples)
+    return assert_within(timing_label, budget, measure, what="%s %s p95" % (what, name))
 
 
 def home_with_200_ledgers():
@@ -138,12 +144,13 @@ def _pre_budget(flags, budget, label):
     home = G.new_home()
     bad = []
     for name, payload in pre_payloads():
-        samples, last = timed_runs(home, payload, "--pre", flags, budget=budget)
-        eq(last.stdout, "", "%s stdout" % name)
-        eq(last.returncode, 0, "%s rc" % name)
-        _report(label, name, samples)
-        if p95(samples) >= load_scaled(budget, "perf --pre %.0f ms" % budget):
-            bad.append("%s p95 %.1f ms (p50 %.1f)" % (name, p95(samples), p50(samples)))
+        def verify(last, name=name):
+            eq(last.stdout, "", "%s stdout" % name)
+            eq(last.returncode, 0, "%s rc" % name)
+        try:
+            p95_within("perf --pre %.0f ms" % budget, budget, label, name, home, payload, "--pre", flags, verify)
+        except AssertionError as exc:
+            bad.append(str(exc))
     check(not bad, "%s --pre over %.0f ms: %s" % (label, budget, "; ".join(bad)))
 
 
@@ -173,22 +180,17 @@ def case_pre_p95_plain_isolated_departure_budget():
 def case_stop_no_ledger_p95():
     home = G.new_home()
     for flags, budget, label in ((prefix_flags(), SPEC_STOP_MS, "prefix"), (("-I",), PLAIN_STOP_MS, "plain-I")):
-        samples, last = timed_runs(home, stop_payload(), "--stop", flags, budget=budget)
-        eq(last.stdout.strip(), "{}", "stop passes with no ledger")
-        _report(label, "--stop none", samples)
-        check(p95(samples) < load_scaled(budget, "perf --stop %.0f ms" % budget),
-              "%s --stop p95 %.1f ms >= %.0f" % (label, p95(samples), budget))
+        p95_within("perf --stop %.0f ms" % budget, budget, label, "--stop none", home, stop_payload(), "--stop",
+                   flags, lambda last: eq(last.stdout.strip(), "{}", "stop passes with no ledger"))
 
 
 def case_session_start_200_ledgers_p95():
     home = home_with_200_ledgers()
     for flags, budget, label in ((prefix_flags(), SPEC_SESSION_START_MS, "prefix"),
                                  (("-I",), PLAIN_SESSION_START_MS, "plain-I")):
-        samples, last = timed_runs(home, session_start_payload(), "--session-start", flags, budget=budget)
-        check("CHANGE-IMPACT: 20 open" in last.stdout, last.stdout[:120])
-        _report(label, "session-start", samples)
-        check(p95(samples) < load_scaled(budget, "perf SessionStart %.0f ms" % budget),
-              "%s SessionStart p95 %.1f ms >= %.0f" % (label, p95(samples), budget))
+        p95_within("perf SessionStart %.0f ms" % budget, budget, label, "session-start", home,
+                   session_start_payload(), "--session-start", flags,
+                   lambda last: check("CHANGE-IMPACT: 20 open" in last.stdout, last.stdout[:120]))
 
 
 # ---------------------------------------------------------------------------
@@ -231,13 +233,16 @@ def case_classify_inprocess_p95_under_2ms():
     cmds = command_mix()
     for c in cmds[:50]:
         C.classify("Bash", {"command": c}, "/Users/alice/Code/x")   # warm caches
-    samples = []
-    for c in cmds:
-        t = time.perf_counter()
-        C.classify("Bash", {"command": c}, "/Users/alice/Code/x")
-        samples.append((time.perf_counter() - t) * 1000)
-    print("PERF inproc  classify x%d    p50=%6.3f p95=%6.3f ms" % (len(samples), p50(samples), p95(samples)))
-    check(p95(samples) < load_scaled(SPEC_CLASSIFY_MS, "perf classify 2 ms"), "classify p95 %.3f ms" % p95(samples))
+
+    def measure():
+        samples = []
+        for c in cmds:
+            t = time.perf_counter()
+            C.classify("Bash", {"command": c}, "/Users/alice/Code/x")
+            samples.append((time.perf_counter() - t) * 1000)
+        print("PERF inproc  classify x%d    p50=%6.3f p95=%6.3f ms" % (len(samples), p50(samples), p95(samples)))
+        return p95(samples)
+    assert_within("perf classify 2 ms", SPEC_CLASSIFY_MS, measure, what="classify p95")
 
 
 # ---------------------------------------------------------------------------

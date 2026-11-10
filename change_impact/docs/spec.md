@@ -2025,6 +2025,9 @@ The gate installer keeps `LAUNCHER_PREV_SHA256` as the V-7 launcher (`e1dc8b83â€
 - Above that load the bound scales by load / 2.0, and a `TIMING` line names the load, the factor and the bound used (`_harness.load_scaled`, `tests/test_timing_load.py`).
 - A machine slower than the reference scales the bound by yardstick time / `YARDSTICK_REF_MS` as well (a fixed regex and string workload, best of 7 runs), multiplied with the load factor under the same 8x cap. At reference speed or faster the bound is asserted as written.
 - Scaling by load / cpu_count would leave the bounds unscaled on a many-cpu host at loads where the base already fails, so the quiet threshold of 2.0 is used instead.
+- A measurement over its bound is taken again, at most 3 times in total (`_harness.assert_within`, used by every timing case; it replaces the best-of-3 of `test_fuzz` and `test_bypass_classes` and the single repeated round of `test_perf`). The case passes only if one measurement is within the bound, so a stall on a shared machine does not fail it and a slower gate, over the bound on every attempt, still does. No bound, reference or cap changes.
+- A retry waits 0.25 s, re-reads the load and re-measures the yardstick next to the measurement it judges; the per-process yardstick is left alone.
+- Every miss prints a `TIMING-RETRY` line with the label, the attempt, the measurement, the bound, the load and the yardstick, whether the case then passes or fails. `run_all.sh` prints the `TIMING`, `TIMING-RETRY` and `PERF` lines, and `tests/test_script_suites.py` reports them in the pytest warnings summary, so a green CI log shows the scale, the measured latencies and every retry.
 
 **Carried forward:**
 - [ ] Re-run `test_fuzz`, `test_perf` and `test_bypass_b3r2` on a quiet machine (load below 2) to assert the unscaled bounds.

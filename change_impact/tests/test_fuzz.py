@@ -19,7 +19,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _harness import check, load_scaled, main  # noqa: E402
+from _harness import assert_within, check, main  # noqa: E402
 
 import change_impact_classifier as C  # noqa: E402
 
@@ -116,30 +116,26 @@ ADVERSARIAL = [
 ]
 
 
-def _budget():
-    return load_scaled(BUDGET_S * 1000.0, "fuzz 50 ms") / 1000.0
-
-
-def _timed(tool, inp):
-    best = None
-    for _ in range(3):
+def _within_budget(tool, inp, what):
+    """One cold classify() of the input finishes within the budget. An input over it is timed
+    again by the harness (assert_within: 3 attempts in total, each miss logged), which is
+    the best-of-3 this suite always used."""
+    def measure():
         C.cold_reset()          # B3R4: time the first call of the input, as in a fresh hook process
         t0 = time.perf_counter()
         C.classify(tool, inp, CWD)
-        dt = time.perf_counter() - t0
-        best = dt if best is None else min(best, dt)
-        if best <= _budget():
-            break
-    return best
+        return (time.perf_counter() - t0) * 1000.0
+    return assert_within("fuzz 50 ms", BUDGET_S * 1000.0, measure, attempts=3, inclusive=True, what=what)
 
 
 def _random_case():
     C.classify("Bash", {"command": "launchctl bootout gui/501/x"}, CWD)   # warm compile caches
     slow = []
     for i, cmd in enumerate(_random_inputs()):
-        dt = _timed("Bash", {"command": cmd})
-        if dt > _budget():
-            slow.append((i, round(dt * 1000, 1), cmd[:80]))
+        try:
+            _within_budget("Bash", {"command": cmd}, "input %d" % i)
+        except AssertionError as exc:
+            slow.append((i, str(exc), cmd[:80]))
     check(not slow, "slow inputs: %s" % slow[:5])
 
 
@@ -154,8 +150,7 @@ def _random_tools_case():
             ("mcp__docker__exec", {"cmd": body}),
             ("mcp__hostinger-mcp__VPS_" + body[:20], {"id": body[:10]}),
         ]:
-            dt = _timed(tool, inp)
-            check(dt <= _budget(), "%s slow %.1f ms on input %d" % (tool, dt * 1000, i))
+            _within_budget(tool, inp, "%s slow on input %d" % (tool, i))
 
 
 CASES.append(("fuzz_random_bash_2000", _random_case))
@@ -163,8 +158,7 @@ CASES.append(("fuzz_random_other_tools", _random_tools_case))
 
 for _name, _cmd in ADVERSARIAL:
     def _adv(cmd=_cmd, name=_name):
-        dt = _timed("Bash", {"command": cmd})
-        check(dt <= _budget(), "%s took %.1f ms" % (name, dt * 1000))
+        _within_budget("Bash", {"command": cmd}, name)
     CASES.append(("fuzz_adv_" + "".join(ch if ch.isalnum() else "_" for ch in _name.lower()), _adv))
 
 

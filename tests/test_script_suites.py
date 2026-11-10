@@ -10,6 +10,7 @@ here can read or write the real ~/.claude.
 import os
 import subprocess
 import sys
+import warnings
 from pathlib import Path
 
 import pytest
@@ -43,5 +44,14 @@ def test_change_impact_suites(tmp_path):
     proc = subprocess.run(["/bin/bash", str(ROOT / "change_impact" / "tests" / "run_all.sh")],
                           cwd=str(ROOT), capture_output=True, text=True, timeout=1800, env=_env(tmp_path))
     tail = proc.stdout[-6000:] + proc.stderr[-2000:]
+    # pytest shows a passing test's output to nobody, so the timing lines go into its
+    # warnings summary: the scale each bound was asserted at (TIMING), every measurement
+    # that had to be taken again (TIMING-RETRY) and the measured latencies (PERF) are in
+    # the log of a green run too.
+    timing = [ln for ln in proc.stdout.splitlines() if ln.startswith(("TIMING", "PERF"))]
+    if timing:
+        retries = sum(ln.startswith("TIMING-RETRY") for ln in timing)
+        warnings.warn("change-impact timing (%d line(s), %d TIMING-RETRY):\n%s"
+                      % (len(timing), retries, "\n".join(timing)))
     assert proc.returncode == 0, tail
     assert "TOTAL passed=" in proc.stdout, tail

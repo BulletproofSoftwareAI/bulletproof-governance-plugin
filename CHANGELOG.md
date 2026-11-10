@@ -100,6 +100,11 @@ calls that were allowed are now denied, and the hardened installers carry new pi
   TIMING line names the yardstick time. At reference speed or faster a bound is asserted
   as written. A shared CI runner missed the 40, 50 and 60 ms bounds by up to about 30
   percent at low load. `test_timing_load` covers the factor.
+- **A timing measurement over its bound is taken again, at most three times.** Every timing
+  case asserts through `_harness.assert_within`: it passes only if a measurement is within
+  the unchanged bound, a slower gate fails all three, and each miss prints a `TIMING-RETRY`
+  line that `run_all.sh` and the pytest warnings summary show (CI failed once on a
+  SessionStart p95 of 105.7 ms that passed on a re-run of the same commit).
 - **CI job `py39`** compiles the change-impact modules under a real Python 3.9 on
   `ubuntu-24.04`. The image the `test` job uses has no Python 3.9, so there
   `test_py39::compile_under_system_python` is skipped with the reason printed. On macOS

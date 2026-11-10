@@ -16,7 +16,7 @@ import sys
 from typing import List, Optional
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _harness import check, eq, load_scaled, main  # noqa: E402
+from _harness import assert_within, check, eq, main  # noqa: E402
 
 import change_impact_classifier as C  # noqa: E402
 
@@ -450,7 +450,7 @@ for _neg in ["cat ~/.claude/state/world-state.json", "echo x > ~/.claude/state/s
 
 # ---------------------------------------------------------------------------
 # H-8 bounds for the Builder-1c code paths: every adversarial input finishes in
-# <= 50 ms (best of 3; above a 1-min load of 2 the bound is load_scaled, capped at 8x)
+# <= 50 ms (assert_within: 3 attempts; above a 1-min load of 2 the bound is load_scaled, capped at 8x)
 # and never raises out of classify(); a long legitimate
 # script with many log redirects stays classifiable.
 # ---------------------------------------------------------------------------
@@ -468,15 +468,13 @@ def _bound(unit):
     def fn():
         import time
         cmd = (unit * (_CAP // len(unit) + 1))[:_CAP]
-        best = None
-        for _ in range(3):
+
+        def measure():
             C.cold_reset()      # B3R4: cold, as in a fresh hook process
             t = time.perf_counter()
             C.classify_with_status("Bash", {"command": cmd}, REPO)
-            dt = (time.perf_counter() - t) * 1000
-            best = dt if best is None else min(best, dt)
-        bound = load_scaled(50.0, "H-8 bound 50 ms")
-        check(best <= bound, "took %.1f ms (bound %.1f ms)" % (best, bound))
+            return (time.perf_counter() - t) * 1000
+        assert_within("H-8 bound 50 ms", 50.0, measure, attempts=3, inclusive=True)
     return fn
 
 

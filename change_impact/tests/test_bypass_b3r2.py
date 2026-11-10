@@ -10,7 +10,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _harness import check, eq, load_scaled, run_cases  # noqa: E402
+from _harness import assert_within, check, eq, run_cases  # noqa: E402
 import change_impact_classifier as C  # noqa: E402
 
 CWD = "/Users/alice/Code/x"
@@ -182,10 +182,13 @@ def case_unparsable_keeps_fail_closed_rule():
 def case_normaliser_is_linear_and_bounded():
     import time
     cmd = ('"cd" /tmp && c\\d .. && echo "a b" > f; ' * 3000)[:65536]
-    C.cold_reset()
-    t = time.perf_counter()
-    C._shell_normalise(cmd)
-    check((time.perf_counter() - t) * 1000 < load_scaled(40.0, "b3r2 normaliser 40 ms"), "normaliser on 64 KiB")
+
+    def measure():
+        C.cold_reset()
+        t = time.perf_counter()
+        C._shell_normalise(cmd)
+        return (time.perf_counter() - t) * 1000
+    assert_within("b3r2 normaliser 40 ms", 40.0, measure, what="normaliser on 64 KiB")
     eq(C._shell_normalise("echo 'unterminated"), None, "unbalanced quote -> None")
 
 
