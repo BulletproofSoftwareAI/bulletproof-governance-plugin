@@ -123,11 +123,11 @@ blocked every tool call.
 **Armed by default** (`hooks/hooks.json`, both `PreToolUse`, matcher `""`):
 
 - `approval_gate_hook.py`: the external-communication / data-classification approval gate.
-- `pre_tool_check_wrapper.sh`: the trust-broker pre-tool check. Known limitation: its
-  `human_gate` verdict is an audited allow (the policy engine writes a `human_gate` event
-  to audit.db; nothing is written to the fail-open log, which records exceptions only),
-  because there is no approve/deny endpoint yet, and a gate that blocks with no way to
-  proceed is an outage, not a control. To revert it, delete its one object from
+- `pre_tool_check_wrapper.sh`: the trust-broker pre-tool check. Its `human_gate`
+  verdict blocks the call (the policy engine writes a `human_gate` event to audit.db).
+  There is no approve/deny endpoint, so the way through is an operator change to the
+  manifest or conductor tier; `GOVERNANCE_HUMAN_GATE_MODE=audit` makes a human gate an
+  audited allow instead. To revert it, delete its one object from
   `hooks/hooks.json` and bump the plugin version.
 
 **Deliberately not registered.** Re-arm them one at a time, each with its own
@@ -175,8 +175,9 @@ The opt-in **guards** (`guards/`) are separate scripts you register yourself in
 ## Approvals are Claude Code's own prompts
 
 There is **no external approve/deny endpoint**. When the policy engine returns a
-`human_gate`, the hook allows the call and the `human_gate` event is recorded in
-audit.db. Governance does not request a permission prompt; whatever prompt you see is
+`human_gate`, the hook blocks the call and the `human_gate` event is recorded in
+audit.db (with `GOVERNANCE_HUMAN_GATE_MODE=audit` it is recorded and allowed).
+Governance does not request a permission prompt; whatever prompt you see is
 Claude Code's own permission mode.
 The HITL API (`governance/lib/hitl_api.py`) exposes gate *observability* only —
 see [ADMINISTRATOR.md](ADMINISTRATOR.md).

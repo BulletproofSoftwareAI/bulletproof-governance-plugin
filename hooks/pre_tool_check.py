@@ -1,8 +1,14 @@
 #!/usr/bin/env python3
 """Governance PreToolUse hook — policy and trust evaluation.
 
-Runs trust broker for Task tools (delegation mediation), then
-policy engine for all tools. Fail-open on exceptions.
+Runs trust broker for the subagent-dispatch tool (`Task`, named `Agent` in current
+Claude Code) for delegation mediation, then policy engine for all tools.
+
+Terminal actions: `deny` blocks; `human_gate` blocks (set
+GOVERNANCE_HUMAN_GATE_MODE=audit to record it and allow instead). An exception inside
+this hook fails OPEN and is logged: that is this hook's documented stance
+(docs/ADMINISTRATOR.md), because a bug here would otherwise stop every tool call. The
+approval gate is the fail-closed hook.
 """
 
 import json
@@ -15,6 +21,8 @@ PLUGIN_ROOT = Path(os.environ.get(
     "CLAUDE_PLUGIN_ROOT",
     str(Path(__file__).resolve().parent.parent)))
 sys.path.insert(0, str(PLUGIN_ROOT))
+
+DELEGATION_TOOLS = ("Task", "Agent")
 
 
 def main():
@@ -57,8 +65,12 @@ def main():
         if not manifest:
             manifest = resolve_manifest(agent_id)
 
-        # If we still got restrictive default (empty permitted_tools), use allow-all
-        if not manifest.get("permitted_tools"):
+        # The TOP-LEVEL session (CLAUDE_AGENT_ID unset -> "unknown") falls back to the
+        # shipped state/manifests/unknown.yaml, so a fresh install is not a total tool
+        # blockage. A NAMED agent with no manifest keeps the restrictive default: it used
+        # to be swapped for that same wildcard, trust-5 manifest, which made "no manifest"
+        # the most privileged state an agent could be in (2026-11-10 review).
+        if not manifest.get("permitted_tools") and agent_id == "unknown":
             manifest = resolve_manifest("unknown")
 
         manifest["agent_id"] = agent_id
@@ -66,14 +78,16 @@ def main():
             manifest["audit_session_id"] = session_id
 
         # Trust broker for delegation events
-        if tool_name == "Task":
+        # Claude Code renamed the subagent tool from Task to Agent; state/tool-tiers.yaml
+        # already lists both. Matching only "Task" skipped delegation mediation entirely.
+        if tool_name in DELEGATION_TOOLS:
             target_agent_id = _extract_target_agent(tool_input)
             if target_agent_id is None:
                 # Unresolvable target — deny
                 audit_bus = get_audit_bus()
                 audit_bus.emit(
                     EventType.TRUST_DENY, manifest,
-                    tool_name="Task", outcome="deny",
+                    tool_name=tool_name, outcome="deny",
                     detail={
                         "deny_reason": "unresolvable_target",
                         "tool_input_keys": list(tool_input.keys()),
@@ -116,15 +130,29 @@ def main():
                 "reason": f"[Governance] {decision.reason}",
             }))
         elif decision.action == "human_gate":
-            # The HITL approval API (governance.lib.hitl_api) is deliberately
-            # read-only — it exposes /hitl/health and /hitl/pending but NO
-            # approve/deny endpoint (a fake control was judged worse than none).
-            # That means a human_gate verdict here has no reachable approval
-            # channel: blocking would strand the caller with no way to proceed.
-            # Degrade to ALLOW so the gate cannot corner an operator. The event
-            # is still recorded on the audit chain; this only changes the
-            # terminal action from a dead-end block to an audited allow.
-            print(json.dumps({}))
+            # A human gate BLOCKS. It used to degrade to allow because the HITL API
+            # (governance.lib.hitl_api) is read-only and has no approve endpoint, so
+            # every gate the policy engine could raise (human_required, exhausted
+            # autonomy depth, MAJOR tier + elevated tool) was an audited allow, and the
+            # engine could not stop anything it was configured to stop.
+            #
+            # There is still no in-band approval: the way through a block is an
+            # operator decision made outside the session (change the manifest, lower the
+            # conductor tier, or run the tool themselves). An operator who prefers the
+            # old behaviour sets GOVERNANCE_HUMAN_GATE_MODE=audit; the event is recorded
+            # on the audit chain either way.
+            if os.environ.get("GOVERNANCE_HUMAN_GATE_MODE", "").strip().lower() == "audit":
+                print(json.dumps({}))
+            else:
+                print(json.dumps({
+                    "decision": "block",
+                    "reason": (f"[Governance] Human approval required: {decision.reason}. "
+                               "This is an operator decision; there is no in-session "
+                               "approval. Tell the operator what you were about to do and "
+                               "stop. (Operator: adjust the agent manifest or conductor "
+                               "tier, or set GOVERNANCE_HUMAN_GATE_MODE=audit to record "
+                               "human gates without blocking.)"),
+                }))
 
     except Exception:
         # Fail-open on any exception — but NEVER silently.

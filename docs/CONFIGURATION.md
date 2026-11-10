@@ -73,7 +73,7 @@ the same directory reuses its own `migrated/` folder.
 | `GOVERNANCE_AUDIT_DB` | audit bus, HITL API | Audit database file. | `<data dir>/audit.db` |
 | `GOVERNANCE_LEGACY_ROOTS` | first-run migration | Colon-separated old plugin directories to migrate from; empty = none. | automatic (current plugin dir + its sibling versions) |
 | `GOVERNANCE_DEBUG` | hook wrappers | `1` = print the informational notes (no Qdrant key, no venv) on every call instead of once per session. | unset |
-| `GOVERNANCE_PYTHON` | `hooks/hooks.json`, hook wrappers | Interpreter for the hooks; needs `requirements.txt` installed. | `python3` (approval gate); the wrappers use the first of `GOVERNANCE_PYTHON`, `/usr/local/governance-venv/bin/python3`, the `python3` on `PATH` and `/usr/bin/python3` that can import PyYAML |
+| `GOVERNANCE_PYTHON` | hook wrappers | Interpreter for the hook wrappers; needs `requirements.txt` installed. The approval gate does not read it (see "Approval gate and the approver"). | the wrappers use the first of `GOVERNANCE_PYTHON`, `/usr/local/governance-venv/bin/python3`, the `python3` on `PATH` and `/usr/bin/python3` that can import PyYAML |
 | `GOVERNANCE_WRAPPER_TRACE` | hook wrappers | Non-empty = append one line per call to `<data dir>/logs/hook-invocations.log` (also on when that dir holds `.trace-invocations`). | unset |
 | `CLAUDE_AGENT_ID` | `pre_tool_check.py` and the other hooks | Agent id the manifest is resolved for. | `unknown` |
 | `CLAUDE_DATA_CLASSIFICATION_GATE` | `hooks/approval_gate_hook.py` | `1`/`true`/`yes` = also run the third-party-data hard stop on outbound sends. Read from the hook's environment, so it must be in the environment Claude Code starts with and applies to the whole session; a skill cannot set it per skill. | unset (hard stop off) |
@@ -88,16 +88,18 @@ the same directory reuses its own `migrated/` folder.
 | `FORENSIC_RETENTION_DAYS` | `qdrant_client.py` | Retention date stamped on forensic events. Nothing purges them. | `90` |
 | `IDENTITY_TOKEN_TTL_SECONDS`, `IDENTITY_ROTATION_INTERVAL` | `identity_lifecycle.py` | Ephemeral credential lifetime and rotation interval, in seconds. | `86400`, `3600` |
 | `SECURITY_JWT_SECRET`, `SECURITY_DASHBOARD_PORT` | `dashboard_api.py` (optional) | Dashboard JWT secret and port. | unset (no secret), `8101` |
+| `SECURITY_DASHBOARD_ALLOW_NONLOOPBACK` | `dashboard_api.py` (optional) | `run_dashboard()` binds `127.0.0.1`. A caller that passes another `host` is refused (exit 2) unless this is `1`; the API is plain HTTP, so put TLS in front of it before exposing it. | unset |
+| `SECURITY_DASHBOARD_CORS_ORIGINS` | `dashboard_api.py` (optional) | Comma-separated browser origins allowed to call the API cross-origin. `*` is ignored. | unset (no cross-origin access) |
+| `GOVERNANCE_HUMAN_GATE_MODE` | `hooks/pre_tool_check.py` | `audit` records a policy-engine `human_gate` and lets the call proceed (the behaviour before the 2026-11-10 review fixes). Anything else blocks the call. | unset (block) |
 | `GOVERNANCE_PLUGIN_ROOT` | slash commands, `guards/telegram_approval.py` | Where to import the plugin code from. Since 0.3.0 it no longer decides where state is written. | slash commands: `${CLAUDE_PLUGIN_ROOT}`; `telegram_approval.py`: `~/.claude/plugins/local/governance` |
 | `GOVERNANCE_MANIFESTS_DIR` | `governance/lib/manifest.py` | Static agent manifests. | `<data dir>/manifests` |
 | `GOVERNANCE_AUDIT_REQUIRE_TOKEN` | audit bus | Enforce the service-token write gate. | advisory |
 | `GOVERNANCE_APPROVAL_DIR` | approval gate | Local approval receipts (audit only — never consulted for a decision). | `~/.claude/state/approvals` |
 | `GOVERNANCE_OBSERVED_LOG` | approval gate | Log of outbound calls in the observe tier. | `~/.claude/state/outbound-observed.log` |
-| `GOVERNANCE_BOT_TOKEN`, `GOVERNANCE_APPROVER_ID` | `guards/telegram_approval.py` | The bundled out-of-band approver (Telegram). **Off until both are set.** The approver id is the numeric Telegram user id whose button press counts as approval. | unset |
-| `GOVERNANCE_APPROVAL_BOT_ENV` | `guards/telegram_approval.py` | File (mode 600) holding the two values above. | `~/.claude/state/governance-approval-bot.env` |
+| `GOVERNANCE_BOT_TOKEN`, `GOVERNANCE_APPROVER_ID` | `guards/telegram_approval.py` | **Keys in the approver config file, not environment variables.** The bundled out-of-band approver (Telegram) is off until the file holds both. The approver id is the numeric Telegram user id whose button press counts as approval. Values set in the environment are ignored: a project `env` block reaches every hook, so it could otherwise name its own bot and approver. | unset |
+| `GOVERNANCE_APPROVAL_BOT_ENV` | `guards/telegram_approval.py` | Path of the user-tier approver config file. Not read when `/usr/local/governance-lib/governance-approval-bot.env` exists. The file must be a regular file (not a symlink), owned by you or root, not writable by group or other (keep it mode 600), in a directory that group and other cannot write; otherwise the gate stays closed. | `~/.claude/state/governance-approval-bot.env` |
 | `GOVERNANCE_TG_OFFSET` | `guards/telegram_approval.py` | getUpdates offset file; `<file>.used` beside it records the approvals already used. | `~/.claude/state/governance-tg-offset` |
 | `GOVERNANCE_PENDING_DIR` | `guards/telegram_approval.py` | One marker per requested digest (dedupes requests; never authority). | `~/.claude/state/approval-pending` |
-| `TELEGRAM_API_BASE` | `guards/telegram_approval.py` | API base URL (tests point it at a stub). The bot token goes in the URL path, as the Bot API requires, so keep this `https://`. A base that holds `user:password@` is refused: no request is sent, and the approval check reports not approved. | `https://api.telegram.org` |
 | `BPM_ENV_FILE` | `scripts/create_security_collections.py` | Env file holding `QDRANT_API_KEY`. | `~/.bulletproof-memory/.env` |
 | `AUDIT_INGEST_ENV_FILE` | `scripts/run-audit-ingest.sh` | Env file with the per-producer ingest HMAC secrets. | `~/.config/bulletproof-governance/audit-ingest.env` |
 | `STOP_GATES_CONFIG` | `guards/dead_end_gate.py`, `guards/open_ended_question_gate.py` | Alternate wording file (see below). | `stop-gates.json` beside the gate |
@@ -166,10 +168,28 @@ pending markers, and `approval-request-failures.log`) live under `~/.claude/stat
   (`PUBLISH`, `MAIL`) is blocked until approved; every other outbound category is
   only logged. Move a category between the tuples to change that.
 - **Who approves** — an out-of-band approver module. The gate loads
-  `~/.claude/scripts/governance/telegram_approval.py` if it exists (the hardened
-  install location), otherwise the bundled `guards/telegram_approval.py`. It is
-  deliberately *not* selectable by environment variable (a project `env` block could
-  otherwise point the gate at an approver that says yes to everything).
+  `~/.claude/scripts/governance/telegram_approval.py` only when that file and every
+  directory above it are root-owned and not group/other-writable (the hardened install),
+  otherwise the bundled `guards/telegram_approval.py`. The same rule decides whether
+  `outbound_surface.py` and `data_classifier.py` are imported from that directory; a
+  copy there that you (and so the session) can write is never imported. Neither is
+  selectable by environment variable (a project `env` block could otherwise point the
+  gate at an approver that says yes to everything).
+- **Where the approver's identity comes from** — a file, never the environment. If
+  `/usr/local/governance-lib/governance-approval-bot.env` exists it is the only config
+  read, and it must be root-owned (a present but untrusted file closes the gate; it does
+  not fall back). Otherwise the user-tier file above is read. The API base is fixed at
+  `https://api.telegram.org` (`TELEGRAM_API_BASE` is no longer read). **Limit of the
+  user tier:** a file you own is a file the session can rewrite, so on a plugin-only
+  install the approver's identity is protected from environment injection and from
+  other users, not from the governed session itself. Install the root-owned file to
+  close that; see docs/HARDENED-MODE.md.
+- **What the approver approves** — a SHA-256 over the tool input as canonical JSON (key
+  names, booleans and numbers included) plus the full content of every file the call
+  references (`file_path`, `file_paths[]`, `writes[].file_path`), streamed with no size
+  cap. The approval message carries a short preview of the payload next to the hash.
+  The gate cannot stop a referenced file from being replaced between its read and the
+  tool's read.
 - **Unconfigured means closed.** With no bot token/approver id the gate denies
   enforced-tier sends and says why. To use the plugin without the approval gate,
   remove its entry from `hooks/hooks.json` and bump the version (see HOW-TO-USE).

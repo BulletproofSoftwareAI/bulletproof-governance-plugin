@@ -512,7 +512,8 @@ def deny_message(tool: str, inp: dict, key: str, uncovered: list, ledger_err) ->
                      % (ledger_err, cli, shlex.quote(key)))
     if any(h.trigger_id == "H-UNCLASSIFIABLE" for h in hits):
         lines.append("This call could not be classified (too large or unparsable) and names a HIGH-risk keyword, "
-                     "so it is denied until a ledger entry covers its class target.")
+                     "or is a shell command past a parser bound, so it is denied until a ledger entry covers its "
+                     "class target.")
         lines.append("The operator can check the gate with: /bin/bash %s --status — and, if this is blocking legitimate "
                      "work, switch to log-only with: sudo /bin/bash %s --shadow" % (CTL, CTL))
     lines.append("If this denial is wrong, say so to the operator and quote trigger %s. Do not route around it."

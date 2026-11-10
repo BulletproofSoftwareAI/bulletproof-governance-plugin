@@ -41,6 +41,25 @@ Out of scope:
   them via Dependabot and address them by version bump).
 - The security of the separate Qdrant / Ollama backends you deploy.
 
+## Trust boundary of the default (plugin-only) install
+
+The hooks run as the same user as the session they govern. On a plugin-only install
+that user owns the plugin files, `hooks/hooks.json` and the approver config file, so the
+default tier resists mistakes and injected instructions that work through tool inputs or
+environment variables; it does not resist a session that deliberately edits those files.
+What the default tier does guarantee since the 2026-11-10 review fixes:
+
+- The approval gate takes nothing that decides an approval from the environment: not the
+  API base, the bot token, the approver id, the interpreter or the import path.
+- Code and config under `~/.claude/scripts/governance` and
+  `/usr/local/governance-lib` are used only when root-owned.
+- When the approval gate cannot run, outbound tool calls are denied.
+
+To take the approver's identity and the gate code out of the session's reach, install
+them root-owned ([docs/HARDENED-MODE.md](docs/HARDENED-MODE.md)). Reports that depend on
+the session rewriting files its own user owns on a plugin-only install are known
+limitations, not vulnerabilities; reports that defeat the root-owned tier are in scope.
+
 ## Dependency hygiene
 
 Dependencies are monitored weekly via `.github/dependabot.yml`. Known-vulnerable

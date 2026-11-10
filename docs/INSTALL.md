@@ -80,13 +80,18 @@ The hook commands and modules read the following environment variables:
 | `CLAUDE_PLUGIN_ROOT` | Used by the hook scripts to bootstrap the import path. | Parent of the `hooks/` directory. |
 | `GOVERNANCE_MANIFESTS_DIR` | Directory holding static agent manifests. | `<data dir>/manifests` |
 | `BPM_ENV_FILE` | Env file `scripts/create_security_collections.py` reads `QDRANT_API_KEY` from. | `~/.bulletproof-memory/.env` |
-| `GOVERNANCE_PYTHON` | Interpreter for the hooks (must have `requirements.txt` installed). | `python3` (approval gate); `/usr/local/governance-venv/bin/python3`, then `/usr/bin/python3` (wrappers) |
+| `GOVERNANCE_PYTHON` | Interpreter for the hook wrappers (must have `requirements.txt` installed). Not read by the approval gate. | `/usr/local/governance-venv/bin/python3`, then the `python3` on `PATH`, then `/usr/bin/python3` |
 | `GOVERNANCE_SECRETS_HELPER` | Bash file defining `vault_export_secrets NAME...`, sourced by the hook wrappers when `QDRANT_API_KEY` is not already set. | `~/.claude/scripts/vault-env.sh` |
 | `CONDUCTOR_STATE_PATH` | Path to `conductor-state.json`, read to determine the current conductor tier. | `conductor-state.json` |
 | `GOVERNANCE_AUDIT_REQUIRE_TOKEN` | When truthy (`1`/`true`/`yes`/`on`), enforce the audit service-token write gate. Advisory by default. | unset (advisory) |
 
-> The approval gate in `hooks/hooks.json` runs `${GOVERNANCE_PYTHON:-python3}`, by
-> default the `python3` on your `PATH`. The pre-tool check wrapper tries
+> The approval gate in `hooks/hooks.json` runs through `hooks/approval_gate_run.sh`,
+> which takes its interpreter from a fixed list (`/usr/bin/python3`, `/bin/python3`,
+> `/usr/local/bin/python3`, `/opt/homebrew/bin/python3`; the first that is Python 3.9+)
+> and starts it with `-I`, so `GOVERNANCE_PYTHON`, `PATH` and `PYTHONPATH` cannot swap or
+> redirect it. It needs the standard library only. If none of those interpreters works,
+> or the gate exits with an error, outbound tool calls are denied and every other call
+> passes with a note on stderr. The pre-tool check wrapper tries
 > `GOVERNANCE_PYTHON`, `/usr/local/governance-venv/bin/python3`, the `python3` on your
 > `PATH` and `/usr/bin/python3`, in that order, and uses the first that can import
 > PyYAML; with none it says once per session that the check is not evaluating and lets

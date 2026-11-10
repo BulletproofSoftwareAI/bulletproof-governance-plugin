@@ -508,7 +508,8 @@ LABELS = {
     "H-FILE-CRED": "modifies a credential file",
     "H-FILE-SYSTEM": "modifies system account/auth configuration",
     "H-CONFIG-MVRM": "moves, removes or truncates a config file",
-    "H-UNCLASSIFIABLE": "could not be classified (too large or unparsable) and names a HIGH-risk keyword",
+    "H-UNCLASSIFIABLE": ("could not be classified (too large or unparsable) and names a HIGH-risk keyword, "
+                         "or is a shell command past a parser bound"),
     "B-FILE-CONFIG": "edits a config file",
 }
 
@@ -943,7 +944,7 @@ MAX_RAW_SEPARATORS_SCRIPT = 400000
 
 class Unclassifiable(Exception):
     """Raised when a command exceeds a parser bound; the caller fails closed
-    when a HIGH keyword is present (§16 H-8)."""
+    when a HIGH keyword is present (§16 H-8), and always for a Bash command."""
 
 
 try:  # shared masking module (installed governance dir); local fallback otherwise
@@ -7715,6 +7716,10 @@ def _fam_heredoc(P: Prepared, R: "_Resolver") -> List[Tuple[Hit, int]]:
 HIGH_FAMILIES.append(("H-5-HEREDOC", _fam_heredoc))
 
 
+# Stable class for a Bash command past a parser bound that names no HIGH keyword.
+UNPARSED_CLASS = "unparsed"
+
+
 def unclassifiable_hit(cls: str) -> Hit:
     return Hit("high", "H-UNCLASSIFIABLE", LABELS["H-UNCLASSIFIABLE"], ["cmd:local:unclassifiable-" + cls])
 
@@ -7723,7 +7728,9 @@ def classify_with_status(tool_name: str, tool_input: dict, cwd: str) -> Tuple[Li
     """Returns (hits, error). error is a short string when classification failed
     without a HIGH keyword (the gate logs internal_error and allows). With a HIGH
     keyword present, oversize input or an exception fails closed with
-    H-UNCLASSIFIABLE and a stable per-class target (§16 H-8, §16b R4-NF)."""
+    H-UNCLASSIFIABLE and a stable per-class target (§16 H-8, §16b R4-NF). A Bash
+    command past a parser bound fails closed with or without a keyword (target
+    cmd:local:unclassifiable-unparsed)."""
     if not isinstance(tool_name, str):
         return [], None
     if tool_name not in FILE_TOOLS and tool_name != "Bash" and not tool_name.startswith("mcp__") \
@@ -7748,10 +7755,16 @@ def classify_with_status(tool_name: str, tool_input: dict, cwd: str) -> Tuple[Li
                 raise Unclassifiable("bash command over %d bytes" % BASH_CAP)
             return _classify_bash(cmd, cwd), None
         return _classify_other(tool_name, tool_input, cwd), None
-    except Exception as exc:  # noqa: BLE001 - fail closed only with a HIGH keyword
+    except Exception as exc:  # noqa: BLE001 - fail closed with a HIGH keyword, or a Bash parser bound
         cls = keyword_class(_raw_text(tool_name, tool_input))
         if cls:
             return [unclassifiable_hit(cls)], None
+        if tool_name == "Bash" and isinstance(exc, (Unclassifiable, RecursionError)):
+            # 2026-11-10 review: a shell command past a parser bound was allowed when it named
+            # no cleartext keyword, and an encoded payload names none
+            # (`echo <base64> | base64 -d | bash` padded past MAX_SEPARATORS left before the
+            # decode-to-interpreter check ran). The command runs as written, so it fails closed.
+            return [unclassifiable_hit(UNPARSED_CLASS)], None
         return [], "%s: %s" % (type(exc).__name__, str(exc)[:200])
 
 

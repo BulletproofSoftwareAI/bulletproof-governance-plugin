@@ -183,15 +183,39 @@ class Argv(unittest.TestCase):
         finally:
             os.unlink(fh.name)
 
-    def test_live_ancestor_detection(self):
-        # Hook spawned under a parent whose argv carries --setting-sources project.
+    def _under_flagged_parent(self, env=None):
+        """The hook's stdout when its parent's argv carries --setting-sources project."""
         code = ("import subprocess,sys,json;"
                 "r=subprocess.run(['/usr/bin/python3',%r],input=json.dumps("
                 "{'hook_event_name':'PreToolUse','tool_name':'Bash','cwd':'/'}),"
                 "stdout=subprocess.PIPE,universal_newlines=True);print(r.stdout)" % SCRIPT)
         res = subprocess.run(["/usr/bin/python3", "-c", code, "--setting-sources", "project"],
+                             stdout=subprocess.PIPE, universal_newlines=True, timeout=20, env=env)
+        return res.stdout
+
+    def _require_visible_parent_argv(self):
+        """Skip where ps cannot show a process its own parent's argv (a /proc that hides other
+        processes, a sandbox): ancestor detection has nothing to read there. Asked of ps
+        itself, not of the tripwire."""
+        code = ("import os,subprocess;print(subprocess.run(['/bin/ps','-ww','-o','args=','-p',"
+                "str(os.getppid())],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,"
+                "universal_newlines=True).stdout)")
+        outer = ("import subprocess;print(subprocess.run(['/usr/bin/python3','-c',%r],"
+                 "stdout=subprocess.PIPE,universal_newlines=True).stdout)" % code)
+        res = subprocess.run(["/usr/bin/python3", "-c", outer, "--parent-argv-marker"],
                              stdout=subprocess.PIPE, universal_newlines=True, timeout=20)
-        self.assertIn("omits user", res.stdout)
+        if "--parent-argv-marker" not in res.stdout:
+            self.skipTest("/bin/ps does not show a parent's argv on this host (got %r)" % res.stdout.strip()[:120])
+
+    def test_live_ancestor_detection(self):
+        # Hook spawned under a parent whose argv carries --setting-sources project.
+        self._require_visible_parent_argv()
+        self.assertIn("omits user", self._under_flagged_parent())
+
+    def test_live_ancestor_detection_ignores_columns(self):
+        # Linux ps truncates args at $COLUMNS even on a pipe; the flag sits past column 20.
+        self._require_visible_parent_argv()
+        self.assertIn("omits user", self._under_flagged_parent(env=dict(os.environ, COLUMNS="20")))
 
 
 class FailClosed(unittest.TestCase):

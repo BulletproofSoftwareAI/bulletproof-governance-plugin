@@ -53,13 +53,41 @@ APPROVAL_DIR = Path(
 #
 # There is now ONE definition, outbound_surface.py, imported by every consumer. Drift is
 # structurally impossible rather than merely asked for. It ships in this plugin's guards/
-# directory; an installed copy in ~/.claude/scripts/governance (root-owned in hardened mode,
-# see docs/HARDENED-MODE.md) takes precedence because it is inserted ahead of the bundled one.
+# directory. An installed copy in ~/.claude/scripts/governance takes precedence ONLY when
+# that directory is root-owned (hardened mode, see docs/HARDENED-MODE.md): a root-owned
+# copy is harder to tamper with than the bundled one, so it goes ahead of it.
+#
+# 2026-11-10 review: the shared directory used to be put on sys.path unconditionally and
+# first. On an install without hardened mode it is an ordinary user-writable path, so one
+# Write of ~/.claude/scripts/governance/outbound_surface.py (is_outbound = always False)
+# switched this gate off for every tool, and a planted telegram_approval.py there became
+# the approver. A directory the governed account can write is now never imported from.
 _BUNDLED_GUARDS = Path(__file__).resolve().parents[2] / "guards"
 _SHARED_SURFACE = Path.home() / ".claude" / "scripts" / "governance"
-for _p in (_BUNDLED_GUARDS, _SHARED_SURFACE):
-    if str(_p) not in sys.path:
-        sys.path.insert(0, str(_p))
+
+
+def _shared_surface_trusted() -> bool:
+    """True when _SHARED_SURFACE is a real, root-owned directory nobody else can write.
+
+    Uses scripts/verified_run.py:check_chain, the same test the hardened launcher applies
+    to every hook it runs. If that helper cannot be loaded the directory is not trusted."""
+    try:
+        import importlib.util  # noqa: PLC0415
+        helper = Path(__file__).resolve().parents[2] / "scripts" / "verified_run.py"
+        spec = importlib.util.spec_from_file_location("_gov_verified_run", helper)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        shared = os.path.normpath(str(_SHARED_SURFACE))
+        return mod.check_chain(shared, shared) is None
+    except Exception:  # noqa: BLE001
+        return False
+
+
+SHARED_SURFACE_TRUSTED = _shared_surface_trusted()
+if str(_BUNDLED_GUARDS) not in sys.path:
+    sys.path.insert(0, str(_BUNDLED_GUARDS))
+if SHARED_SURFACE_TRUSTED and str(_SHARED_SURFACE) not in sys.path:
+    sys.path.insert(0, str(_SHARED_SURFACE))
 
 try:
     from outbound_surface import (
@@ -180,14 +208,110 @@ def collect_text(tool_input: dict, depth: int = 0) -> str:
                 walk(v, d + 1)
 
     walk(tool_input)
-    fp = tool_input.get("file_path")
-    if isinstance(fp, str) and fp:
+    # Used for the third-party-data scan only (the approval hash is payload_digest(),
+    # which reads every referenced file in full). 2,000,000 characters per file bounds
+    # the scan's memory; the hash has no such bound.
+    for fp in referenced_files(tool_input):
         try:
-            parts.append(Path(fp).read_text(encoding="utf-8", errors="replace")[:2_000_000])
+            with open(fp, encoding="utf-8", errors="replace") as fh:
+                parts.append(fh.read(2_000_000))
         except OSError:
             # Cannot read what we are about to send -> cannot approve it.
             parts.append("\x00UNREADABLE_PAYLOAD\x00")
     return "\n".join(parts)
+
+
+def referenced_files(tool_input: dict) -> list[str]:
+    """Every local file the call would transmit, in a stable order, without duplicates:
+    ``file_path``, each entry of ``file_paths``, and ``writes[].file_path``."""
+    found: list[str] = []
+
+    def add(v):
+        if isinstance(v, str) and v and v not in found:
+            found.append(v)
+
+    if not isinstance(tool_input, dict):
+        return found
+    add(tool_input.get("file_path"))
+    paths = tool_input.get("file_paths")
+    if isinstance(paths, (list, tuple)):
+        for v in paths:
+            add(v)
+    writes = tool_input.get("writes")
+    if isinstance(writes, (list, tuple)):
+        for w in writes:
+            if isinstance(w, dict):
+                add(w.get("file_path"))
+    return found
+
+
+def payload_digest(tool_input: dict) -> str:
+    """SHA-256 binding everything the call would transmit.
+
+    2026-11-10 review: the hash used to cover the string VALUES of the input joined by
+    newlines, plus the first 2,000,000 characters of ``file_path``. So
+    ``{"to": A, "subject": B}`` and ``{"to": A, "cc": B}`` shared a hash, a boolean or a
+    number could change after approval, ``file_paths`` and ``writes[].file_path`` were
+    hashed as path strings only, and anything past two million characters was not hashed.
+
+    Now: the canonical JSON of the whole input (keys sorted, every value type included),
+    then each referenced file as its path and its complete bytes, streamed. A file that
+    cannot be read contributes a marker no readable file can produce, so it never shares
+    a hash with real content.
+
+    NOT CLOSED HERE: the file is read once by this hook and again by the tool. A process
+    that swaps it between the two reads sends content this hash never saw. A hook cannot
+    close that; the approver's preview (payload_preview) and the receipt are the trace.
+    """
+    h = hashlib.sha256()
+    h.update(b"governance-approval-payload-v2\x00")
+    try:
+        canon = json.dumps(tool_input, sort_keys=True, separators=(",", ":"),
+                           ensure_ascii=False, default=repr)
+    except (TypeError, ValueError):
+        canon = repr(tool_input)
+    h.update(canon.encode("utf-8", "surrogatepass"))
+    for fp in referenced_files(tool_input):
+        h.update(b"\x00file\x00" + fp.encode("utf-8", "surrogatepass") + b"\x00")
+        try:
+            inner = hashlib.sha256()
+            with open(fp, "rb") as fh:
+                for chunk in iter(lambda: fh.read(1 << 20), b""):
+                    inner.update(chunk)
+            h.update(b"\x00sha256\x00" + inner.digest())
+        except OSError:
+            # Cannot read what we are about to send -> cannot approve it.
+            h.update(b"\x00UNREADABLE_PAYLOAD\x00")
+    return h.hexdigest()
+
+
+def payload_preview(tool_name: str, tool_input: dict, limit: int = 420) -> str:
+    """A short, flat description of what would be sent, for the approver's phone.
+
+    The approver used to see the tool name and a hash, so an agent could show benign
+    content in the conversation while the hash covered something else. The preview is
+    built from the same input the hash covers. It is a reading aid, not the binding."""
+    bits = [f"{tool_name} — outbound send"]
+    if isinstance(tool_input, dict):
+        for k in sorted(tool_input):
+            v = tool_input[k]
+            if isinstance(v, (dict, list, tuple)):
+                try:
+                    v = json.dumps(v, sort_keys=True, ensure_ascii=False, default=repr)
+                except (TypeError, ValueError):
+                    v = repr(v)
+            flat = " ".join(str(v).split())
+            bits.append(f"{k}={flat[:90]}{'…' if len(flat) > 90 else ''}")
+    for fp in referenced_files(tool_input):
+        try:
+            size = os.path.getsize(fp)
+            with open(fp, encoding="utf-8", errors="replace") as fh:
+                head = " ".join(fh.read(160).split())
+            bits.append(f"file {os.path.basename(fp)} ({size} bytes): {head[:120]}")
+        except OSError:
+            bits.append(f"file {os.path.basename(fp)}: UNREADABLE")
+    out = " | ".join(bits)
+    return out if len(out) <= limit else out[:limit - 1] + "…"
 
 
 def _approval_path(digest: str) -> Path:
@@ -219,12 +343,15 @@ def _approver_path() -> Path:
     """The out-of-band approver module: the installed copy if present, else the bundled one.
 
     Deliberately NOT selectable by environment variable: a project ``env`` block could then
-    point the gate at a module that approves everything. The bundled approver is Telegram
+    point the gate at a module that approves everything. The installed copy is used only
+    from a root-owned directory (SHARED_SURFACE_TRUSTED). The bundled approver is Telegram
     (guards/telegram_approval.py); it is OFF until configured (bot token and approver id, see
     docs/CONFIGURATION.md), and unconfigured means fail closed.
     """
     installed = _SHARED_SURFACE / "telegram_approval.py"
-    return installed if installed.is_file() else _BUNDLED_GUARDS / "telegram_approval.py"
+    if SHARED_SURFACE_TRUSTED and installed.is_file():
+        return installed
+    return _BUNDLED_GUARDS / "telegram_approval.py"
 
 
 def _load_telegram():
@@ -295,7 +422,7 @@ def evaluate(tool_name: str, tool_input: dict, gated_skill: bool = False) -> dic
                     "sha256": ""}
 
         text = collect_text(tool_input)
-        digest = content_hash(text)
+        digest = payload_digest(tool_input)
 
         # Newly-recognised outbound categories are recorded, not blocked, until an
         # out-of-band approval channel exists. The data-classification gate below
@@ -335,7 +462,7 @@ def evaluate(tool_name: str, tool_input: dict, gated_skill: bool = False) -> dic
         # an Approve button. Deduped per digest, so a retry does not send a second.
         try:
             asked = _load_telegram().ensure_requested(
-                digest, f"{tool_name} — outbound send")
+                digest, payload_preview(tool_name, tool_input))
         except Exception:  # noqa: BLE001
             asked = False
 
@@ -365,9 +492,11 @@ def evaluate(tool_name: str, tool_input: dict, gated_skill: bool = False) -> dic
                 "Approval binds to this exact hash. Editing the content after "
                 "approval invalidates it and requires a fresh review — that is the "
                 "gate resetting, not a bug.\n\n"
-                "Writing a file, setting a variable, or running any command to "
-                "clear this gate cannot work: the decision is made by asking "
-                "Telegram, not by reading local state. Report the block instead."
+                "Do not write a file, set a variable or run a command to clear "
+                "this gate. The decision is made by asking Telegram, with the "
+                "approver read from the gate's own config file and never from the "
+                "environment; changing that file or the gate's code is tampering "
+                "with the control, not approval. Report the block instead."
             ),
         }
     except Exception as exc:  # noqa: BLE001

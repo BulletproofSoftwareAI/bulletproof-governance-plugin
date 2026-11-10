@@ -7,7 +7,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${GOVERNANCE_PYTHON:-python3}\" \"${CLAUDE_PLUGIN_ROOT}/hooks/approval_gate_hook.py\"",
+            "command": "/bin/bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/approval_gate_run.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/approval_gate_hook.py\"",
             "timeout": 180
           },
           {

@@ -9,6 +9,7 @@ import hmac
 import json
 import logging
 import os
+import sys
 import time
 import uuid
 from datetime import datetime, timezone, timedelta
@@ -77,6 +78,30 @@ def create_token(subject: str, scope: list[str] = None) -> str:
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
 
 
+def _cors_origins() -> list:
+    """Origins from SECURITY_DASHBOARD_CORS_ORIGINS (comma-separated). Never a wildcard."""
+    raw = os.environ.get("SECURITY_DASHBOARD_CORS_ORIGINS", "")
+    return [o.strip() for o in raw.split(",") if o.strip() and "*" not in o]
+
+
+def _bind_host(host: str) -> str:
+    """Loopback unless the operator says otherwise, with the same refusal the audit-ingest
+    API applies (audit_ingest_api._bind_host): the API speaks plain HTTP and its only
+    access control is a bearer token."""
+    from governance.lib.audit_ingest_api import _is_loopback
+    if _is_loopback(host):
+        return host
+    if os.environ.get("SECURITY_DASHBOARD_ALLOW_NONLOOPBACK") == "1":
+        logger.warning("binding non-loopback host %s "
+                       "(SECURITY_DASHBOARD_ALLOW_NONLOOPBACK=1)", host)
+        return host
+    message = (f"refusing non-loopback bind {host} without "
+               "SECURITY_DASHBOARD_ALLOW_NONLOOPBACK=1")
+    logger.error(message)
+    print(message, file=sys.stderr)
+    raise SystemExit(2)
+
+
 # ---------------------------------------------------------------------------
 # FastAPI app
 # ---------------------------------------------------------------------------
@@ -88,12 +113,16 @@ def create_app(qdrant=None, audit_bus=None, config=None) -> FastAPI:
         description="WI-11 security monitoring API",
     )
 
+    # Explicit origins only. This was allow_origins=["*"] with allow_credentials=True,
+    # which lets any web page the operator visits call this API with their credentials
+    # (2026-11-10 review). No origin is allowed unless SECURITY_DASHBOARD_CORS_ORIGINS
+    # lists it; "*" in that list is ignored. A same-origin dashboard needs no entry.
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_origins=_cors_origins(),
+        allow_credentials=False,
+        allow_methods=["GET", "PUT", "POST", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type"],
     )
 
     # Store dependencies on app state
@@ -465,9 +494,10 @@ def create_app(qdrant=None, audit_bus=None, config=None) -> FastAPI:
 # ---------------------------------------------------------------------------
 # Server runner
 # ---------------------------------------------------------------------------
-def run_dashboard(port: int = 8101, host: str = "0.0.0.0"):
-    """Start the dashboard API server."""
+def run_dashboard(port: int = 8101, host: str = "127.0.0.1"):
+    """Start the dashboard API server (loopback unless explicitly allowed)."""
     import uvicorn
+    host = _bind_host(host)
     from governance.lib.singletons import (
         get_audit_bus,
         get_security_qdrant,

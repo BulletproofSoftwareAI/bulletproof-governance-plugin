@@ -1,4 +1,12 @@
 name: OpenSSF Scorecard
+
+# Scorecard uploads its findings to code scanning, which is only available on
+# public repositories, or on private ones with GitHub Advanced Security. The
+# `gate` job asks the API whether this repository is private and the analysis
+# is skipped (not failed) while it is. It starts by itself the day the
+# repository becomes public. For a private repository that has Advanced
+# Security, set the repository variable SCORECARD_ON_PRIVATE to "true".
+
 on:
   push:
     branches: [main]
@@ -7,8 +15,42 @@ on:
     - cron: '0 6 * * 1'
 permissions: read-all
 jobs:
-  analysis:
+  gate:
+    name: Code scanning availability
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      enabled: ${{ steps.check.outputs.enabled }}
+    steps:
+      - name: Is code scanning available for this repository?
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          FORCE: ${{ vars.SCORECARD_ON_PRIVATE }}
+        run: |
+          set -euo pipefail
+          private=$(gh api "repos/$REPO" --jq '.private')
+          case "$private" in
+            false) enabled=true ;;
+            true)  if [ "$FORCE" = "true" ]; then enabled=true; else enabled=false; fi ;;
+            *)     echo "::error::unexpected visibility answer for $REPO: '$private'"; exit 1 ;;
+          esac
+          echo "enabled=$enabled" >> "$GITHUB_OUTPUT"
+          if [ "$enabled" = "true" ]; then
+            echo "Code scanning is available: Scorecard will run." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::notice::Scorecard skipped: $REPO is private and SCORECARD_ON_PRIVATE is not set, so code scanning is not available."
+            echo "Scorecard skipped: this repository is private and code scanning is not available." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  analysis:
+    needs: gate
+    if: needs.gate.outputs.enabled == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       security-events: write
       id-token: write
@@ -16,7 +58,11 @@ jobs:
       actions: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: ossf/scorecard-action@62b2cac7ed8198b15735ed49ab1e5cf35480ba46 # v2.4.0
+        with:
+          persist-credentials: false
+      # v2.4.0 pulled its image from gcr.io, which no longer serves it; from
+      # v2.4.3 the image comes from ghcr.io.
+      - uses: ossf/scorecard-action@fa7117db83c52d787ae5a89f350999701505d78e # v2.5.0
         with:
           results_file: results.sarif
           results_format: sarif

@@ -73,8 +73,11 @@ claude plugin install governance@governance
 
 The hooks self-register via `hooks/hooks.json`. Point `GOVERNANCE_PYTHON` at a Python
 3.11+ that has `requirements.txt` installed if the `python3` on your PATH does not
-(the approval gate runs `${GOVERNANCE_PYTHON:-python3}`; the pre-tool check wrapper
-tries the interpreters listed above and uses the first that can import PyYAML).
+(the pre-tool check wrapper tries the interpreters listed above and uses the first that
+can import PyYAML). The approval gate does not read `GOVERNANCE_PYTHON`: its launcher,
+`hooks/approval_gate_run.sh`, runs a system Python 3.9+ from a fixed list
+(`/usr/bin/python3` first) in isolated mode, needs only the standard library, and denies
+an outbound call if the gate cannot run.
 Every setting is documented in [docs/CONFIGURATION.md](docs/CONFIGURATION.md); a
 placeholder template is in [config/](config/).
 
@@ -157,7 +160,7 @@ minor spelling artifacts.
 
 ## Known issues in this release
 
-- **13 tests fail on GitHub's ubuntu runner.** Each one assumes macOS: the uid 501, the `/private/tmp` and `/private/var/tmp` paths, Apple Python's bytecode cache and user-site paths, `plutil`, Python 3.9, a regular file at `/usr/bin/true`, or BSD `ps` output. One is a timing budget (p95 61.5 ms against 60 ms). The hardened mode they test supports macOS only (see `docs/HARDENED-MODE.md`). None of them shows a guard that fails on a supported system. On macOS the same tests pass.
+- **13 tests fail on GitHub's ubuntu runner in 0.3.4.** Each one assumes macOS: the uid 501, the `/private/tmp` and `/private/var/tmp` paths, Apple Python's bytecode cache and user-site paths, `plutil`, Python 3.9, a regular file at `/usr/bin/true`, bash as `/bin/sh`, or the output of `ps`. Some are timing budgets written for the development machine. None of them shows a guard that fails on a supported system, and on macOS the same tests pass. Fixed after the release (see `CHANGELOG.md`, Unreleased); the hardened mode they test still supports macOS only (see `docs/HARDENED-MODE.md`).
 - **OpenSSF Scorecard does not run.** Pulling `gcr.io/openssf/scorecard-action:v2.4.0` fails with a registry billing error on the OpenSSF side ("This API method requires billing to be enabled"), so the Scorecard workflow ends red. Nothing in this repository is involved.
 
 ## Security

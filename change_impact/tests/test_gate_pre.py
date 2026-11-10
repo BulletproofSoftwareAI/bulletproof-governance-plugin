@@ -491,6 +491,21 @@ def case_unclassifiable_oversize_deny_and_cover():
     eq(G.run_gate(home, G.bash(cmd2)).stdout, "", "R4-NF: a second oversize launchd command is covered too")
 
 
+def case_parser_bound_without_keyword_denied():
+    """2026-11-10 review: an encoded payload padded past the segment bound names no
+    cleartext keyword; the gate logged internal_error and allowed it."""
+    import base64
+    home = G.new_home()
+    blob = base64.b64encode(b"launchctl bootout gui/501/com.example.agent").decode()
+    cmd = "echo %s | base64 -d | bash; " % blob + ":;" * 5001
+    r = G.run_gate(home, G.bash(cmd))
+    reason = G.deny_reason(r)
+    for needle in ["H-UNCLASSIFIABLE", "Target:  cmd:local:unclassifiable-unparsed",
+                   "or is a shell command past a parser bound"]:
+        check(needle in reason, "missing %r" % needle)
+    eq(G.shadow_rows(home)[-1]["outcome"], "denied", "row")
+
+
 def case_unclassifiable_shadow_would_deny():
     home = G.new_home()
     G.write_managed_settings(home, "shadow")
@@ -670,6 +685,7 @@ CASES = [
     ("ledger_missing_fails_open", case_ledger_missing_fails_open),
     ("fast_path_skips_classifier_import", case_fast_path_skips_classifier_import),
     ("unclassifiable_oversize_deny_and_cover", case_unclassifiable_oversize_deny_and_cover),
+    ("parser_bound_without_keyword_denied", case_parser_bound_without_keyword_denied),
     ("unclassifiable_shadow_would_deny", case_unclassifiable_shadow_would_deny),
     ("big_readme_write_not_denied", case_big_readme_write_not_denied),
     ("tamper_denied_even_when_covered", case_tamper_denied_even_when_covered),

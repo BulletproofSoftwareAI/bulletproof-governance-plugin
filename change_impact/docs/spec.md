@@ -1649,6 +1649,7 @@ Concrete paths elsewhere in `.claude/state`, such as `rm ~/.claude/state/srv_ssh
   | `kill`, `pkill`, `killall` | `process` |
 
   The target is `cmd:local:unclassifiable-<class>`, using the class of the **first keyword in map order** that is present. The same class of command always yields the same target, so one ledger entry (for example `--target cmd:local:unclassifiable-launchd`) covers repeats within its 24 h TTL.
+- **Addendum, 2026-11-10 review.** "No keyword → allow" no longer applies to Bash. A shell command that hits a parser bound (`Unclassifiable`: over the 256 KiB cap or past the segment budget, or a `RecursionError`) and names no keyword is denied with the target `cmd:local:unclassifiable-unparsed`. The keyword list cannot see an encoded payload, so the bound itself is the trigger. Write/Edit/MCP inputs without a keyword, and other classifier exceptions, still allow and log `internal_error`.
 - **The deny text adds:** `the operator can check the gate with: /bin/bash /usr/local/governance-lib/change-impact-ctl.sh --status — and, if this is blocking legitimate work, switch to log-only with: sudo /bin/bash /usr/local/governance-lib/change-impact-ctl.sh --shadow`.
 - **SessionStart** adds `H-UNCLASSIFIABLE denials in the last 24h: N (classes: …)` when N > 0, counted from the shadow logs. This line sits outside the 20-item cap but within the 4 KB cap.
 - **T:**
@@ -2022,6 +2023,7 @@ The gate installer keeps `LAUNCHER_PREV_SHA256` as the V-7 launcher (`e1dc8b83�
 **Timing tests.**
 - Below a 1-min load of 2.0 every in-suite bound is asserted as written.
 - Above that load the bound scales by load / 2.0, and a `TIMING` line names the load, the factor and the bound used (`_harness.load_scaled`, `tests/test_timing_load.py`).
+- A machine slower than the reference scales the bound by yardstick time / `YARDSTICK_REF_MS` as well (a fixed regex and string workload, best of 7 runs), multiplied with the load factor under the same 8x cap. At reference speed or faster the bound is asserted as written.
 - Scaling by load / cpu_count would leave the bounds unscaled on a many-cpu host at loads where the base already fails, so the quiet threshold of 2.0 is used instead.
 
 **Carried forward:**
