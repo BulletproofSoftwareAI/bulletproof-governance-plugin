@@ -21,9 +21,27 @@ def _text():
         return fh.read()
 
 
-def _run(*args):
-    return subprocess.run(["/bin/sh", HARDEN] + list(args), capture_output=True, text=True, timeout=120,
+def _run(*args, script=HARDEN):
+    return subprocess.run(["/bin/sh", script] + list(args), capture_output=True, text=True, timeout=120,
                           env={"PATH": "/usr/bin:/bin", "HOME": os.path.expanduser("~")}, cwd="/")
+
+
+# --check-v7b stages under the macOS path /private/var/tmp (the installer supports macOS only,
+# docs/HARDENED-MODE.md). Elsewhere the pin check is reached through a copy of the script that
+# differs only in that directory.
+CHECK_STAGE = "/private/var/tmp/v7b-check.XXXXXX"
+
+
+def _harden_for_this_platform(d):
+    var_tmp = os.path.realpath("/var/tmp")
+    if var_tmp == "/private/var/tmp":
+        return HARDEN
+    text = _text()
+    assert text.count(CHECK_STAGE) == 1, "one --check-v7b staging template"
+    out = os.path.join(d, "harden-hook-env.sh")
+    with open(out, "w", encoding="utf-8") as fh:
+        fh.write(text.replace(CHECK_STAGE, var_tmp + "/v7b-check.XXXXXX"))
+    return out
 
 
 class SourceDir(unittest.TestCase):
@@ -59,7 +77,7 @@ class SourceDir(unittest.TestCase):
                 shutil.copyfile(os.path.join(SCRIPTS, f), os.path.join(d, f))
             with open(os.path.join(d, "verified_run.py"), "a") as fh:
                 fh.write("\n# tampered\n")
-            r = _run("--check-v7b", d)
+            r = _run("--check-v7b", d, script=_harden_for_this_platform(d))
             self.assertNotEqual(r.returncode, 0)
             self.assertIn("Refusing: verified_run.py sha256", r.stderr)
         finally:

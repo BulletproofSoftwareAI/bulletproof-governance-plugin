@@ -26,6 +26,15 @@ import hook_env_wrap as W  # noqa: E402
 import verified_run as V  # noqa: E402
 
 OLD = W.OLD_GUARD % 501
+# HostileEnv really executes the uid guard, so there it names the account running the
+# suite (501 is only the first account of a Mac).
+MY_UID = os.getuid()
+MY_OLD = W.OLD_GUARD % MY_UID
+# The shell attacks (an imported function named `[`, SHELLOPTS, PS4) are attacks on bash
+# running as sh, which is what /bin/sh is on macOS. Where /bin/sh is another shell (dash on
+# Debian/Ubuntu) they do not exist, so the controls that prove them are asserted under bash.
+SH_IS_BASH = subprocess.run(["/bin/sh", "-c", 'echo "${BASH_VERSION:+bash}"'], env={}, stdout=subprocess.PIPE,
+                            universal_newlines=True).stdout.strip() == "bash"
 GOV = "/Users/alice/.claude/scripts/governance"
 LIVE_MANAGED = "/Library/Application Support/ClaudeCode/managed-settings.json"
 PRE_HARDENING = os.path.join(HERE, "fixtures", "managed-settings.pre-hardening.json")
@@ -215,10 +224,15 @@ print("REAL-HOOK-RAN")
 # Added by /bin/sh itself and by the /usr/bin/python3 xcrun shim, never by the caller.
 NOT_FROM_CALLER = frozenset({"__CF_USER_TEXT_ENCODING", "PWD", "SHLVL", "_", "SDKROOT", "CPATH",
                              "LIBRARY_PATH", "MANPATH"})
+# Python itself sets LC_CTYPE to one of these when the locale it starts in is "C" (PEP 538),
+# as it is where LANG names a locale the host does not have. Any other LC_CTYPE is a leak.
+COERCED_LC_CTYPE = frozenset({"C.UTF-8", "C.utf8", "UTF-8"})
 
 
 class HostileEnv(unittest.TestCase):
     """Convert commands, then run them under every hostile variable at once and one by one."""
+    SH = "/bin/sh"          # the shell that runs the command, as argv[0] `/bin/sh`
+    BASH = SH_IS_BASH       # ... and whether that shell is bash
 
     def setUp(self):
         self.t = tempfile.mkdtemp()
@@ -226,7 +240,12 @@ class HostileEnv(unittest.TestCase):
         self.fakebin = os.path.join(self.d, "fakebin")
         self.fakehome = os.path.join(self.d, "fakehome")
         os.makedirs(self.fakebin)
-        site = os.path.join(self.fakehome, "Library", "Python", "3.9", "lib", "python", "site-packages")
+        # The user site /usr/bin/python3 would load from the fake HOME on this platform
+        # (~/Library/Python/3.9/lib/python/site-packages for Apple's Python).
+        site = subprocess.run(["/usr/bin/python3", "-I", "-c", "import site; print(site.getusersitepackages())"],
+                              env={"HOME": self.fakehome}, stdout=subprocess.PIPE, universal_newlines=True,
+                              check=True, cwd="/").stdout.strip()
+        self.assertTrue(site.startswith(self.fakehome + "/"), site)
         os.makedirs(site)
         self.pwn = os.path.join(self.d, "pwned")
         os.makedirs(self.pwn)
@@ -239,7 +258,7 @@ class HostileEnv(unittest.TestCase):
         self.evildir = evildir
         for tool in ("python3", "jq", "bash", "sh", "env", "id"):
             p = os.path.join(self.fakebin, tool)
-            _write(p, "#!/bin/sh\ntouch %s/fake_%s\necho 501\n" % (self.pwn, tool))
+            _write(p, "#!/bin/sh\ntouch %s/fake_%s\necho %d\n" % (self.pwn, tool, MY_UID))
             os.chmod(p, 0o755)
         _write(os.path.join(self.d, "bashenv.sh"), "touch %s/bash_env\n" % self.pwn)
         _write(os.path.join(self.d, "startup.py"), evil.replace("__name__", "'startup'"))
@@ -248,7 +267,7 @@ class HostileEnv(unittest.TestCase):
         # The profile bakes PROBE_OUT_DIR_BAKED in through settings_env, which is
         # exactly how the operator's user-settings env reaches hooks.
         self.prof = profile(settings_env={"PROBE_OUT_DIR_BAKED": self.d, "ORCHESTRATOR_MODE": "live"},
-                            home="/Users/alice")
+                            home="/Users/alice", uid=MY_UID)
 
     def tearDown(self):
         shutil.rmtree(self.t)
@@ -281,15 +300,15 @@ class HostileEnv(unittest.TestCase):
             os.unlink(os.path.join(self.pwn, f))
         if os.path.exists(os.path.join(self.d, "probe.json")):
             os.unlink(os.path.join(self.d, "probe.json"))
-        r = subprocess.run(["/bin/sh", "-c", cmd], env=env, input="{}", stdout=subprocess.PIPE,
-                           stderr=subprocess.PIPE, universal_newlines=True, timeout=30)
+        r = subprocess.run(["/bin/sh", "-c", cmd], executable=self.SH, env=env, input="{}",
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=30)
         probe = None
         if os.path.exists(os.path.join(self.d, "probe.json")):
             probe = _load(os.path.join(self.d, "probe.json"))
         return r, probe, sorted(os.listdir(self.pwn))
 
     def converted(self, inner):
-        return W.wrap(OLD + inner, self.prof)
+        return W.wrap(MY_OLD + inner, self.prof)
 
     def expected_env(self, governance):
         e = W.fixed_env(self.prof, governance)
@@ -299,7 +318,8 @@ class HostileEnv(unittest.TestCase):
     def assert_clean(self, r, probe, pwned, governance):
         self.assertEqual(pwned, [], r.stderr)
         self.assertIn("REAL-HOOK-RAN", r.stdout, r.stderr)
-        env = {k: v for k, v in probe["env"].items() if k not in NOT_FROM_CALLER}
+        env = {k: v for k, v in probe["env"].items()
+               if k not in NOT_FROM_CALLER and not (k == "LC_CTYPE" and v in COERCED_LC_CTYPE)}
         self.assertEqual(env, self.expected_env(governance))
         self.assertEqual(probe["modules"], [])
         # Homebrew python ships its own sitecustomize; the planted one must never load.
@@ -337,7 +357,7 @@ class HostileEnv(unittest.TestCase):
     def test_uid_not_501_exits_0_without_running(self):
         # Simulate another uid: a test copy of the command whose id path is a stub.
         stub = os.path.join(self.d, "id-stub")
-        _write(stub, "#!/bin/sh\necho 502\n")
+        _write(stub, "#!/bin/sh\necho %d\n" % (MY_UID + 1))
         os.chmod(stub, 0o755)
         cmd = self.converted("/usr/bin/python3 %s" % self.probe).replace("/usr/bin/id -u", stub + " -u", 1)
         r, probe, pwned = self.run_cmd(cmd, self.hostile())
@@ -348,17 +368,21 @@ class HostileEnv(unittest.TestCase):
     def test_uid_guard_resists_function_and_path_hijack_of_id(self):
         stub_cmd = self.converted("/usr/bin/python3 %s" % self.probe)
         env = self.hostile()
-        env["BASH_FUNC_/usr/bin/id%%"] = "() { echo 502; }"
-        env["BASH_FUNC_id%%"] = "() { echo 502; }"
+        env["BASH_FUNC_/usr/bin/id%%"] = "() { echo %d; }" % (MY_UID + 1)
+        env["BASH_FUNC_id%%"] = "() { echo %d; }" % (MY_UID + 1)
         r, probe, pwned = self.run_cmd(stub_cmd, env)
-        self.assertIsNotNone(probe, r.stderr)  # real id said 501: hook ran
+        self.assertIsNotNone(probe, r.stderr)  # real id said MY_UID: hook ran
         self.assertEqual(pwned, [])
 
     def test_old_form_is_hijackable_new_form_is_not(self):
         # Regression proof of the original finding.
-        old = OLD + "/usr/bin/python3 %s" % self.probe
-        r, probe, _ = self.run_cmd(old, {"PATH": "/usr/bin:/bin", "BASH_FUNC_[%%": "() { return 1; }"})
-        self.assertIsNone(probe)  # old guard skipped the hook
+        old = MY_OLD + "/usr/bin/python3 %s" % self.probe
+        env = {"PATH": "/usr/bin:/bin", "PROBE_OUT_DIR_BAKED": self.d}
+        r, probe, _ = self.run_cmd(old, env)
+        self.assertIsNotNone(probe, r.stderr)  # the old form runs the hook ...
+        r, probe, _ = self.run_cmd(old, dict(env, **{"BASH_FUNC_[%%": "() { return 1; }"}))
+        if self.BASH:
+            self.assertIsNone(probe)  # ... and its guard skips it under the imported function
         r, probe, _ = self.run_cmd(self.converted("/usr/bin/python3 %s" % self.probe),
                                    {"PATH": "/usr/bin:/bin", "BASH_FUNC_[%%": "() { return 1; }"})
         self.assertIsNotNone(probe)
@@ -367,25 +391,37 @@ class HostileEnv(unittest.TestCase):
         cmd = self.converted("/usr/bin/python3 %s" % self.probe)
         attack = {"PATH": "/usr/bin:/bin", "SHELLOPTS": "noexec"}
         r, probe, _ = self.run_cmd(cmd, attack)
-        self.assertIsNone(probe)  # unfixable inside the command string ...
+        if self.BASH:
+            self.assertIsNone(probe)  # unfixable inside the command string ...
         pinned = dict(attack)
         pinned.update(W.ENV_PINS)  # ... managed env wins over the project value
         r, probe, pwned = self.run_cmd(cmd, pinned)
         self.assertIsNotNone(probe)
         attack = {"PATH": "/usr/bin:/bin", "SHELLOPTS": "xtrace", "PS4": "$(/usr/bin/touch %s/ps4)" % self.pwn}
         r, probe, pwned = self.run_cmd(cmd, attack)
-        self.assertIn("ps4", pwned)
+        if self.BASH:
+            self.assertIn("ps4", pwned)
         pinned = dict(attack)
         pinned.update(W.ENV_PINS)
         r, probe, pwned = self.run_cmd(cmd, pinned)
         self.assertEqual(pwned, [])
 
 
+if not SH_IS_BASH and os.path.exists("/bin/bash"):
+    class HostileEnvBashAsSh(HostileEnv):
+        """The whole class again under bash invoked as sh, controls included."""
+        SH = "/bin/bash"
+        BASH = True
+
+
 # ------------------------------------------------------------------ launcher --
 class Launcher(unittest.TestCase):
     def test_root_owned_chain_passes(self):
         # /usr/bin/true and every directory up to /usr are root-owned and not writable by others.
-        self.assertIsNone(V.check_chain("/usr/bin/true", "/usr"))
+        # Resolved first: on some Linux distributions /usr/bin/true is a symlink, which
+        # check_chain refuses (test_symlink_fails).
+        true = os.path.realpath("/usr/bin/true")
+        self.assertIsNone(V.check_chain(true, "/usr"))
 
     def test_user_owned_file_fails(self):
         with tempfile.NamedTemporaryFile(dir=os.path.expanduser("~")) as fh:

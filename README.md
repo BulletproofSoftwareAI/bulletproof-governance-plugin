@@ -160,7 +160,7 @@ minor spelling artifacts.
 
 ## Known issues in this release
 
-- **13 tests fail on GitHub's ubuntu runner.** Each one assumes macOS: the uid 501, the `/private/tmp` and `/private/var/tmp` paths, Apple Python's bytecode cache and user-site paths, `plutil`, Python 3.9, a regular file at `/usr/bin/true`, or BSD `ps` output. One is a timing budget (p95 61.5 ms against 60 ms). The hardened mode they test supports macOS only (see `docs/HARDENED-MODE.md`). None of them shows a guard that fails on a supported system. On macOS the same tests pass.
+- **13 tests fail on GitHub's ubuntu runner in 0.3.4.** Each one assumes macOS: the uid 501, the `/private/tmp` and `/private/var/tmp` paths, Apple Python's bytecode cache and user-site paths, `plutil`, Python 3.9, a regular file at `/usr/bin/true`, bash as `/bin/sh`, or the output of `ps`. Some are timing budgets written for the development machine. None of them shows a guard that fails on a supported system, and on macOS the same tests pass. Fixed after the release (see `CHANGELOG.md`, Unreleased); the hardened mode they test still supports macOS only (see `docs/HARDENED-MODE.md`).
 - **OpenSSF Scorecard does not run.** Pulling `gcr.io/openssf/scorecard-action:v2.4.0` fails with a registry billing error on the OpenSSF side ("This API method requires billing to be enabled"), so the Scorecard workflow ends red. Nothing in this repository is involved.
 
 ## Security

@@ -12,11 +12,13 @@ import http.client
 import json
 import logging
 import os
+import plistlib
 import re
 import secrets
 import socket
 import sqlite3
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -833,10 +835,15 @@ def test_ri01_launcher_missing_env_file_degrades(tmp_path):
 def test_launcher_syntax_and_plist_lint():
     assert subprocess.run(["bash", "-n", str(SCRIPT)]).returncode == 0
     assert os.access(SCRIPT, os.X_OK)
-    proc = subprocess.run(["plutil", "-lint", str(PLIST)],
-                          capture_output=True, text=True)
-    assert proc.returncode == 0
-    assert proc.stdout.strip().endswith("OK")
+    # The plist must parse on every platform; plutil exists only on macOS, where launchd
+    # reads the file, so its lint runs there on top.
+    with open(PLIST, "rb") as fh:
+        assert isinstance(plistlib.load(fh), dict)
+    if sys.platform == "darwin":
+        proc = subprocess.run(["plutil", "-lint", str(PLIST)],
+                              capture_output=True, text=True)
+        assert proc.returncode == 0
+        assert proc.stdout.strip().endswith("OK")
     text = SCRIPT.read_text()
     assert "if env | grep -q '^METRICS_BACKFILL_HMAC_SECRET='; then" in text
     assert "grep -c" not in text

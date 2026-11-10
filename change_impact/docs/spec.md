@@ -2023,6 +2023,7 @@ The gate installer keeps `LAUNCHER_PREV_SHA256` as the V-7 launcher (`e1dc8b83â€
 **Timing tests.**
 - Below a 1-min load of 2.0 every in-suite bound is asserted as written.
 - Above that load the bound scales by load / 2.0, and a `TIMING` line names the load, the factor and the bound used (`_harness.load_scaled`, `tests/test_timing_load.py`).
+- A machine slower than the reference scales the bound by yardstick time / `YARDSTICK_REF_MS` as well (a fixed regex and string workload, best of 7 runs), multiplied with the load factor under the same 8x cap. At reference speed or faster the bound is asserted as written.
 - Scaling by load / cpu_count would leave the bounds unscaled on a many-cpu host at loads where the base already fails, so the quiet threshold of 2.0 is used instead.
 
 **Carried forward:**

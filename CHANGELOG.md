@@ -48,6 +48,43 @@ bump yet. Regression tests: `tests/test_review_2026_11_10.py`,
   without `SECURITY_DASHBOARD_ALLOW_NONLOOPBACK=1`. CORS allows only the origins in
   `SECURITY_DASHBOARD_CORS_ORIGINS` (none by default), without credentials.
 
+### Fixed
+- **Tripwire: a long parent command line no longer hides `--settings` / `--setting-sources`
+  on Linux.** `disable_all_hooks_tripwire.py` read each ancestor's arguments with
+  `ps -o args=`, which Linux `ps` cuts at `$COLUMNS` even when it writes to a pipe. It now
+  passes `-ww`. macOS `ps` did not truncate. The tripwire's sha256 pin in
+  `harden-hook-env.sh` and `install-second-workstation-core-guards.sh` changed with it.
+
+### Tests
+- **The suite passes on Linux (GitHub's ubuntu runner) as well as macOS.** The 13 failures
+  listed under 0.3.4 were macOS facts written into tests, not guard failures:
+  - Tests that execute a uid guard, plant a user site, or need a scratch directory, a
+    user-owned directory or a root-owned regular file now take those from the machine
+    (`os.getuid()`, the interpreter's own user-site path, the real `/tmp`, a fresh temp
+    dir, the target of `/usr/bin/true`).
+  - `test_hook_env_wrap`: the shell attacks are attacks on bash running as `sh`. Where
+    `/bin/sh` is another shell the whole hostile-environment class runs a second time under
+    bash invoked as `sh`, controls included. The old-form control now proves the hook runs
+    before it proves the hijack.
+  - Two cases reach a macOS-only installer through a temp copy that differs in one
+    constant (`OWNER_UID`, the `/private/var/tmp` staging directory), so the option parser
+    and the sha256 pin refusal are tested on any account and platform.
+  - `test_audit_ingest_api`: the launchd plist is parsed with `plistlib` everywhere;
+    `plutil -lint` still runs on macOS.
+  - Skipped off macOS, with the reason printed: the control that shows Apple's Python
+    reading bytecode from `$HOME/Library/Caches/com.apple.python`. The live ancestor tests
+    of the tripwire skip on a host where `ps` cannot show a parent's arguments.
+- **Timing bounds are calibrated to the machine.** `_harness.load_scaled` also scales a
+  bound by how much slower the machine runs a fixed yardstick than the reference
+  (`YARDSTICK_REF_MS`), multiplied with the load factor under the same 8x cap, and the
+  TIMING line names the yardstick time. At reference speed or faster a bound is asserted
+  as written. A shared CI runner missed the 40, 50 and 60 ms bounds by up to about 30
+  percent at low load. `test_timing_load` covers the factor.
+- **CI job `py39`** compiles the change-impact modules under a real Python 3.9 on
+  `ubuntu-24.04`. The image the `test` job uses has no Python 3.9, so there
+  `test_py39::compile_under_system_python` is skipped with the reason printed. On macOS
+  the case still requires `/usr/bin/python3` to be 3.9.
+
 ### Upgrade notes
 - If you set `GOVERNANCE_BOT_TOKEN` / `GOVERNANCE_APPROVER_ID` as environment variables,
   move them into `~/.claude/state/governance-approval-bot.env` (mode 600); until then the

@@ -39,7 +39,6 @@ def _py_fact(expr):
 
 PY_TAG = _py_fact("sys.implementation.cache_tag")
 PY_MAGIC = bytes.fromhex(_py_fact("importlib.util.MAGIC_NUMBER.hex()"))
-PY_VERSION = _py_fact('"%d.%d" % sys.version_info[:2]')
 
 
 def _plant(base):
@@ -105,6 +104,9 @@ class PycachePrefix(unittest.TestCase):
         self.assertNotIn("PLANTED", r.stdout)
         self.assertIn("PREFIX=%r" % PREFIX, r.stdout)
 
+    @unittest.skipUnless(sys.platform == "darwin",
+                         "the hole is Apple's /usr/bin/python3 reading bytecode from "
+                         "$HOME/Library/Caches/com.apple.python; no other Python has that default")
     def test_control_old_argv_runs_planted_pyc(self):
         """Negative control: -s alone with HOME set runs the forged bytecode (the hole)."""
         src_dir, fake_home = _plant(self.base)
@@ -134,7 +136,11 @@ class NoUserSite(unittest.TestCase):
     def setUp(self):
         self.base = os.path.realpath(tempfile.mkdtemp(prefix="vr-usersite-"))
         self.home = os.path.join(self.base, "home")
-        site = os.path.join(self.home, "Library", "Python", PY_VERSION, "lib", "python", "site-packages")
+        # PY's user site under this HOME (~/Library/Python/3.9/lib/python/site-packages for Apple's).
+        site = subprocess.run([PY, "-I", "-c", "import site; print(site.getusersitepackages())"],
+                              capture_output=True, text=True, check=True, cwd="/",
+                              env={"HOME": self.home}).stdout.strip()
+        self.assertTrue(site.startswith(self.home + "/"), site)
         os.makedirs(site)
         with open(os.path.join(site, "usercustomize.py"), "w") as fh:
             fh.write("print('USERSITE RAN')\n")

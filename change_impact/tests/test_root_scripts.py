@@ -756,9 +756,9 @@ def case_ctl_modes_refuse_non_root():
               "%s refusal names sudo/root: %r" % (mode, (r.stdout + r.stderr)[-300:]))
 
 
-def _run_check(args, timeout=600):
-    return subprocess.run(["/bin/bash", RS.INSTALLER, "--check"] + list(args), capture_output=True, text=True,
-                          timeout=timeout, env=_user_env(), cwd="/")
+def _run_check(args, timeout=600, installer=None):
+    return subprocess.run(["/bin/bash", installer or RS.INSTALLER, "--check"] + list(args), capture_output=True,
+                          text=True, timeout=timeout, env=_user_env(), cwd="/")
 
 
 def _temp_tree(d: str) -> str:
@@ -1027,9 +1027,15 @@ def case_check_with_shared_dir():
 
 
 def case_smoke_full_requires_shared_from():
-    r = subprocess.run([PY, "-I", os.path.join(SOURCE_DIR, "smoke.py"), "--gov", SOURCE_DIR, "--full", "--shared-from",
-                        "/nonexistent-ci-shared"], capture_output=True, text=True, timeout=120, cwd="/",
-                       env=dict(_user_env(), CHANGE_IMPACT_TEST_HOME=os.path.realpath(tempfile.gettempdir())))
+    # smoke --full refuses a CHANGE_IMPACT_TEST_HOME the invoking user does not own, and the
+    # system temp dir is the user's only on macOS (a root-owned /tmp on Linux): use our own.
+    d = os.path.realpath(tempfile.mkdtemp(prefix="ci-rs-"))
+    try:
+        r = subprocess.run([PY, "-I", os.path.join(SOURCE_DIR, "smoke.py"), "--gov", SOURCE_DIR, "--full",
+                            "--shared-from", "/nonexistent-ci-shared"], capture_output=True, text=True, timeout=120,
+                           cwd="/", env=dict(_user_env(), CHANGE_IMPACT_TEST_HOME=d))
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
     check(r.returncode != 0 and "shared module /nonexistent-ci-shared/stop_chain.py is missing" in r.stdout,
           "smoke --full must read the shared modules from --shared-from: %r" % (r.stdout + r.stderr)[-300:])
 
@@ -1386,10 +1392,23 @@ def case_smoke_timing_rc():
 
 def case_trailing_option_without_value():
     """[F6] a trailing value option is a usage error (rc 2), never a silent rc 1."""
-    for opt in ("--u-dir", "--commit", "--repo", "--shared-dir"):
-        r = _run_check([opt])
-        eq(r.returncode, 2, "%s rc (%r)" % (opt, r.stderr[-200:]))
-        check("%s needs a value" % opt in r.stderr, r.stderr[-200:])
+    # --check refuses every uid but OWNER_UID before it reads its options. From any other
+    # account the option parser is reached through a temp copy that differs in that one line.
+    d = tempfile.mkdtemp(prefix="ci-rs-")
+    try:
+        installer = RS.INSTALLER
+        if os.getuid() != H.UID:
+            text, n = re.subn(r"(?m)^OWNER_UID=%d$" % H.UID, "OWNER_UID=%d" % os.getuid(), RS.require(RS.INSTALLER))
+            eq(n, 1, "one OWNER_UID line in the installer")
+            installer = os.path.join(d, os.path.basename(RS.INSTALLER))
+            with open(installer, "w", encoding="utf-8") as fh:
+                fh.write(text)
+        for opt in ("--u-dir", "--commit", "--repo", "--shared-dir"):
+            r = _run_check([opt], installer=installer)
+            eq(r.returncode, 2, "%s rc (%r)" % (opt, r.stderr[-200:]))
+            check("%s needs a value" % opt in r.stderr, r.stderr[-200:])
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
 
 
 def case_ctl_extra_operands_refused():

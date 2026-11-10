@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import ast
 import os
+import shutil
 import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _harness import GOV_DIR, PY, check, main  # noqa: E402
+from _harness import GOV_DIR, PY, SkipCase, check, main  # noqa: E402
 
 RUNTIME = ["change_impact_classifier.py", "impact_ledger.py", "change_impact_gate.py"]
 
@@ -65,16 +66,37 @@ def case_runtime_files_exist():
     check(not missing, "missing runtime files: %s" % missing)
 
 
-def case_compile_under_system_python():
-    r = subprocess.run([PY, "-c", "import sys;print(sys.version_info[:2])"],
+def _version(exe):
+    r = subprocess.run([exe, "-c", "import sys;print(sys.version_info[:2])"],
                        capture_output=True, text=True, timeout=30)
-    check(r.stdout.strip() == "(3, 9)", "interpreter is %r, expected (3, 9)" % r.stdout.strip())
+    return r.stdout.strip()
+
+
+def _python39():
+    """The Python 3.9 the modules must compile under. On macOS that is /usr/bin/python3 itself
+    (the interpreter the hooks run under) and nothing else is accepted. Elsewhere
+    /usr/bin/python3 is whatever the distribution ships, so a real 3.9 stands in for it: the
+    one PYTHON39 names (the CI job `py39`; then it is required), else a `python3.9` on PATH.
+    With neither the case skips."""
+    if sys.platform == "darwin" or _version(PY) == "(3, 9)":
+        return PY
+    exe = os.environ.get("PYTHON39") or shutil.which("python3.9")
+    if not exe:
+        raise SkipCase("%s is Python %s and there is no Python 3.9 here (PYTHON39, or python3.9 on PATH)"
+                       % (PY, _version(PY)))
+    check(os.path.isfile(exe), "PYTHON39=%s is not a file" % exe)
+    return exe
+
+
+def case_compile_under_system_python():
+    py39 = _python39()
+    check(_version(py39) == "(3, 9)", "interpreter %s is %r, expected (3, 9)" % (py39, _version(py39)))
     files = _all_py_files()
     check(len(files) >= len(RUNTIME), "no python files found in %s" % GOV_DIR)
     code = ("import sys\nfor p in sys.argv[1:]:\n"
             "    compile(open(p,'rb').read(), p, 'exec')\n")
-    r = subprocess.run([PY, "-I", "-c", code] + files, capture_output=True, text=True, timeout=60)
-    check(r.returncode == 0, "compile failed under /usr/bin/python3: %s" % r.stderr[-800:])
+    r = subprocess.run([py39, "-I", "-c", code] + files, capture_output=True, text=True, timeout=60)
+    check(r.returncode == 0, "compile failed under %s: %s" % (py39, r.stderr[-800:]))
 
 
 def case_future_annotations_first():

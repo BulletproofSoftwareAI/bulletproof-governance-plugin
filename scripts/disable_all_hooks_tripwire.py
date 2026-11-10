@@ -173,9 +173,11 @@ def project_findings(start: str) -> list:
 
 
 def _ps(pid: int):
+    # -ww: never truncate args. Linux ps cuts its output at $COLUMNS even when it writes to a
+    # pipe, which hid a flag that sits late in a long command line.
     try:
         res = subprocess.run(
-            ["/bin/ps", "-o", "ppid=", "-o", "args=", "-p", str(pid)],
+            ["/bin/ps", "-ww", "-o", "ppid=", "-o", "args=", "-p", str(pid)],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             universal_newlines=True, timeout=3, check=False,
         )

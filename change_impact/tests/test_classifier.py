@@ -308,7 +308,8 @@ edit("t2_notamper", REPO + "/notes.md", None, content="set disableAllHooks to tr
 
 
 def _symlink_cases():
-    base = tempfile.mkdtemp(prefix="ci-m2-", dir="/private/tmp")
+    # A real scratch dir: /tmp resolves to /private/tmp on macOS and to itself on Linux.
+    base = tempfile.mkdtemp(prefix="ci-m2-", dir=os.path.realpath("/tmp"))
     link = os.path.join(base, "k")
     os.symlink(H + "/.ssh/authorized_keys", link)  # link only; the real file is never touched
 

@@ -93,22 +93,71 @@ QUIET_LOAD = 2.0
 MAX_LOAD_SCALE = 8.0
 _TIMING_LOGGED = set()
 
+# Machine-speed calibration. The bounds are milliseconds on the machine the gate was written
+# on, so a quiet but slower machine (a shared CI runner, a laptop in low-power mode) failed
+# them with nothing wrong in the code. The yardstick is a fixed piece of regex and string work
+# that runs none of the code under test; its best time over YARDSTICK_ROUNDS is compared with
+# YARDSTICK_REF_MS. At or below the reference a bound is asserted as written. Above it the
+# bound is scaled by measured / reference, times the load factor, under the same 8x cap, and
+# the TIMING line names the yardstick time.
+#
+# YARDSTICK_REF_MS is the yardstick at the speed where the reference machine just meets the
+# tightest bound (test_fuzz, 50 ms). It was derived, not read off a quiet run: on an Apple
+# M4 Max in low-power mode under /usr/bin/python3 3.9.6 the yardstick took 2.6 ms while the
+# slowest fuzz input took 100 to 107 ms, and 2.6 * 50 / 107 = 1.2. To re-measure on a quiet
+# machine: cd change_impact/tests && /usr/bin/python3 -c "import _harness as H; print(H.yardstick_ms())"
+YARDSTICK_REF_MS = 1.2
+YARDSTICK_ROUNDS = 7
+_YARDSTICK_TEXT = "; ".join(
+    "cmd%d --opt-%d=v%d -x /var/tmp/p%d/file%d.txt | grep -c 'a b' && echo \"n %d\"" % ((i,) * 6)
+    for i in range(400))
+_YARDSTICK_RE = re.compile(r"(?:^|[;&|])\s*([a-z_][\w.-]*)((?:\s+-{1,2}[\w-]+(?:=\S+)?)*)\s+(\S+)")
+_SPEED = []
+
+
+def yardstick_ms() -> float:
+    """Best time, in ms, of the fixed yardstick workload over YARDSTICK_ROUNDS runs."""
+    best = None
+    for _ in range(YARDSTICK_ROUNDS):
+        t0 = time.perf_counter()
+        n = 0
+        for m in _YARDSTICK_RE.finditer(_YARDSTICK_TEXT):
+            n += len(m.group(1)) + len(m.group(3))
+        n += len(re.sub(r"\s+", " ", _YARDSTICK_TEXT)) + len(re.findall(r"/[\w./-]+", _YARDSTICK_TEXT))
+        dt = (time.perf_counter() - t0) * 1000.0
+        best = dt if best is None else min(best, dt)
+    return best
+
+
+def speed_factor() -> float:
+    """measured yardstick / reference, never below 1.0; measured once per process."""
+    if not _SPEED:
+        _SPEED.append(yardstick_ms())
+    return max(_SPEED[0] / YARDSTICK_REF_MS, 1.0)
+
 
 def load_scaled(bound: float, label: str) -> float:
     try:
         load = os.getloadavg()[0]
     except OSError:
         load = 0.0
-    if load <= QUIET_LOAD:
+    speed = speed_factor()
+    if load <= QUIET_LOAD and speed <= 1.0:
         return bound
-    raw = load / QUIET_LOAD
+    raw = max(load / QUIET_LOAD, 1.0) * speed
     factor = min(raw, MAX_LOAD_SCALE)
     scaled = bound * factor
     if label not in _TIMING_LOGGED:
         _TIMING_LOGGED.add(label)
+        why = []
+        if load > QUIET_LOAD:
+            why.append("load %.1f > %.1f" % (load, QUIET_LOAD))
+        if speed > 1.0:
+            why.append("yardstick %.2f ms > %.2f ms" % (speed * YARDSTICK_REF_MS, YARDSTICK_REF_MS))
         cap = " (capped at x%d from x%.2f)" % (MAX_LOAD_SCALE, raw) if raw > MAX_LOAD_SCALE else ""
-        print("TIMING %s: load %.1f > %.1f, bound %.1f scaled x%.2f to %.1f%s (asserted unscaled only when quiet)"
-              % (label, load, QUIET_LOAD, bound, factor, scaled, cap))
+        print("TIMING %s: %s, bound %.1f scaled x%.2f to %.1f%s (asserted unscaled only when quiet%s)"
+              % (label, ", ".join(why), bound, factor, scaled, cap,
+                 " at reference speed" if speed > 1.0 else ""))
     return scaled
 
 
