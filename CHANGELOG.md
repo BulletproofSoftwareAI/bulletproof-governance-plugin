@@ -4,10 +4,13 @@ All notable changes to this plugin. Versions follow semver; the version source i
 `.claude-plugin/plugin.json` (mirrored in `plugin.json`, `.claude-plugin/marketplace.json`
 and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
-## Unreleased
+## 0.3.5 — 2026-11-10
 
-Fixes for the High and Medium findings of the 2026-11-10 security review. No version
-bump yet. Regression tests: `tests/test_review_2026_11_10.py`,
+Fixes for the High and Medium findings of the 2026-11-10 security review, a suite that
+passes on Linux, a vector search that works again, and three dependency updates. Several
+calls that were allowed are now denied, and the hardened installers carry new pins: read
+**Upgrade notes** at the end of this entry before you update. Regression tests:
+`tests/test_review_2026_11_10.py`, `tests/test_qdrant_search_vectors.py`,
 `guards/tests/test_destructive_action_guard.py`, `change_impact/tests/`.
 
 ### Security
@@ -53,7 +56,24 @@ bump yet. Regression tests: `tests/test_review_2026_11_10.py`,
   on Linux.** `disable_all_hooks_tripwire.py` read each ancestor's arguments with
   `ps -o args=`, which Linux `ps` cuts at `$COLUMNS` even when it writes to a pipe. It now
   passes `-ww`. macOS `ps` did not truncate. The tripwire's sha256 pin in
-  `harden-hook-env.sh` and `install-second-workstation-core-guards.sh` changed with it.
+  `harden-hook-env.sh` and `install-second-workstation-core-guards.sh` changed with it
+  (see Upgrade notes).
+- **`SecurityQdrantClient.search_vectors` raised `AttributeError` on every call.** It
+  called `QdrantClient.search`, which the locked qdrant-client does not have (checked on
+  1.18.0, the 0.3.4 lock, and on 1.20.0). It now calls `query_points`; the arguments, the
+  payload filter and the returned `id` / `score` / `payload` rows are unchanged. No hook
+  registered by default reaches this code. It is reached only by the two opt-in hooks in
+  docs/HOW-TO-USE.md ("Deliberately not registered"), and only when Qdrant and the
+  embedding endpoint both answer:
+  - `pre_tool_security_wrapper.sh`: the semantic injection scan caught the exception and
+    reported no match, so only the pattern scan ever decided;
+  - `memory_integrity_hook.py`: stages 2 to 4 of the memory pipeline (semantic
+    consistency, fact verification, anomaly scoring) raised, and the hook's fail-open
+    handler logged the error to `memory-integrity-errors.log` and allowed the write.
+
+  The unit tests of both callers replace the whole wrapper with a mock, which is why
+  nothing failed. `tests/test_qdrant_search_vectors.py` runs the wrapper and the memory
+  stages on a real client in its in-memory mode (`QdrantClient(":memory:")`).
 
 ### Tests
 - **The suite passes on Linux (GitHub's ubuntu runner) as well as macOS.** The 13 failures
@@ -80,12 +100,69 @@ bump yet. Regression tests: `tests/test_review_2026_11_10.py`,
   TIMING line names the yardstick time. At reference speed or faster a bound is asserted
   as written. A shared CI runner missed the 40, 50 and 60 ms bounds by up to about 30
   percent at low load. `test_timing_load` covers the factor.
+- **A timing measurement over its bound is taken again, at most three times.** Every timing
+  case asserts through `_harness.assert_within`: it passes only if a measurement is within
+  the unchanged bound, a slower gate fails all three, and each miss prints a `TIMING-RETRY`
+  line that `run_all.sh` and the pytest warnings summary show (CI failed once on a
+  SessionStart p95 of 105.7 ms that passed on a re-run of the same commit).
 - **CI job `py39`** compiles the change-impact modules under a real Python 3.9 on
   `ubuntu-24.04`. The image the `test` job uses has no Python 3.9, so there
   `test_py39::compile_under_system_python` is skipped with the reason printed. On macOS
   the case still requires `/usr/bin/python3` to be 3.9.
 
+### Changed
+- **Dependencies.** `pyyaml` 6.0.2 → 6.0.3, `qdrant-client` 1.18.0 → 1.20.0 (both in the
+  hashed lock `requirements.txt`) and the build backend `setuptools` 83.0.0 → 84.2.1
+  (`requirements.in`). The declared minimums moved with them: `pyproject.toml` now asks
+  for `pyyaml>=6.0.3` and builds with `setuptools>=84.2.1`, and `requirements.in` asks for
+  `qdrant-client>=1.20.0`. `requirements-dev.txt` is unchanged.
+- **CI: CodeQL and OpenSSF Scorecard are skipped, not failed, while code scanning is
+  unavailable.** Both upload to code scanning, which a private repository without
+  Advanced Security does not have. A `gate` job in each workflow asks the API whether the
+  repository is private; the analysis starts by itself once it is public. The repository
+  variables `CODEQL_ON_PRIVATE=true` and `SCORECARD_ON_PRIVATE=true` force them on.
+  Scorecard moves from `scorecard-action` v2.4.0, whose image pull from gcr.io was
+  refused, to v2.5.0, which pulls from ghcr.io. Not verified: an actual Scorecard run,
+  which needs the repository to be public.
+
+### Docs
+- **SBOM regenerated for the new lock.** `docs/governance.cyclonedx.json` is a fresh
+  trivy 0.74.0 run on this release's `requirements.txt` (it listed `pyyaml` 6.0.2 and
+  `qdrant-client` 1.18.0), now made in `python:3.11-slim` with the lock installed, so all
+  21 packages carry a license instead of 6. `docs/SBOM.md` gives the command and the
+  current versions. `docs/scan/scan-report.md` records the dependency scan of both lock
+  files for 0.3.5 (0 critical, 0 high).
+- `docs/ADMINISTRATOR.md` said `memory_integrity_hook.py` fails closed on an error. It
+  fails open: an exception is logged and the memory write is allowed; only a pipeline
+  verdict (reject or quarantine) or a use-policy rejection blocks. The table now says so.
+- README "Known issues in this release" is rewritten for 0.3.5.
+
 ### Upgrade notes
+- **Hardened mode: installed copies differ from this release's pins until you
+  reinstall.** 0.3.5 changes five files the root installers pin by sha256, and the pins
+  changed with them:
+  - `scripts/disable_all_hooks_tripwire.py` (the `ps -ww` fix), pinned in
+    `harden-hook-env.sh` and `install-second-workstation-core-guards.sh`;
+  - `guards/destructive_action_guard.py` and `guards/secret_output_guard.py`, pinned in
+    `install-second-workstation-core-guards.sh`;
+  - `change_impact/change_impact_gate.py` and `change_impact/change_impact_classifier.py`,
+    pinned in `install-change-impact-gate.sh`.
+
+  An installed hardened copy of any of them keeps the 0.3.4 behaviour and differs from
+  the new pin (`harden-hook-env.sh --status` reports `DIFFERS from pin` for its files)
+  until it is reinstalled from this release's installers. A frozen copy of an earlier
+  installer refuses this release's files, as described under 0.3.4: review the release's
+  installer, copy it over the frozen copy, and run the install from there.
+- **A Bash command over 256 KiB, or one that exhausts the parser's segment budget, is
+  denied by the change-impact gate** until a ledger entry covers
+  `cmd:local:unclassifiable-unparsed`.
+- **If you registered `pre_tool_security_wrapper.sh` or `memory_integrity_hook.py`
+  yourself** and Qdrant and the embedding endpoint are reachable, their vector checks now
+  run for the first time (see Fixed). A tool call whose text is close to a stored
+  injection signature is blocked, and a memory write can be quarantined or rejected
+  against the `knowledge_anchors` collection. With empty collections nothing changes.
+- `TELEGRAM_API_BASE` is no longer read; the approval gate always talks to the fixed
+  Telegram API base.
 - If you set `GOVERNANCE_BOT_TOKEN` / `GOVERNANCE_APPROVER_ID` as environment variables,
   move them into `~/.claude/state/governance-approval-bot.env` (mode 600); until then the
   gate reports the approver as unconfigured and denies enforced sends.

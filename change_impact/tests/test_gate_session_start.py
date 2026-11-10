@@ -15,7 +15,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _harness import check, eq, load_scaled, run_cases  # noqa: E402
+from _harness import assert_within, check, eq, run_cases  # noqa: E402
 import _gate_helpers as G  # noqa: E402
 
 TRUST_ANY = {"CHANGE_IMPACT_TEST_TRUST_ANY": "1"}
@@ -318,15 +318,17 @@ def case_listing_work_under_60ms_with_200_files():
     gm.CTX = gm.make_context(True, env={"CHANGE_IMPACT_TEST_HOME": home})
     gm.L = None
     gm._import_ledger()
-    samples = []
-    for _ in range(20):
-        t = time.perf_counter()
-        text = gm.session_start_text("nobody")
-        samples.append((time.perf_counter() - t) * 1000)
-    samples.sort()
-    check("CHANGE-IMPACT: 20 open" in text, text[:100])
-    bound = load_scaled(60.0, "SessionStart listing 60 ms")
-    check(samples[18] < bound, "p95 listing work %.1f ms (bound %.1f ms)" % (samples[18], bound))
+
+    def measure():
+        samples = []
+        for _ in range(20):
+            t = time.perf_counter()
+            text = gm.session_start_text("nobody")
+            samples.append((time.perf_counter() - t) * 1000)
+        samples.sort()
+        check("CHANGE-IMPACT: 20 open" in text, text[:100])
+        return samples[18]
+    assert_within("SessionStart listing 60 ms", 60.0, measure, what="p95 listing work")
 
 
 CASES = [

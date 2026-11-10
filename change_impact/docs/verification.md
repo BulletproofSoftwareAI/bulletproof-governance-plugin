@@ -190,6 +190,8 @@ root-owned cache that the installer fills (spec §19.13).
   under 125 ms for `--session-start` (regression budgets).
 
 Above a quiet load, the bounds scale with the 1-minute load average (`test_timing_load.py`).
+A round over its bound is measured again, at most three times in total, and passes only if
+one round is within the bound; each miss prints a `TIMING-RETRY` line.
 On an installed host, `smoke.py --gov DIR --latency N` times N runs through the installed
 command line, and `smoke.py --pyc-probe DIR --prefix P` proves that the gate's imports are
 served from the root-owned cache and never rewritten.

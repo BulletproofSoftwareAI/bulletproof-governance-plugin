@@ -129,23 +129,32 @@ def yardstick_ms() -> float:
     return best
 
 
-def speed_factor() -> float:
-    """measured yardstick / reference, never below 1.0; measured once per process."""
-    if not _SPEED:
-        _SPEED.append(yardstick_ms())
-    return max(_SPEED[0] / YARDSTICK_REF_MS, 1.0)
+def speed_factor(yardstick: float = None) -> float:
+    """measured yardstick / reference, never below 1.0; measured once per process.
+    With YARDSTICK (ms, a reading taken by the caller) that reading is used instead and the
+    per-process one is left alone."""
+    if yardstick is None:
+        if not _SPEED:
+            _SPEED.append(yardstick_ms())
+        yardstick = _SPEED[0]
+    return max(yardstick / YARDSTICK_REF_MS, 1.0)
 
 
-def load_scaled(bound: float, label: str) -> float:
+def _scale(yardstick: float = None):
+    """(load, speed, raw factor, factor under the cap) as of now."""
     try:
         load = os.getloadavg()[0]
     except OSError:
         load = 0.0
-    speed = speed_factor()
+    speed = speed_factor(yardstick)
+    raw = max(load / QUIET_LOAD, 1.0) * speed
+    return load, speed, raw, min(raw, MAX_LOAD_SCALE)
+
+
+def load_scaled(bound: float, label: str, yardstick: float = None) -> float:
+    load, speed, raw, factor = _scale(yardstick)
     if load <= QUIET_LOAD and speed <= 1.0:
         return bound
-    raw = max(load / QUIET_LOAD, 1.0) * speed
-    factor = min(raw, MAX_LOAD_SCALE)
     scaled = bound * factor
     if label not in _TIMING_LOGGED:
         _TIMING_LOGGED.add(label)
@@ -159,6 +168,63 @@ def load_scaled(bound: float, label: str) -> float:
               % (label, ", ".join(why), bound, factor, scaled, cap,
                  " at reference speed" if speed > 1.0 else ""))
     return scaled
+
+
+# Transient stalls. The scale above describes the machine over the last minute; it says
+# nothing about one bad moment on a shared machine (a noisy neighbour, an IO or scheduler
+# pause) that lands inside the timed section and pushes a single measurement, or a few of
+# the samples behind a p95, over a bound the code meets. So a measurement over its bound is
+# taken again, at most TIMING_ATTEMPTS times in total, and the case passes only if one of
+# those measurements is within the bound: a real regression is over the bound on every
+# attempt, a stall is not. Nothing is loosened: the bound, the yardstick reference and the
+# 8x cap are the ones above. Every measurement that missed is printed as a TIMING-RETRY
+# line, pass or fail, so a machine that needs retries stays visible in the log
+# (run_all.sh prints TIMING lines; tests/test_script_suites.py reports them to pytest).
+#
+# A retry re-reads the load and re-measures the yardstick right after the measurement it
+# judges (the first attempt uses the per-process yardstick, which costs nothing): a machine
+# that has become slower since the first reading is scaled by what it is now, under the
+# same cap. TIMING_RETRY_PAUSE_S separates the attempts so a retry does not run inside the
+# stall that failed the attempt before it.
+TIMING_ATTEMPTS = 3
+TIMING_RETRY_PAUSE_S = 0.25
+
+
+def assert_within(label: str, bound: float, measure_fn: Callable[[], float], attempts: int = TIMING_ATTEMPTS,
+                  inclusive: bool = False, what: str = "") -> float:
+    """Assert that measure_fn() (ms) is under BOUND (ms, as written; scaled by load_scaled).
+
+    measure_fn takes one fresh measurement per call and returns it in ms. It is called at
+    most ATTEMPTS times; the first measurement within the bound is returned. The bound is
+    exclusive (measured < bound) unless INCLUSIVE. WHAT prefixes the failure message.
+    Raises AssertionError naming every measurement when none was within the bound."""
+    if not isinstance(attempts, int) or isinstance(attempts, bool) or attempts < 1:
+        raise ValueError("attempts must be an integer >= 1, got %r" % (attempts,))
+    missed = []
+    for attempt in range(1, attempts + 1):
+        if attempt > 1 and TIMING_RETRY_PAUSE_S > 0:
+            time.sleep(TIMING_RETRY_PAUSE_S)
+        measured = measure_fn()
+        fresh = yardstick_ms() if attempt > 1 else None
+        limit = load_scaled(bound, label, fresh)
+        ok = measured <= limit if inclusive else measured < limit
+        if ok:
+            if missed:
+                print("TIMING-RETRY %s: attempt %d/%d measured %.3f ms, within bound %.1f ms (written %.1f x%.2f): "
+                      "passed after %d retr%s"
+                      % (label, attempt, attempts, measured, limit, bound, limit / bound if bound else 0.0,
+                         attempt - 1, "y" if attempt == 2 else "ies"))
+            return measured
+        load = _scale(fresh)[0]
+        missed.append("%.3f" % measured)
+        print("TIMING-RETRY %s: attempt %d/%d measured %.3f ms, over bound %.1f ms "
+              "(written %.1f x%.2f; load %.1f, yardstick %.2f ms): %s"
+              % (label, attempt, attempts, measured, limit, bound, limit / bound if bound else 0.0, load,
+                 (fresh if fresh is not None else (_SPEED[0] if _SPEED else 0.0)),
+                 "re-measuring" if attempt < attempts else "no attempt left, FAILED"))
+    raise AssertionError("%s%s: %s ms on %d attempt%s, bound %.1f ms (written %.1f)"
+                         % ((what + ": ") if what else "", label, " / ".join(missed), attempts,
+                            "" if attempts == 1 else "s", limit, bound))
 
 
 class SkipCase(Exception):

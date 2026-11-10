@@ -43,7 +43,7 @@ def case_runners_report_and_fail_skips():
     for name in ("run_all.sh", "run_t15.sh"):
         with open(os.path.join(TESTS_DIR, name)) as fh:
             text = fh.read()
-        check("^(FAIL|SKIP|RESULT)" in text, "%s prints SKIP lines" % name)
+        check("^(FAIL|SKIP|RESULT" in text, "%s prints SKIP lines" % name)   # run_all.sh adds TIMING|PERF
         check("skipped=$total_skip" in text, "%s reports the skip total" % name)
         check('[ "$(/usr/bin/id -un)" = "$CONFIGURED_OWNER" ]' in text,
               "%s fails skips on the configured host" % name)

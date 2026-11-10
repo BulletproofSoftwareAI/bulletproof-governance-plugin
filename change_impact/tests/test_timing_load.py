@@ -8,6 +8,12 @@ so a busy machine does not fail a budget the code meets, and a quiet run still p
 Machine speed (CI portability): the bounds are milliseconds on the reference machine. A slower
 machine scales them by its yardstick time / YARDSTICK_REF_MS (never below 1), multiplied with
 the load factor under the same 8x cap, and the TIMING line names the yardstick time.
+
+Transient stalls (a flaky p95 on a shared CI runner): every timing case asserts through
+_harness.assert_within. A measurement over its bound is taken again, at most 3 times in total,
+with the load and the yardstick re-read; the case passes only if one measurement is within
+the bound and every miss is printed as a TIMING-RETRY line. A measurement that is always over
+the bound fails after the last attempt, so no bound is loosened.
 """
 from __future__ import annotations
 
@@ -72,8 +78,9 @@ def case_logged_once_per_label():
 def case_reference_speed_or_faster_asserts_the_written_bound():
     for ms in (H.YARDSTICK_REF_MS, H.YARDSTICK_REF_MS / 2):
         eq(_with_load(1.0, lambda: H.load_scaled(50.0, "fast%s" % ms), yardstick=ms), 50.0, "yardstick %s" % ms)
-        eq(_with_load(8.0, lambda: H.load_scaled(50.0, "fastbusy%s" % ms), yardstick=ms), 200.0,
-           "a fast machine earns no credit against the load factor")
+        with redirect_stdout(io.StringIO()):    # run_all.sh prints TIMING lines: keep this simulated one out
+            got = _with_load(8.0, lambda: H.load_scaled(50.0, "fastbusy%s" % ms), yardstick=ms)
+        eq(got, 200.0, "a fast machine earns no credit against the load factor")
 
 
 def case_slow_machine_scales_and_logs():
@@ -98,8 +105,9 @@ def case_slow_and_busy_multiply_under_the_same_cap():
           % (slow, H.YARDSTICK_REF_MS) in buf.getvalue(), buf.getvalue())
     eq(capped, 400.0, "x6 load on a 2x slower machine is capped at x8")
     check("bothcap-case" in buf.getvalue() and "(capped at x8 from x12.00)" in buf.getvalue(), buf.getvalue())
-    eq(_with_load(1.0, lambda: H.load_scaled(50.0, "slowcap-case"), yardstick=100 * H.YARDSTICK_REF_MS), 400.0,
-       "the cap holds for machine speed alone")
+    with redirect_stdout(io.StringIO()):
+        got = _with_load(1.0, lambda: H.load_scaled(50.0, "slowcap-case"), yardstick=100 * H.YARDSTICK_REF_MS)
+    eq(got, 400.0, "the cap holds for machine speed alone")
 
 
 def case_yardstick_is_measured_once_and_is_the_best_round():
@@ -127,12 +135,201 @@ def case_yardstick_is_measured_once_and_is_the_best_round():
 
 
 def case_suites_use_the_helper():
+    """Every timing case asserts through assert_within (which scales with load_scaled), and
+    none compares against load_scaled by itself, which would be a bound without the retry."""
     here = os.path.dirname(os.path.abspath(__file__))
-    for name, want in (("test_fuzz.py", "load_scaled(BUDGET_S"), ("test_perf.py", "load_scaled("),
-                       ("test_bypass_b3r2.py", "load_scaled(40"), ("test_bypass_classes.py", "load_scaled(50.0"),
-                       ("test_gate_session_start.py", "load_scaled(60.0")):
+    for name, want in (("test_fuzz.py", 'assert_within("fuzz 50 ms", BUDGET_S * 1000.0'),
+                       ("test_perf.py", "assert_within(timing_label, budget"),
+                       ("test_perf.py", 'assert_within("perf classify 2 ms", SPEC_CLASSIFY_MS'),
+                       ("test_bypass_b3r2.py", 'assert_within("b3r2 normaliser 40 ms", 40.0'),
+                       ("test_bypass_classes.py", 'assert_within("H-8 bound 50 ms", 50.0'),
+                       ("test_gate_session_start.py", 'assert_within("SessionStart listing 60 ms", 60.0')):
         with open(os.path.join(here, name)) as fh:
-            check(want in fh.read(), "%s uses load_scaled" % name)
+            text = fh.read()
+        check(want in text, "%s uses assert_within: %s" % (name, want))
+        check("load_scaled(" not in text, "%s calls load_scaled directly" % name)
+    with open(os.path.join(here, "run_all.sh")) as fh:
+        check("'^(FAIL|SKIP|RESULT|TIMING|PERF)'" in fh.read(), "run_all.sh prints the TIMING and TIMING-RETRY lines")
+
+
+def _retry_env(load=1.0, yardsticks=()):
+    """Context for assert_within: a fixed load, the per-process yardstick at the reference,
+    no pause, and yardstick_ms() (what a retry re-measures) answering from YARDSTICKS, the
+    reference once they run out. Returns (enter, leave, calls)."""
+    saved = {}
+    calls = {"yardstick": 0, "sleep": []}
+    readings = list(yardsticks)
+
+    def fake_yardstick():
+        calls["yardstick"] += 1
+        return readings.pop(0) if readings else H.YARDSTICK_REF_MS
+
+    def enter():
+        saved.update(loadavg=os.getloadavg, speed=list(H._SPEED), yardstick=H.yardstick_ms,
+                     pause=H.TIMING_RETRY_PAUSE_S, sleep=H.time.sleep)
+        os.getloadavg = (lambda: (load(), 0, 0)) if callable(load) else (lambda: (load, load, load))
+        H._SPEED[:] = [H.YARDSTICK_REF_MS]
+        H.yardstick_ms = fake_yardstick
+        H.time.sleep = lambda s: calls["sleep"].append(s)
+
+    def leave():
+        os.getloadavg = saved["loadavg"]
+        H._SPEED[:] = saved["speed"]
+        H.yardstick_ms = saved["yardstick"]
+        H.TIMING_RETRY_PAUSE_S = saved["pause"]
+        H.time.sleep = saved["sleep"]
+    return enter, leave, calls
+
+
+def _run_within(measurements, load=1.0, yardsticks=(), **kw):
+    """assert_within over a measure function that returns MEASUREMENTS in turn.
+    Returns (result or the AssertionError, stdout, number of measurements taken, calls)."""
+    enter, leave, calls = _retry_env(load, yardsticks)
+    seq = list(measurements)
+    taken = []
+
+    def measure():
+        taken.append(seq.pop(0))
+        return taken[-1]
+    buf = io.StringIO()
+    enter()
+    try:
+        with redirect_stdout(buf):
+            try:
+                got = H.assert_within(kw.pop("label", "retry-case"), kw.pop("bound", 50.0), measure, **kw)
+            except AssertionError as exc:
+                got = exc
+    finally:
+        leave()
+    return got, buf.getvalue(), len(taken), calls
+
+
+def case_within_bound_first_time_no_retry():
+    got, out, n, calls = _run_within([49.9, 1.0, 1.0])
+    eq(got, 49.9, "the measurement is returned")
+    eq(n, 1, "measured once")
+    eq(out, "", "nothing logged on a quiet machine at reference speed")
+    eq((calls["yardstick"], calls["sleep"]), (0, []), "no yardstick re-measurement and no pause without a retry")
+
+
+def case_slow_once_then_fast_passes_with_retry_logged():
+    eq(H.TIMING_ATTEMPTS, 3, "TIMING_ATTEMPTS")
+    got, out, n, calls = _run_within([105.7, 41.0, 1.0], label="stall-case", bound=60.0)
+    eq(got, 41.0, "the re-measurement within the bound is returned")
+    eq(n, 2, "measured twice, not a third time")
+    lines = out.splitlines()
+    eq(len(lines), 2, out)
+    check(lines[0].startswith("TIMING-RETRY stall-case: attempt 1/3 measured 105.700 ms, over bound 60.0 ms "
+                              "(written 60.0 x1.00; load 1.0, yardstick %.2f ms): re-measuring" % H.YARDSTICK_REF_MS),
+          lines[0])
+    eq(lines[1], "TIMING-RETRY stall-case: attempt 2/3 measured 41.000 ms, within bound 60.0 ms "
+                 "(written 60.0 x1.00): passed after 1 retry", "the pass after a retry is logged")
+    eq(calls["sleep"], [H.TIMING_RETRY_PAUSE_S], "one pause, before the retry")
+    # slow twice, fast on the last attempt
+    got, out, n, _ = _run_within([70.0, 80.0, 59.9], bound=60.0)
+    eq((got, n), (59.9, 3), "third attempt passes")
+    eq(out.count("TIMING-RETRY"), 3, out)
+    check("attempt 3/3 measured 59.900 ms, within bound 60.0 ms (written 60.0 x1.00): passed after 2 retries" in out,
+          out)
+
+
+def case_always_slow_fails_after_the_configured_attempts():
+    got, out, n, calls = _run_within([105.7, 99.0, 61.0, 1.0, 1.0], label="regress-case", bound=60.0, what="prefix p95")
+    check(isinstance(got, AssertionError), "a measurement over the bound on every attempt fails: %r" % (got,))
+    eq(n, 3, "exactly TIMING_ATTEMPTS measurements; the fast 4th is never taken")
+    eq(str(got), "prefix p95: regress-case: 105.700 / 99.000 / 61.000 ms on 3 attempts, bound 60.0 ms (written 60.0)",
+       "the failure names every measurement")
+    eq(out.count("TIMING-RETRY regress-case"), 3, out)
+    check("attempt 3/3 measured 61.000 ms, over bound 60.0 ms" in out and out.rstrip().endswith(
+        "no attempt left, FAILED"), out)
+    eq(len(calls["sleep"]), 2, "a pause before each of the two retries")
+    # exactly at the bound: over for an exclusive bound, within for an inclusive one
+    got, _, n, _ = _run_within([60.0, 60.0, 60.0], bound=60.0)
+    check(isinstance(got, AssertionError) and n == 3, "measured == bound fails an exclusive bound")
+    got, _, n, _ = _run_within([60.0], bound=60.0, inclusive=True)
+    eq((got, n), (60.0, 1), "measured == bound passes an inclusive bound")
+
+
+def case_attempts_are_bounded():
+    for attempts in (1, 2, 5):
+        got, out, n, _ = _run_within([99.0] * 10, attempts=attempts)
+        check(isinstance(got, AssertionError), "attempts=%d fails" % attempts)
+        eq(n, attempts, "attempts=%d takes exactly that many measurements" % attempts)
+        eq(out.count("TIMING-RETRY"), attempts, out)
+        check("on %d attempt%s," % (attempts, "" if attempts == 1 else "s") in str(got), str(got))
+    for bad in (0, -1, 2.5, True, None, "3"):
+        called = []
+        try:
+            H.assert_within("bad-attempts", 50.0, lambda: called.append(1) or 1.0, attempts=bad)
+            raise RuntimeError("attempts=%r accepted" % (bad,))
+        except ValueError:
+            pass
+        eq(called, [], "attempts=%r is refused before anything is measured" % (bad,))
+
+
+def case_retry_rereads_load_and_yardstick():
+    """The first attempt uses the per-process yardstick. A retry re-reads the load and
+    re-measures the yardstick, and its bound is scaled by those, under the same cap."""
+    loads = iter([1.0, 1.0, 6.0, 6.0, 60.0, 60.0])     # one read for the bound, one for the log line
+    got, out, n, calls = _run_within([70.0, 250.0, 399.0], load=lambda: next(loads),
+                                     yardsticks=[H.YARDSTICK_REF_MS, 2 * H.YARDSTICK_REF_MS], label="reread-case")
+    eq((got, n), (399.0, 3), "third attempt is within the bound of the machine as it is then")
+    eq(calls["yardstick"], 2, "the yardstick is re-measured once per retry, not on the first attempt")
+    lines = out.splitlines()
+    check("attempt 1/3 measured 70.000 ms, over bound 50.0 ms (written 50.0 x1.00; load 1.0" in lines[0], lines[0])
+    check("attempt 2/3 measured 250.000 ms, over bound 150.0 ms (written 50.0 x3.00; load 6.0" in out, out)
+    check("attempt 3/3 measured 399.000 ms, within bound 400.0 ms (written 50.0 x8.00)" in lines[-1],
+          "load 60 on a 2x slower machine is x60, capped at x8: %s" % lines[-1])
+    # 401 ms is over the capped bound whatever the load and the yardstick say
+    loads = iter([100.0] * 6)
+    got, _, n, _ = _run_within([401.0] * 3, load=lambda: next(loads), yardsticks=[50.0, 50.0])
+    check(isinstance(got, AssertionError) and n == 3, "the 8x cap bounds every attempt")
+
+
+def case_retry_leaves_the_process_yardstick_alone():
+    enter, leave, _calls = _retry_env(1.0, [9 * H.YARDSTICK_REF_MS])
+    enter()
+    try:
+        with redirect_stdout(io.StringIO()):
+            H.assert_within("keep-case", 50.0, iter([70.0, 70.0]).__next__, attempts=2)
+        eq(H._SPEED, [H.YARDSTICK_REF_MS], "a retry's reading does not replace the per-process yardstick")
+        eq(H.load_scaled(50.0, "keep-after"), 50.0, "later cases are scaled by the per-process yardstick")
+    finally:
+        leave()
+
+
+def case_real_measure_function_end_to_end():
+    """No fakes: a measure function that sleeps past the bound once and then not at all
+    passes on the second attempt; one that always sleeps past the 8x cap fails."""
+    import time
+    naps = [0.9, 0.0, 0.0]
+
+    def stall_once():
+        t = time.perf_counter()
+        time.sleep(naps.pop(0))
+        return (time.perf_counter() - t) * 1000
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        got = H.assert_within("e2e-stall", 100.0, stall_once)      # 900 ms > 100 ms x8
+    check(got < 100.0 and len(naps) == 1, "passed on the second measurement (%.1f ms, %d left)" % (got, len(naps)))
+    check("TIMING-RETRY e2e-stall: attempt 1/3 measured 9" in buf.getvalue()
+          and "passed after 1 retry" in buf.getvalue(), buf.getvalue())
+    count = []
+
+    def always_slow():
+        t = time.perf_counter()
+        time.sleep(0.09)
+        count.append(1)
+        return (time.perf_counter() - t) * 1000
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        try:
+            H.assert_within("e2e-slow", 10.0, always_slow)         # 90 ms > 10 ms x8
+            raise RuntimeError("an always-slow measurement passed")
+        except AssertionError as exc:
+            check("on 3 attempts" in str(exc), str(exc))
+    eq(len(count), 3, "three measurements, then the failure")
+    eq(buf.getvalue().count("TIMING-RETRY e2e-slow"), 3, buf.getvalue())
 
 
 CASES = [
@@ -145,6 +342,13 @@ CASES = [
     ("slow_and_busy_multiply_under_the_same_cap", case_slow_and_busy_multiply_under_the_same_cap),
     ("yardstick_is_measured_once_and_is_the_best_round", case_yardstick_is_measured_once_and_is_the_best_round),
     ("suites_use_the_helper", case_suites_use_the_helper),
+    ("within_bound_first_time_no_retry", case_within_bound_first_time_no_retry),
+    ("slow_once_then_fast_passes_with_retry_logged", case_slow_once_then_fast_passes_with_retry_logged),
+    ("always_slow_fails_after_the_configured_attempts", case_always_slow_fails_after_the_configured_attempts),
+    ("attempts_are_bounded", case_attempts_are_bounded),
+    ("retry_rereads_load_and_yardstick", case_retry_rereads_load_and_yardstick),
+    ("retry_leaves_the_process_yardstick_alone", case_retry_leaves_the_process_yardstick_alone),
+    ("real_measure_function_end_to_end", case_real_measure_function_end_to_end),
 ]
 
 if __name__ == "__main__":

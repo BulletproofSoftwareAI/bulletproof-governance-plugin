@@ -20,7 +20,11 @@ for t in test_*.py; do
   fi
   out=$(/usr/bin/python3 "$t" 2>&1)
   st=$?
-  printf '%s\n' "$out" | /usr/bin/grep -E '^(FAIL|SKIP|RESULT)' || printf '%s\n' "$out" | /usr/bin/tail -20
+  # TIMING: the scale a timing bound was asserted at; TIMING-RETRY: a measurement that missed
+  # its bound and was taken again (_harness.assert_within); PERF: the latencies test_perf
+  # measured. They stay in the output so a run says what it proved, by what margin, and how
+  # often it needed a retry.
+  printf '%s\n' "$out" | /usr/bin/grep -E '^(FAIL|SKIP|RESULT|TIMING|PERF)' || printf '%s\n' "$out" | /usr/bin/tail -20
   p=$(printf '%s\n' "$out" | /usr/bin/sed -n 's/^RESULT .* passed=\([0-9]*\) failed=\([0-9]*\).*/\1/p' | /usr/bin/tail -1)
   f=$(printf '%s\n' "$out" | /usr/bin/sed -n 's/^RESULT .* passed=\([0-9]*\) failed=\([0-9]*\).*/\2/p' | /usr/bin/tail -1)
   total_pass=$((total_pass + ${p:-0}))

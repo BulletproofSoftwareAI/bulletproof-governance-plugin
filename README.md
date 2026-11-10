@@ -123,7 +123,8 @@ Thirteen change-impact cases (ten in `change_impact/tests/test_root_scripts.py`,
 files, of the account the HOST CONSTANTS name. They print `SKIP` when that layer is not
 installed or another account runs them (a contributor checkout, CI); on the configured
 host itself a skip is a failure. The timing cases scale their bounds with the load average (capped at
-8x), so a very busy machine can still fail them.
+8x) and measure a miss again, at most three times in total (each one logged as `TIMING-RETRY`), so a very
+busy machine can still fail them.
 
 ## Documentation
 
@@ -136,10 +137,10 @@ host itself a skip is a failure. The timing cases scale their bounds with the lo
 - [guards/README.md](guards/README.md) — the opt-in guards
 - [docs/audit-ingest-receiver.md](docs/audit-ingest-receiver.md) — the audit-ingest receiver
 - [CHANGELOG.md](CHANGELOG.md) — releases and upgrade notes
-- [docs/SBOM.md](docs/SBOM.md) — software bill of materials (CycloneDX snapshot of the full lock, 2026-11-05)
+- [docs/SBOM.md](docs/SBOM.md) — software bill of materials (CycloneDX snapshot of the full lock, 2026-11-10)
 - [docs/scan/scan-report.md](docs/scan/scan-report.md) — security scan results. The "0 critical / 0 high" figure is from the
-  Code Hardener scan of 0.1.x on 2026-07-24 (scan `ae9709d8`). Current dependency result for 0.2.0, 2026-10-29:
-  trivy 0.69.1 reports 0 HIGH / 0 CRITICAL in both `requirements.txt` (after the certifi and urllib3 bumps) and
+  Code Hardener scan of 0.1.x on 2026-07-24 (scan `ae9709d8`). Dependency result, for 0.2.0 on 2026-10-29 and again
+  for the 0.3.5 locks on 2026-11-10: trivy 0.69.1 reports 0 HIGH / 0 CRITICAL in both `requirements.txt` (after the certifi and urllib3 bumps) and
   `requirements-dev.txt` (after the PyJWT 2.13.0 → 2.15.1 bump). The full 12-scanner Code Hardener scan has not been
   re-run for 0.2.0. trivy's pip analyzer only reads files named `requirements.txt`, so a plain
   `trivy fs --skip-dirs .venv .` silently skips `requirements-dev.txt`; scan each lock file as a copy:
@@ -160,8 +161,12 @@ minor spelling artifacts.
 
 ## Known issues in this release
 
-- **13 tests fail on GitHub's ubuntu runner in 0.3.4.** Each one assumes macOS: the uid 501, the `/private/tmp` and `/private/var/tmp` paths, Apple Python's bytecode cache and user-site paths, `plutil`, Python 3.9, a regular file at `/usr/bin/true`, bash as `/bin/sh`, or the output of `ps`. Some are timing budgets written for the development machine. None of them shows a guard that fails on a supported system, and on macOS the same tests pass. Fixed after the release (see `CHANGELOG.md`, Unreleased); the hardened mode they test still supports macOS only (see `docs/HARDENED-MODE.md`).
-- **OpenSSF Scorecard does not run.** Pulling `gcr.io/openssf/scorecard-action:v2.4.0` fails with a registry billing error on the OpenSSF side ("This API method requires billing to be enabled"), so the Scorecard workflow ends red. Nothing in this repository is involved.
+- **The approval-bot configuration is still writable by the session on a plugin-only install.** 0.3.5 stops reading the bot token and the approver id from environment variables, but a config file or plugin copy owned by the session's user can be rewritten by that session. Only the root-owned `/usr/local/governance-lib/governance-approval-bot.env` closes this (see `docs/CONFIGURATION.md`).
+- **A file can change between the approval gate's read and the tool's read.** The approval hash covers the canonical tool input and the whole of every referenced file as the gate read it. A file replaced after that is outside what a hook can prevent.
+- **Hardened mode supports macOS only** (see `docs/HARDENED-MODE.md`). The test suite passes on Linux as well as macOS since 0.3.5; the 13 Linux failures listed for 0.3.4 were macOS assumptions in tests.
+- **Installed hardened copies differ from the 0.3.5 pins until reinstalled.** Five pinned files changed, the tripwire among them (see `CHANGELOG.md`, 0.3.5, Upgrade notes).
+- **OpenSSF Scorecard has not run.** The workflow now uses `scorecard-action` v2.5.0 and is skipped while the repository is private, because it uploads to code scanning. An actual run is unverified until the repository is public.
+- **The timing yardstick's reference is derived, not measured on a quiet machine.** The tests scale their timing bounds by how much slower the machine runs a fixed yardstick than `YARDSTICK_REF_MS` (1.2 ms), a value computed from a run in low-power mode (`change_impact/tests/_harness.py` says how). It should be re-measured on a quiet machine.
 
 ## Security
 
