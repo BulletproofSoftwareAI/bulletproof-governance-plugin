@@ -282,13 +282,15 @@ class SecurityQdrantClient:
                 must.append(FieldCondition(key=key, match=MatchValue(value=value)))
             qdrant_filter = Filter(must=must)
 
-        results = self.client.search(
+        # query_points is the nearest-vector search of the locked qdrant-client; the
+        # `search` method this used to call does not exist there (1.18.0, 1.20.0).
+        results = self.client.query_points(
             collection_name=collection,
-            query_vector=vector,
+            query=vector,
             query_filter=qdrant_filter,
             limit=limit,
             with_payload=True,
-        )
+        ).points
         return [
             {
                 "id": str(r.id),
