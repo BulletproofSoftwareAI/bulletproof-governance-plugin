@@ -4,7 +4,14 @@
 > run on 2026-07-24 against the 0.1.x `main` branch. They have not been re-run for 0.2.0, so the
 > "0 critical / 0 high" figure describes 0.1.x on that date only.
 
-## Current dependency scan (0.2.0, 2026-10-29; the locks are unchanged through 0.3.4)
+## Dependency scan for 0.3.5 (2026-11-10)
+
+0.3.5 changes the lock (`pyyaml` 6.0.3, `qdrant-client` 1.20.0; `setuptools` 84.2.1 in
+`requirements.in`). Both lock files were scanned again on 2026-11-10 with the loop at the end
+of the next section (trivy 0.69.1, vulnerability DB updated 2026-11-09):
+`requirements.txt` 0 critical / 0 high, `requirements-dev.txt` 0 critical / 0 high.
+
+## Earlier dependency scan (0.2.0, 2026-10-29; the locks are unchanged through 0.3.4)
 
 | Item | Value |
 |------|-------|

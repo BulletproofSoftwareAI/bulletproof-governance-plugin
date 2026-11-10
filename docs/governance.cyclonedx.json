@@ -2,10 +2,10 @@
   "$schema": "http://cyclonedx.org/schema/bom-1.7.schema.json",
   "bomFormat": "CycloneDX",
   "specVersion": "1.7",
-  "serialNumber": "urn:uuid:d71f50ef-8f75-4021-b1e3-3d9d3cd85846",
+  "serialNumber": "urn:uuid:dc90be33-c6a3-4a6e-940e-7bf8d5aaa16e",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-11-05T14:58:17+00:00",
+    "timestamp": "2026-11-10T14:16:59+00:00",
     "tools": {
       "components": [
         {
@@ -20,7 +20,7 @@
       ]
     },
     "component": {
-      "bom-ref": "ab89e445-1f8d-4aa3-b8ed-eab9c8819161",
+      "bom-ref": "3cd32c96-e543-437f-b048-0a285fcbbd42",
       "type": "application",
       "name": ".",
       "properties": [
@@ -33,7 +33,7 @@
   },
   "components": [
     {
-      "bom-ref": "3a13e0f3-993e-49e8-8413-6221568b09d6",
+      "bom-ref": "4cb694cb-9bbc-41c6-b6bf-58bf62e9c1dc",
       "type": "application",
       "name": "requirements.txt",
       "properties": [
@@ -72,6 +72,13 @@
       "type": "library",
       "name": "anyio",
       "version": "4.14.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
       "purl": "pkg:pypi/anyio@4.14.2",
       "properties": [
         {
@@ -85,6 +92,13 @@
       "type": "library",
       "name": "certifi",
       "version": "2026.10.18",
+      "licenses": [
+        {
+          "license": {
+            "id": "MPL-2.0"
+          }
+        }
+      ],
       "purl": "pkg:pypi/certifi@2026.10.18",
       "properties": [
         {
@@ -98,6 +112,13 @@
       "type": "library",
       "name": "grpcio",
       "version": "1.83.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ],
       "purl": "pkg:pypi/grpcio@1.83.0",
       "properties": [
         {
@@ -131,6 +152,13 @@
       "type": "library",
       "name": "h2",
       "version": "4.4.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
       "purl": "pkg:pypi/h2@4.4.1",
       "properties": [
         {
@@ -144,6 +172,13 @@
       "type": "library",
       "name": "hpack",
       "version": "4.2.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
       "purl": "pkg:pypi/hpack@4.2.0",
       "properties": [
         {
@@ -197,6 +232,13 @@
       "type": "library",
       "name": "hyperframe",
       "version": "6.1.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
       "purl": "pkg:pypi/hyperframe@6.1.0",
       "properties": [
         {
@@ -210,6 +252,13 @@
       "type": "library",
       "name": "idna",
       "version": "3.18",
+      "licenses": [
+        {
+          "license": {
+            "id": "BSD-3-Clause"
+          }
+        }
+      ],
       "purl": "pkg:pypi/idna@3.18",
       "properties": [
         {
@@ -223,6 +272,11 @@
       "type": "library",
       "name": "numpy",
       "version": "2.4.6",
+      "licenses": [
+        {
+          "expression": "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0"
+        }
+      ],
       "purl": "pkg:pypi/numpy@2.4.6",
       "properties": [
         {
@@ -236,6 +290,13 @@
       "type": "library",
       "name": "portalocker",
       "version": "3.2.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "BSD-3-Clause"
+          }
+        }
+      ],
       "purl": "pkg:pypi/portalocker@3.2.0",
       "properties": [
         {
@@ -249,6 +310,13 @@
       "type": "library",
       "name": "protobuf",
       "version": "7.35.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "BSD-3-Clause"
+          }
+        }
+      ],
       "purl": "pkg:pypi/protobuf@7.35.1",
       "properties": [
         {
@@ -262,6 +330,13 @@
       "type": "library",
       "name": "pydantic-core",
       "version": "2.46.4",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
       "purl": "pkg:pypi/pydantic-core@2.46.4",
       "properties": [
         {
@@ -275,6 +350,13 @@
       "type": "library",
       "name": "pydantic",
       "version": "2.13.4",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
       "purl": "pkg:pypi/pydantic@2.13.4",
       "properties": [
         {
@@ -284,11 +366,18 @@
       ]
     },
     {
-      "bom-ref": "pkg:pypi/pyyaml@6.0.2",
+      "bom-ref": "pkg:pypi/pyyaml@6.0.3",
       "type": "library",
       "name": "pyyaml",
-      "version": "6.0.2",
-      "purl": "pkg:pypi/pyyaml@6.0.2",
+      "version": "6.0.3",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "purl": "pkg:pypi/pyyaml@6.0.3",
       "properties": [
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -297,11 +386,18 @@
       ]
     },
     {
-      "bom-ref": "pkg:pypi/qdrant-client@1.18.0",
+      "bom-ref": "pkg:pypi/qdrant-client@1.20.0",
       "type": "library",
       "name": "qdrant-client",
-      "version": "1.18.0",
-      "purl": "pkg:pypi/qdrant-client@1.18.0",
+      "version": "1.20.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ],
+      "purl": "pkg:pypi/qdrant-client@1.20.0",
       "properties": [
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -334,6 +430,13 @@
       "type": "library",
       "name": "typing-inspection",
       "version": "0.4.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
       "purl": "pkg:pypi/typing-inspection@0.4.2",
       "properties": [
         {
@@ -365,7 +468,13 @@
   ],
   "dependencies": [
     {
-      "ref": "3a13e0f3-993e-49e8-8413-6221568b09d6",
+      "ref": "3cd32c96-e543-437f-b048-0a285fcbbd42",
+      "dependsOn": [
+        "4cb694cb-9bbc-41c6-b6bf-58bf62e9c1dc"
+      ]
+    },
+    {
+      "ref": "4cb694cb-9bbc-41c6-b6bf-58bf62e9c1dc",
       "dependsOn": [
         "pkg:pypi/annotated-types@0.8.0",
         "pkg:pypi/anyio@4.14.2",
@@ -383,17 +492,11 @@
         "pkg:pypi/protobuf@7.35.1",
         "pkg:pypi/pydantic-core@2.46.4",
         "pkg:pypi/pydantic@2.13.4",
-        "pkg:pypi/pyyaml@6.0.2",
-        "pkg:pypi/qdrant-client@1.18.0",
+        "pkg:pypi/pyyaml@6.0.3",
+        "pkg:pypi/qdrant-client@1.20.0",
         "pkg:pypi/typing-extensions@4.16.0",
         "pkg:pypi/typing-inspection@0.4.2",
         "pkg:pypi/urllib3@2.8.0"
-      ]
-    },
-    {
-      "ref": "ab89e445-1f8d-4aa3-b8ed-eab9c8819161",
-      "dependsOn": [
-        "3a13e0f3-993e-49e8-8413-6221568b09d6"
       ]
     },
     {
@@ -461,11 +564,11 @@
       "dependsOn": []
     },
     {
-      "ref": "pkg:pypi/pyyaml@6.0.2",
+      "ref": "pkg:pypi/pyyaml@6.0.3",
       "dependsOn": []
     },
     {
-      "ref": "pkg:pypi/qdrant-client@1.18.0",
+      "ref": "pkg:pypi/qdrant-client@1.20.0",
       "dependsOn": []
     },
     {

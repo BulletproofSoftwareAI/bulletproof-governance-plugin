@@ -9,24 +9,37 @@ pin (docs/HARDENED-MODE.md); guards/README.md says where `stop_chain.py` comes f
 
 A machine-readable CycloneDX 1.7 document is committed alongside this file:
 [`governance.cyclonedx.json`](governance.cyclonedx.json). It is a dated snapshot,
-generated on 2026-11-05 by trivy 0.74.0 (`trivy fs --format cyclonedx --skip-dirs .venv .`
-from the repository root, offline). It lists the **full lock**: all 21 packages pinned in
-`requirements.txt`, direct and transitive, with versions and purls. It carries no artifact
-hashes (`requirements.txt` holds the sha256 of every accepted artifact, and CI installs with
-`--require-hashes`), and licenses only for the 6 packages trivy could resolve. trivy reads
-only `requirements.txt` here, so `requirements-dev.txt` and the build-only `setuptools` are
-not in it. Regenerate it with the same command after any change to the lock; until then it
-describes the lock as of its `metadata.timestamp`.
+generated on 2026-11-10 for release 0.3.5 by trivy 0.74.0
+(`trivy fs --format cyclonedx --skip-dirs .venv --offline-scan .` from the repository
+root). It lists the **full lock**: all 21 packages pinned in `requirements.txt`, direct and
+transitive, with versions and purls. It carries no artifact hashes (`requirements.txt`
+holds the sha256 of every accepted artifact, and CI installs with `--require-hashes`).
+Every package carries the license its installed metadata declares: trivy reads licenses
+from the `site-packages` of the Python it finds, so the document is generated in the image
+the lock is compiled in, with the lock installed (the 2026-11-05 snapshot was made where
+only 6 of the packages could be resolved, and had 6 licenses). One transitive package is
+not MIT, BSD, Apache or PSF licensed: `certifi` is MPL-2.0. trivy reads only
+`requirements.txt` here, so `requirements-dev.txt` and the build-only `setuptools` are not
+in it. Regenerate it after any change to the lock; until then it describes the lock as of
+its `metadata.timestamp`:
+
+```bash
+# ./trivy is the trivy 0.74.0 Linux binary (for example copied out of aquasec/trivy:0.74.0)
+docker run --rm -v "$PWD":/w -v "$PWD/trivy":/usr/local/bin/trivy:ro -w /w python:3.11-slim sh -c \
+  'pip install --require-hashes -r requirements.txt && \
+   trivy fs --format cyclonedx --skip-dirs .venv --offline-scan \
+     --output docs/governance.cyclonedx.json .'
+```
 
 ## Direct dependencies
 
 | Component | Version | Scope | License | Declared in | Notes |
 |-----------|---------|-------|---------|-------------|-------|
-| `pyyaml` | 6.0.2 | required | MIT | `pyproject.toml` (`>=6.0`), `requirements.txt` (`==6.0.2`) | YAML parsing for manifests and config. |
-| `setuptools` | 83.0.0 | required (build) | MIT | `requirements.in` (`==83.0.0`), `pyproject.toml` build-system (`>=68.0`) | Build backend. Not in `requirements.txt`: pip-compile leaves it out of the lock as an unsafe package. Bumped from 75.8.0 to remediate **CVE-2025-47273** (HIGH) and **CVE-2026-59890** (MODERATE). |
-| `httpx` | >=0.28.0 | optional | BSD-3-Clause | `requirements.txt` | HTTP client used by the runtime-security modules (Ollama/embedding calls). |
-| `numpy` | >=1.26.0 | optional | BSD-3-Clause | `requirements.txt` | Vector math for memory-integrity anomaly scoring. |
-| `qdrant-client` | >=1.12.0 | optional | Apache-2.0 | `requirements.txt` | Client for the security Qdrant collections. |
+| `pyyaml` | 6.0.3 | required | MIT | `pyproject.toml` (`>=6.0.3`), `requirements.txt` (`==6.0.3`) | YAML parsing for manifests and config. |
+| `setuptools` | 84.2.1 | required (build) | MIT | `requirements.in` (`==84.2.1`), `pyproject.toml` build-system (`>=84.2.1`) | Build backend. Not in `requirements.txt`: pip-compile leaves it out of the lock as an unsafe package. Bumped from 75.8.0 to remediate **CVE-2025-47273** (HIGH) and **CVE-2026-59890** (MODERATE). |
+| `httpx` | >=0.28.0 (locked 0.28.1) | optional | BSD-3-Clause | `requirements.in`, `requirements.txt` | HTTP client used by the runtime-security modules (Ollama/embedding calls). |
+| `numpy` | >=1.26.0 (locked 2.4.6) | optional | BSD-3-Clause | `requirements.in`, `requirements.txt` | Vector math for memory-integrity anomaly scoring. |
+| `qdrant-client` | >=1.20.0 (locked 1.20.0) | optional | Apache-2.0 | `requirements.in`, `requirements.txt` | Client for the security Qdrant collections. |
 
 ### Component count
 
