@@ -8,7 +8,9 @@ permissions:
   contents: read
 jobs:
   test:
-    runs-on: ubuntu-latest
+    # Self-hosted when the repository variable BP_RUNNER_LINUX is set (value: the runner
+    # label, bp-gha-linux-arm64); GitHub-hosted when it is not. Delete the variable to go back.
+    runs-on: ${{ vars.BP_RUNNER_LINUX || 'ubuntu-latest' }}
     permissions:
       contents: read
     steps:
@@ -42,7 +44,7 @@ jobs:
   # that needs it (test_py39 compile_under_system_python) and this job runs that suite on
   # an image that still has a real 3.9.
   py39:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.BP_RUNNER_LINUX || 'ubuntu-24.04' }}
     permissions:
       contents: read
     steps:
