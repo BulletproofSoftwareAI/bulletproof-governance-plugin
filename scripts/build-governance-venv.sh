@@ -46,6 +46,8 @@ set -euo pipefail
 HOME_DIR="/Users/alice"
 VENV="/usr/local/governance-venv"
 SYS_PY="/usr/bin/python3"
+# The pinned, hashed package set, shipped beside this script.
+REQS="$(cd "$(dirname "$0")" && pwd)/governance-venv-requirements.txt"
 HOOKS="$HOME_DIR/Code/plugins/governance-plugin/hooks"
 WRAPPERS=("$HOOKS/pre_tool_security_wrapper.sh" "$HOOKS/pre_tool_check_wrapper.sh")
 # Matched on the trailing path rather than on the literal `$HOME/...` text, so
@@ -68,6 +70,7 @@ if [ "${1:-}" = "--revert" ]; then
 fi
 
 [ -x "$SYS_PY" ] || { echo "no system interpreter at $SYS_PY" >&2; exit 1; }
+[ -f "$REQS" ] || { echo "missing requirements file: $REQS" >&2; exit 1; }
 
 # 1. Build the venv from the root-owned, SIP-protected system interpreter.
 #    Deleting and rebuilding rather than reusing: a half-populated venv from an
@@ -75,14 +78,15 @@ fi
 #    executable and use it.
 rm -rf "$VENV"
 "$SYS_PY" -m venv "$VENV"
-"$VENV/bin/python" -m pip install --quiet --upgrade pip
 
 # 2. The hook path's real dependency set. yaml reaches policy_engine/manifest;
 #    qdrant_client + httpx reach threat_detection and the audit bus; numpy is
 #    only pulled by memory_integrity's lazy import, included so that arming
 #    that hook later degrades loudly rather than silently.
-"$VENV/bin/python" -m pip install --quiet \
-    'qdrant-client' 'httpx' 'PyYAML' 'numpy' 'urllib3<2'
+#    Every version (pip's own upgrade included) is pinned with its sha256 in
+#    $REQS: this venv is root-owned hook code, so it gets the reviewed artifacts
+#    or the build fails, never whatever the index serves that day.
+"$VENV/bin/python" -m pip install --quiet --require-hashes -r "$REQS"
 
 # 3. Take it out of the agent's reach. The PARENT matters as much as the files:
 #    unlinking a root-owned file needs write on the directory, not the file.
