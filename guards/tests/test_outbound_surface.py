@@ -103,6 +103,25 @@ for tool in NOT_OUTBOUND:
     check(f"[SAFE] {tool} no category", s.category_of(tool), None)
 
 # ---------------------------------------------------------------------------
+# Teams. Creating a chat sends no message, but the topic (up to 255 characters)
+# is shown to every member it adds (up to 50), so it is outbound. It was matched
+# by nothing: its name carries no send verb for GENERIC_SEND to catch. Observed,
+# not enforced: the tier every other chat send has.
+# The Teams reads beside it must stay unmatched.
+# ---------------------------------------------------------------------------
+_TEAMS_CREATE_CHAT = "mcp__claude_ai_Microsoft_365__teams_create_chat"
+check("[TEAMS] create_chat is outbound", s.is_outbound(_TEAMS_CREATE_CHAT, {}), True)
+check("[TEAMS] create_chat category", s.category_of(_TEAMS_CREATE_CHAT), "GENERIC_SEND")
+check("[TEAMS] create_chat observed, not blocked",
+      s.enforcement_tier(_TEAMS_CREATE_CHAT), "observe")
+for _tool in ["mcp__claude_ai_Microsoft_365__teams_list_chats",
+              "mcp__claude_ai_Microsoft_365__teams_list_teams",
+              "mcp__claude_ai_Microsoft_365__teams_list_channels"]:
+    check(f"[TEAMS] {_tool} not outbound", s.is_outbound(_tool, {}), False)
+    check(f"[TEAMS] {_tool} no category", s.category_of(_tool), None)
+    check(f"[TEAMS] {_tool} no tier", s.enforcement_tier(_tool), None)
+
+# ---------------------------------------------------------------------------
 # Artifact: publish vs read.
 # ---------------------------------------------------------------------------
 check("[ART] default action publishes", s.is_outbound("Artifact", {}), True)

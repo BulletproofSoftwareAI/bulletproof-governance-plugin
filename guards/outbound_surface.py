@@ -113,6 +113,9 @@ GENERIC_SEND = (
     r"mcp__[a-zA-Z0-9_-]+__(?!(?:" + _READ_VERBS + r")_)"
     r"[a-z_]*(?:send|post|publish|share|email|message|notify"
     r"|upload|submit|dispatch)[a-z_]*",
+    # Named here because no send verb is in it: creating a Teams chat sends no
+    # message, but its topic is shown to every member the call adds.
+    r"mcp__claude_ai_Microsoft_365__teams_create_chat",
 )
 
 ALL_CATEGORIES = {
