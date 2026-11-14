@@ -4,6 +4,47 @@ All notable changes to this plugin. Versions follow semver; the version source i
 `.claude-plugin/plugin.json` (mirrored in `plugin.json`, `.claude-plugin/marketplace.json`
 and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
+## 0.3.6 — 2026-11-14
+
+Fixes for the two Low findings assigned to this repository in the 2026-11-13 triage (rows
+29 and 31), two development-dependency updates, and CI on the self-hosted runner. Four
+pull requests: #8, #4, #3, #9. Regression tests:
+`scripts/tests/test_build_governance_venv_hashes.py`,
+`guards/tests/test_outbound_surface.py`.
+
+### Security
+- **Low-findings fixes, 2026-11-13 triage rows 29 and 31 (#9).** Row 29:
+  `scripts/build-governance-venv.sh` filled the root-owned hook venv with
+  `pip install --upgrade pip` and five bare package names (no versions, no hashes). It now
+  runs one `pip install --require-hashes -r scripts/governance-venv-requirements.txt`: 23
+  packages (pip included) pinned with sha256, resolved for `/usr/bin/python3` 3.9.6. The
+  script stops before removing the existing venv when the file is missing. Row 31:
+  `mcp__claude_ai_Microsoft_365__teams_create_chat` matched no outbound category; it is
+  now named in `GENERIC_SEND` (observe tier: recorded, not blocked). Not verified: an
+  install on an Intel Mac (only arm64 was run), and the script's steps 3 and 4 and its
+  VERIFY block, which need root.
+
+### Changed
+- **Development dependency: `fastapi` 0.140.0 → 0.162.2 (#4)**, in the hashed lock
+  `requirements-dev.txt`. `requirements.txt` is unchanged.
+- **Development dependency: `pytest` 9.1.1 → 9.2.0 (#3)**, in the hashed lock
+  `requirements-dev.txt`.
+- **CI runs on the self-hosted runner when the repository variable `BP_RUNNER_LINUX` is
+  set (#8)**, with the GitHub-hosted image as the fallback; deleting the variable returns
+  CI to GitHub-hosted runners. Only `runs-on` lines and comments change. The analysis jobs
+  (CodeQL, Scorecard) stay GitHub-hosted and are skipped while the repository is private.
+
+### Upgrade notes
+- **A rebuild of the hook venv installs fixed versions (row 29).**
+  `scripts/build-governance-venv.sh` now installs the versions in
+  `scripts/governance-venv-requirements.txt` instead of the newest ones, and fails if PyPI
+  serves a different artifact or the file is missing. pip is upgraded in the same install
+  rather than in a step of its own. An existing venv is not touched until the script is
+  run again. Updating the venv's packages now means regenerating that file (its header
+  gives the command) and reviewing the diff.
+- **`teams_create_chat` is now outbound in the observe tier (row 31):** the approval gate
+  records it. It is not blocked.
+
 ## 0.3.5 — 2026-11-10
 
 Fixes for the High and Medium findings of the 2026-11-10 security review, a suite that
