@@ -78,6 +78,19 @@ What the default tier does guarantee since the 2026-11-10 review fixes:
   timeout, so an unbounded step costs the operator a retry, not the gate. A payload file
   is hashed up to the size it had at open (at most 64 MiB); a larger file, or one that
   grows or shrinks while it is read, is an unreadable payload (a deny).
+- The install gate (`guards/install_gate_guard.py`, since 0.3.8, opt-in). Known
+  limitations, also in its docstring: (a) a shell cannot be decided statically: an install
+  hidden behind a variable, an alias, a script file or an encoded string is not seen (the
+  guard refuses the forms it recognises and cannot read, such as `bash -c`, a wrapper or a
+  substitution); where installs must be impossible rather than refused, the boundary is the
+  network: let the machine reach only the registries, through a proxy; (b) the session's
+  own pip and npm configuration (pip.conf, .npmrc, exported variables) can name another
+  index; the guard refuses one named on the command and in the same command, and its own
+  lookups always go to the configured registry; (c) for npm, packages beyond the named ones
+  are held to the cooldown by the required `--before`, not to the allow-list; (d) the log is
+  written by the session's own account: an audit trail, not evidence; a log path that is not
+  a regular file is skipped without blocking; (e) a command that merely mentions an install
+  inside a substitution or here-document can be refused although it installs nothing.
 - Known limitations of 0.3.7, accepted after the fix-confirmation review (2026-11-18):
   (a) on the user tier the web approver's config may be owned by the session's account,
   so the agent can choose the approvals directory and the approver uids there; a file

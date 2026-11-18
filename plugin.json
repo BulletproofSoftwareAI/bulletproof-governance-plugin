@@ -1,7 +1,7 @@
 {
   "name": "governance",
   "description": "Agent governance framework — identity manifests, trust broker, audit bus, policy engine, memory governor, approval gates, change-impact gate and opt-in guards",
-  "version": "0.3.7",
+  "version": "0.3.8",
   "author": {
     "name": "bulletproofsoftware-ai"
   },

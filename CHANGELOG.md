@@ -4,7 +4,34 @@ All notable changes to this plugin. Versions follow semver; the version source i
 `.claude-plugin/plugin.json` (mirrored in `plugin.json`, `.claude-plugin/marketplace.json`
 and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
-## 0.3.7 — 2026-11-18
+## 0.3.8 — 2026-11-18
+
+A new opt-in guard, the install gate (`guards/install_gate_guard.py`, PreToolUse on
+`Bash`). Like its siblings in `guards/` it is not registered in `hooks/hooks.json`, so
+nothing changes for an install that does not arm it.
+
+### Added
+- **The install gate.** It refuses a `pip` or `npm` install unless every package the
+  command names exists in its registry, was published at least 14 days ago, and is in the
+  gate's lock or on its allow-list. Every registry miss is logged. Anything it cannot
+  verify is refused: no registry answer, no publication date, no policy, a form of the
+  command it cannot read, a manager it does not cover. The only forms that can pass are
+  `pip install --no-deps --only-binary=:all: NAME==VERSION ...` and
+  `npm install --before=YYYY-MM-DD NAME@VERSION ...`. Once registered it fails closed:
+  with no policy directory every install is refused; an internal error exits 2.
+- Its policy is a directory of root-owned files, never the environment:
+  `/usr/local/governance-lib/install-gate` or `/opt/bp/etc/install-gate` (the first that
+  exists, and it must be root-owned with no group or other write bit and no link), else
+  `~/.claude/state/install-gate`. Files: `allow`, `lock`, optional `config` (`PYPI_URL`,
+  `NPM_URL`, `PROXY`, `CA_FILE`, `COOLDOWN_DAYS` (may be raised, never lowered), `LOG`).
+  The registry lookups use only the configured proxy, follow no redirect, and end within
+  15 s in all.
+- Arming it: add a PreToolUse hook with matcher `Bash` that runs
+  `python3 -I <plugin>/guards/install_gate_guard.py`, and install the policy directory.
+  The Bulletproof stack's workspace runs it through its root-owned guard launcher.
+- Tests: `tests/test_install_gate.py` (207), including the plan's six named behaviours.
+  Every one of 41 mutations of the guard fails the tests.
+
 
 A second approver backend for the approval gate, `web`, for installs where the approver
 works in a local web page run by another account (the Bulletproof stack's home app).

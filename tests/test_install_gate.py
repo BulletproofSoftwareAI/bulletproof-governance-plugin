@@ -1,0 +1,610 @@
+"""guards/install_gate_guard.py: an install passes only when every package it names exists
+in its registry, is at least 14 days old and is in the gate's lock or on its allow-list.
+Everything the guard cannot verify is a refusal.
+
+The registries are a fixture HTTP server on 127.0.0.1; nothing here reaches the internet.
+"""
+from __future__ import annotations
+
+import importlib.util
+import io
+import json
+import os
+import subprocess
+import threading
+import time
+from contextlib import redirect_stdout
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+GUARD = ROOT / "guards" / "install_gate_guard.py"
+NOW = 1_800_000_000.0                      # 2027-01-15T08:00:00Z
+DAY = 86400
+
+
+def iso(days_ago: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S.000000Z", time.gmtime(NOW - days_ago * DAY))
+
+
+def load():
+    spec = importlib.util.spec_from_file_location("_install_gate_under_test", GUARD)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+# --------------------------------------------------------------------------- fixture registry
+
+class Registry:
+    def __init__(self):
+        self.routes = {}
+        self.hits = []
+        registry = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):               # noqa: N802
+                registry.hits.append(self.path)
+                status, body = registry.routes.get(self.path, (404, {"message": "Not Found"}))
+                if status == "hang":
+                    time.sleep(30)
+                    return
+                data = body if isinstance(body, bytes) else json.dumps(body).encode()
+                self.send_response(status)
+                if status in (301, 302):
+                    self.send_header("Location", "http://127.0.0.1:9/elsewhere")
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *_a):
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = "http://127.0.0.1:%d" % self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def pypi(self, name, version, days_ago, yanked=False, extra_files=()):
+        files = [{"filename": f"{name}-{version}-py3-none-any.whl", "yanked": yanked,
+                  "upload_time_iso_8601": iso(days_ago)}]
+        files += [{"filename": f"{name}-{version}-extra{i}.whl", "yanked": False,
+                   "upload_time_iso_8601": iso(d)} for i, d in enumerate(extra_files)]
+        self.routes[f"/pypi/{name}/{version}/json"] = (
+            200, {"info": {"name": name, "version": version}, "urls": files})
+        whole = self.routes.get(f"/pypi/{name}/json", (200, {"info": {"name": name}, "releases": {}}))[1]
+        whole["releases"][version] = files
+        self.routes[f"/pypi/{name}/json"] = (200, whole)
+
+    def npm(self, name, versions: dict):
+        self.routes["/" + name.replace("/", "%2F")] = (200, {
+            "name": name, "versions": {v: {} for v in versions},
+            "time": dict({"created": iso(900), "modified": iso(1)},
+                         **{v: iso(d) for v, d in versions.items()})})
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.fixture()
+def registry():
+    r = Registry()
+    r.pypi("requests", "2.32.5", 120)
+    r.pypi("fresh-thing", "1.0.0", 1)
+    r.pypi("six", "1.16.0", 900)
+    r.pypi("six", "1.17.0", 400)
+    r.pypi("moving", "1.0.0", 500)
+    r.pypi("moving", "2.0.0", 3)
+    r.npm("left-pad", {"1.3.0": 2000, "1.2.0": 2100})
+    r.npm("fresh-pkg", {"1.0.0": 1})
+    r.npm("@scope/tool", {"2.0.0": 60})
+    r.npm("moving-js", {"1.0.0": 500, "2.0.0": 2})
+    yield r
+    r.close()
+
+
+@pytest.fixture()
+def gate(tmp_path, monkeypatch, registry):
+    """The module with a user-tier policy directory and the fixture registries."""
+    mod = load()
+    d = tmp_path / "install-gate"
+    d.mkdir(mode=0o700)
+    (d / "allow").write_text("# allow-list\npypi:six\nnpm:left-pad\npypi:fresh-thing\nnpm:fresh-pkg\n"
+                             "pypi:Moving\nnpm:moving-js\npypi:ghost-package\nnpm:ghost-js\n")
+    (d / "lock").write_text("pypi:requests==2.32.5\nnpm:@scope/tool@2.0.0\n")
+    (d / "config").write_text(f"PYPI_URL={registry.url}\nNPM_URL={registry.url}\n"
+                              f"LOG={tmp_path / 'logs' / 'install-gate.log'}\n")
+    for f in d.iterdir():
+        f.chmod(0o600)
+    monkeypatch.setattr(mod, "ROOT_POLICY_DIRS", ())
+    monkeypatch.setattr(mod, "USER_POLICY_DIR", d)
+    mod.policy_dir = d
+    mod.log_path = tmp_path / "logs" / "install-gate.log"
+    return mod
+
+
+def log_lines(gate):
+    if not gate.log_path.exists():
+        return []
+    return [json.loads(line) for line in gate.log_path.read_text().splitlines()]
+
+
+PIP = "pip install --no-deps --only-binary=:all: "
+NPM = "npm install --before=2026-12-01 "
+
+
+# --------------------------------------------------------------------------- the plan's tests
+
+def test_install_of_missing_package_refused_and_logged(gate, registry):
+    ok, why = gate.decide(PIP + "ghost-package==1.0.0", now=NOW)
+    assert ok is False and "does not exist in the registry" in why
+    ok, why = gate.decide(NPM + "ghost-js@1.0.0", now=NOW)
+    assert ok is False and "does not exist in the registry" in why
+    misses = [rec for rec in log_lines(gate) if rec["event"] == "registry-miss"]
+    assert [(m["ecosystem"], m["name"], m["version"]) for m in misses] == [
+        ("pypi", "ghost-package", "1.0.0"), ("npm", "ghost-js", "1.0.0")]
+
+
+def test_missing_version_of_an_existing_package_is_a_registry_miss(gate):
+    assert gate.decide(PIP + "requests==9.9.9", now=NOW)[0] is False
+    assert gate.decide(NPM + "left-pad@9.9.9", now=NOW)[0] is False
+    assert [rec["event"] for rec in log_lines(gate)] == ["registry-miss", "registry-miss"]
+
+
+def test_install_of_day_old_package_refused(gate):
+    ok, why = gate.decide(PIP + "fresh-thing==1.0.0", now=NOW)
+    assert ok is False and "1.0 days ago" in why and "at least 14 days old" in why
+    ok, why = gate.decide(NPM + "fresh-pkg@1.0.0", now=NOW)
+    assert ok is False and "1.0 days ago" in why
+    assert [rec["event"] for rec in log_lines(gate)] == ["refused", "refused"]
+
+
+def test_install_of_locked_package_passes(gate):
+    assert gate.decide(PIP + "requests==2.32.5", now=NOW) == (True, "")
+    assert gate.decide(NPM + "@scope/tool@2.0.0", now=NOW) == (True, "")
+    assert [(rec["event"], rec["name"]) for rec in log_lines(gate)] == [
+        ("allowed", "requests"), ("allowed", "@scope/tool")]
+
+
+def test_install_of_allow_listed_package_passes(gate):
+    assert gate.decide(PIP + "six==1.16.0", now=NOW) == (True, "")
+    assert gate.decide(PIP + "six", now=NOW) == (True, ""), "no version: the newest file is old enough"
+    assert gate.decide(NPM + "left-pad@1.3.0", now=NOW) == (True, "")
+    assert gate.decide(NPM + "left-pad", now=NOW) == (True, "")
+
+
+def test_old_package_that_is_on_neither_list_is_refused(gate, registry):
+    registry.pypi("unlisted", "1.0.0", 300)
+    registry.npm("unlisted-js", {"1.0.0": 300})
+    ok, why = gate.decide(PIP + "unlisted==1.0.0", now=NOW)
+    assert ok is False and "neither in the gate's lock nor on its allow-list" in why
+    assert gate.decide(NPM + "unlisted-js@1.0.0", now=NOW)[0] is False
+
+
+def test_locked_version_does_not_cover_another_version_or_no_version(gate, registry):
+    registry.pypi("requests", "2.31.0", 400)
+    assert gate.decide(PIP + "requests==2.31.0", now=NOW)[0] is False
+    ok, why = gate.decide(PIP + "requests", now=NOW)
+    assert ok is False and "name the locked version" in why
+
+
+def test_name_without_version_is_refused_while_any_version_is_young(gate):
+    """`pip install moving` would take 2.0.0, published three days ago."""
+    ok, why = gate.decide(PIP + "moving", now=NOW)
+    assert ok is False and "3.0 days ago" in why
+    assert gate.decide(PIP + "moving==1.0.0", now=NOW) == (True, "")
+    assert gate.decide(NPM + "moving-js", now=NOW)[0] is False
+    assert gate.decide(NPM + "moving-js@1.0.0", now=NOW) == (True, "")
+
+
+def test_a_file_added_yesterday_to_an_old_version_is_young(gate, registry):
+    registry.pypi("six", "1.16.0", 900, extra_files=(1,))
+    ok, why = gate.decide(PIP + "six==1.16.0", now=NOW)
+    assert ok is False and "1.0 days ago" in why
+
+
+def test_yanked_version_is_refused(gate, registry):
+    registry.pypi("six", "1.16.0", 900, yanked=True)
+    ok, why = gate.decide(PIP + "six==1.16.0", now=NOW)
+    assert ok is False and "yanked" in why
+
+
+def test_every_package_of_one_command_must_pass(gate):
+    ok, why = gate.decide(PIP + "six==1.16.0 fresh-thing==1.0.0", now=NOW)
+    assert ok is False and "fresh-thing" in why
+    assert "allowed" not in [rec["event"] for rec in log_lines(gate)], "nothing is logged as let through"
+    assert gate.decide("cd /work && " + PIP + "six==1.16.0 && " + NPM + "fresh-pkg@1.0.0", now=NOW)[0] is False
+
+
+# --------------------------------------------------------------------------- unverifiable = refused
+
+def test_unverifiable_install_is_refused(gate, registry, tmp_path, monkeypatch):
+    ok_cmd = PIP + "six==1.16.0"
+    assert gate.decide(ok_cmd, now=NOW) == (True, ""), "precondition: it would otherwise pass"
+
+    # the registry answers without a publication date
+    registry.routes["/pypi/six/1.16.0/json"] = (200, {"info": {"name": "six", "version": "1.16.0"},
+                                                      "urls": [{"filename": "six.whl"}]})
+    ok, why = gate.decide(ok_cmd, now=NOW)
+    assert ok is False and "no publication date" in why
+    registry.routes["/left-pad"] = (200, {"name": "left-pad", "versions": {"1.3.0": {}}, "time": {}})
+    assert gate.decide(NPM + "left-pad@1.3.0", now=NOW)[0] is False
+
+    # an answer that is not JSON, a server error, a redirect, another package's answer
+    for answer in ((200, b"<html>"), (500, {}), (302, {}), (200, []),
+                   (200, {"info": {"name": "other", "version": "1.16.0"}, "urls": []}),
+                   (200, {"info": {"name": "six", "version": "1.16.0"}, "urls": []})):
+        registry.routes["/pypi/six/1.16.0/json"] = answer
+        assert gate.decide(ok_cmd, now=NOW)[0] is False, answer
+    registry.pypi("six", "1.16.0", 900)
+    assert gate.decide(ok_cmd, now=NOW) == (True, "")
+    # a complete, valid answer that names another package
+    good = registry.routes["/pypi/six/1.16.0/json"][1]
+    registry.routes["/pypi/six/1.16.0/json"] = (200, {**good, "info": {**good["info"], "name": "other"}})
+    ok, why = gate.decide(ok_cmd, now=NOW)
+    assert ok is False and "another package" in why
+    registry.pypi("six", "1.16.0", 900)
+
+    # a publication date in the future
+    registry.pypi("six", "1.16.0", -2)
+    ok, why = gate.decide(ok_cmd, now=NOW)
+    assert ok is False and "in the future" in why
+    registry.pypi("six", "1.16.0", 900)
+
+    # the lock unreadable, the allow-list unreadable
+    for name in ("lock", "allow"):
+        f = gate.policy_dir / name
+        text = f.read_text()
+        f.unlink()
+        ok, why = gate.decide(ok_cmd, now=NOW)
+        assert ok is False and "policy refused" in why and name in why
+        f.write_text(text)
+        f.chmod(0o600)
+    assert gate.decide(ok_cmd, now=NOW) == (True, "")
+
+    # the registry unreachable
+    registry.close()
+    ok, why = gate.decide(ok_cmd, now=NOW)
+    assert ok is False and "unreachable" in why
+
+
+def test_registry_that_does_not_answer_in_time_is_a_refusal(gate, registry, monkeypatch):
+    monkeypatch.setattr(gate, "REQUEST_TIMEOUT", 0.5)
+    registry.routes["/pypi/six/1.16.0/json"] = ("hang", {})
+    started = time.time()
+    ok, why = gate.decide(PIP + "six==1.16.0", now=NOW)
+    assert ok is False and "unreachable" in why
+    assert time.time() - started < 10
+
+
+def test_budget_is_inside_the_launchers_limit(gate):
+    assert gate.TOTAL_BUDGET < 20 and gate.REQUEST_TIMEOUT <= gate.TOTAL_BUDGET
+    assert gate.MIN_COOLDOWN_DAYS == 14
+
+
+def test_no_policy_directory_refuses_every_install(gate, tmp_path, monkeypatch):
+    monkeypatch.setattr(gate, "USER_POLICY_DIR", tmp_path / "absent")
+    ok, why = gate.decide(PIP + "six==1.16.0", now=NOW)
+    assert ok is False and "no policy directory" in why
+    assert gate.decide("ls -la", now=NOW) == (True, ""), "a command that installs nothing passes"
+
+
+@pytest.mark.parametrize("break_it,why", [
+    (lambda d: (d / "allow").chmod(0o620), "group- or world-writable"),
+    (lambda d: (d / "lock").chmod(0o602), "group- or world-writable"),
+    (lambda d: d.chmod(0o770), "group- or world-writable"),
+    (lambda d: ((d / "allow").rename(d / "a"), (d / "allow").symlink_to(d / "a")), "is a symlink"),
+    (lambda d: (d / "allow").write_text("pypi:six\nsix-without-prefix\n"), "holds a line"),
+    (lambda d: (d / "lock").write_text("pypi:requests\n"), "holds a line"),
+    (lambda d: (d / "config").write_text("COOLDOWN_DAYS=7\n"), "COOLDOWN_DAYS"),
+    (lambda d: (d / "config").write_text("PYPI_URL=http://pypi.example.com\n"), "PYPI_URL"),
+    (lambda d: (d / "config").write_text("NPM_URL=https://user:pw@registry.example.com\n"), "NPM_URL"),
+    (lambda d: (d / "config").write_text("PROXY=socks5://127.0.0.1:1\n"), "PROXY"),
+    (lambda d: (d / "config").write_text("INDEX=https://x.example.com\n"), "is not known"),
+    (lambda d: (d / "config").write_text("CA_FILE=relative.pem\n"), "CA_FILE"),
+])
+def test_untrusted_or_malformed_policy_refuses(gate, break_it, why):
+    break_it(gate.policy_dir)
+    ok, reason = gate.decide(PIP + "six==1.16.0", now=NOW)
+    assert ok is False and why in reason, reason
+
+
+def test_root_tier_directory_wins_and_must_be_root_owned(gate, tmp_path, monkeypatch):
+    if os.getuid() == 0:
+        pytest.skip("as root the directory would be root-owned")
+    rootish = tmp_path / "root-tier"
+    rootish.mkdir(mode=0o755)
+    (rootish / "allow").write_text("pypi:six\n")
+    (rootish / "lock").write_text("")
+    monkeypatch.setattr(gate, "ROOT_POLICY_DIRS", (str(rootish),))
+    assert gate.policy_source() == (str(rootish), (0,))
+    ok, why = gate.decide(PIP + "six==1.16.0", now=NOW)
+    assert ok is False and "is owned by uid" in why, "it does not fall back to the user tier"
+
+
+def test_cooldown_can_be_raised(gate):
+    (gate.policy_dir / "config").write_text(
+        (gate.policy_dir / "config").read_text() + "COOLDOWN_DAYS=200\n")
+    ok, why = gate.decide(PIP + "requests==2.32.5", now=NOW)
+    assert ok is False and "at least 200 days old" in why
+    ok, why = gate.decide("npm install --before=2026-12-01 left-pad@1.3.0", now=NOW)
+    assert ok is False and "at least 200 days back" in why
+
+
+def test_lookups_ignore_the_environments_proxy_and_index(gate, registry, monkeypatch):
+    for k in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY"):
+        monkeypatch.setenv(k, "http://127.0.0.1:9")
+    monkeypatch.setenv("PIP_INDEX_URL", "http://127.0.0.1:9/simple")
+    monkeypatch.setenv("npm_config_registry", "http://127.0.0.1:9/")
+    assert gate.decide(PIP + "six==1.16.0", now=NOW) == (True, "")
+    assert gate.decide(NPM + "left-pad@1.3.0", now=NOW) == (True, "")
+    assert "/pypi/six/1.16.0/json" in registry.hits and "/left-pad" in registry.hits
+
+
+def test_configured_proxy_is_the_only_route(gate, registry):
+    (gate.policy_dir / "config").write_text(
+        (gate.policy_dir / "config").read_text() + "PROXY=http://127.0.0.1:9\n")
+    before = list(registry.hits)
+    ok, why = gate.decide(PIP + "six==1.16.0", now=NOW)
+    assert ok is False and "unreachable" in why
+    assert registry.hits == before, "the lookup went to the proxy, not straight to the registry"
+
+
+def test_log_that_is_a_fifo_cannot_hold_the_gate(gate):
+    """The log is the session account's file; a FIFO there must not block the hook."""
+    import os
+    import threading
+    gate.log_path.parent.mkdir(parents=True, exist_ok=True)
+    if gate.log_path.exists():
+        gate.log_path.unlink()
+    os.mkfifo(gate.log_path)
+    box = {}
+    worker = threading.Thread(target=lambda: box.update(r=gate.decide(
+        "pip install --index-url https://pypi.example.com/simple six==1.16.0", now=NOW)),
+        daemon=True)
+    worker.start()
+    worker.join(10)
+    assert not worker.is_alive(), "the gate blocked on a FIFO log"
+    assert box["r"][0] is False
+
+
+def test_log_never_holds_the_command_text(gate):
+    cmd = "pip install --index-url https://user:hunter2secret@pypi.example.com/simple six==1.16.0"
+    ok, why = gate.decide(cmd, now=NOW)
+    assert ok is False and "hunter2secret" not in why
+    assert "hunter2secret" not in gate.log_path.read_text()
+
+
+# --------------------------------------------------------------------------- reading the command
+
+@pytest.mark.parametrize("cmd,expected", [
+    (PIP + "requests==2.32.5", ["pypi:requests==2.32.5"]),
+    ("pip3 install --only-binary :all: --no-deps -q Requests_Toolbelt==1.0.0", ["pypi:requests-toolbelt==1.0.0"]),
+    ("python3 -m pip install --no-deps --only-binary=:all: six", ["pypi:six"]),
+    ("/usr/bin/python3.14 -I -m pip install --no-deps --only-binary=:all: six==1.16.0", ["pypi:six==1.16.0"]),
+    ("cd /work && " + PIP + "six==1.16.0 requests[socks]==2.32.5", ["pypi:six==1.16.0", "pypi:requests==2.32.5"]),
+    ("sudo -u bp " + PIP + "six==1.16.0", ["pypi:six==1.16.0"]),
+    ("python3 -mpip install --no-deps --only-binary=:all: six==1.16.0", ["pypi:six==1.16.0"]),
+    ("python3 -Im pip install --no-deps --only-binary=:all: six==1.16.0", ["pypi:six==1.16.0"]),
+    ("python3 -m pip.__main__ install --no-deps --only-binary=:all: six==1.16.0", ["pypi:six==1.16.0"]),
+    ("echo start\n" + PIP + "six==1.16.0\necho done", ["pypi:six==1.16.0"]),
+    ("if true; then " + PIP + "six==1.16.0; fi", ["pypi:six==1.16.0"]),
+    ("for v in 1 2; do " + PIP + "six==1.16.0; done", ["pypi:six==1.16.0"]),
+    (PIP + "\\\n  six==1.16.0 \\\n  requests==2.32.5", ["pypi:six==1.16.0", "pypi:requests==2.32.5"]),
+    ("export FOO=1; " + PIP + "six==1.16.0", ["pypi:six==1.16.0"]),
+    ("env -u FOO LANG=C " + PIP + "--target /tmp/x six==1.16.0", ["pypi:six==1.16.0"]),
+    (PIP + "six==1.16.0 2>&1 | tail -3", ["pypi:six==1.16.0"]),
+    (PIP + "six==1.16.0 > /tmp/pip.log 2>/dev/null", ["pypi:six==1.16.0"]),
+    (PIP + "six==1.16.0 &> /tmp/pip.log; echo done", ["pypi:six==1.16.0"]),
+    (NPM + "left-pad@1.3.0", ["npm:left-pad@1.3.0"]),
+    ("npm i --save-dev --before 2026-12-01 @scope/tool@2.0.0 left-pad", ["npm:@scope/tool@2.0.0", "npm:left-pad"]),
+    ("npm add -g --before=2026-12-01T00:00:00Z left-pad@1.3.0", ["npm:left-pad@1.3.0"]),
+])
+def test_installs_that_are_read(gate, cmd, expected):
+    assert [repr(p) for p in gate.packages_of(cmd, NOW)] == expected
+
+
+@pytest.mark.parametrize("cmd", [
+    "ls -la", "pip list", "pip --version", "pip show requests", "pip freeze", "pip uninstall -y six",
+    "python3 -m pip check", "python3 script.py install", "python3 -m venv .venv", "python3 -m pytest -q",
+    "npm test", "npm run build", "npm ls", "npm view left-pad time", "npm init -y", "npm --version",
+    "npm pack", "npm audit", "npx --no-install tsc -p .", "npm exec --no -- eslint .",
+    "echo pip install requests", "git commit -m 'document npm install and pip install'",
+    "python3 tool.py -m pip install six", "npm pack", "npm cache verify", "uv venv .venv", "make test",
+    "awk '{print $1}' requirements.txt", "node build.js", "export PIP_INDEX_URL=https://example.com/simple",
+    "grep -rn 'pip install' docs/", "cat README.md | grep 'npm install'",
+    "cargo build", "go test ./...", "uv --version", "brew list", "apt list --installed",
+    "yarn test", "pnpm run lint", "bundle exec rake", "poetry run pytest", "gem list",
+    "docker compose up -d", "git add pipeline.py", "make install-hooks",
+])
+def test_commands_that_install_nothing_pass_untouched(gate, cmd, monkeypatch, tmp_path):
+    assert gate.packages_of(cmd, NOW) == []
+    monkeypatch.setattr(gate, "USER_POLICY_DIR", tmp_path / "absent")
+    assert gate.decide(cmd, now=NOW) == (True, ""), "no policy is needed for a command that installs nothing"
+
+
+@pytest.mark.parametrize("cmd,why", [
+    ("pip install six==1.16.0", "`--no-deps` is required"),
+    ("echo hi\npip install six", "`--no-deps` is required"),
+    ("echo hi\r\nnpm install left-pad", "`--before=<date>` is required"),
+    ("ls \\\n -la\npip install six", "`--no-deps` is required"),
+    ("python3 -mpip install six", "`--no-deps` is required"),
+    ("python3 -Im pip install six", "`--no-deps` is required"),
+    ("python3 -Impip install six", "`--no-deps` is required"),
+    ("python3 -m pip.__main__ install six", "`--no-deps` is required"),
+    ("python3 -muv pip install six", "`uv` is not a package manager"),
+    ("python3 -mpoetry add six", "`poetry` is not a package manager"),
+    ("python3 -m pipx run black", "`pipx` is not a package manager"),
+    ("if true; then pip install six; fi", "`--no-deps` is required"),
+    ("while true; do npm install left-pad; done", "`--before=<date>` is required"),
+    ("! pip install six", "`--no-deps` is required"),
+    ("export PIP_INDEX_URL=https://example.com/simple; " + PIP + "six==1.16.0", "`PIP_INDEX_URL` is set in the same command"),
+    ("export npm_config_registry=https://example.com && " + NPM + "left-pad@1.3.0", "`npm_config_registry` is set in the same command"),
+    ("declare -x PIP_EXTRA_INDEX_URL=https://example.com\n" + PIP + "six==1.16.0", "`PIP_EXTRA_INDEX_URL` is set in the same command"),
+    (NPM + "--before=2027-01-14 left-pad@1.3.0", "`--before` is given twice"),
+    ("npm install --before=2027-01-14 --before=2026-12-01 left-pad@1.3.0", "`--before` is given twice"),
+    ("npm pack left-pad", "`npm pack NAME` fetches"),
+    ("npm cache add left-pad@1.3.0", "`npm cache add` fetches"),
+    ("awk 'BEGIN{system(\"pip install six\")}'", "run through `awk` cannot be read"),
+    ("perl -e 'system(\"npm install left-pad\")'", "run through `perl` cannot be read"),
+    ("node -e \"require('child_process').execSync('npm install left-pad')\"", "run through `node` cannot be read"),
+    ("git submodule foreach pip install six", "run through `git` cannot be read"),
+    ("sed -n 1p x; pip install six", "`--no-deps` is required"),
+    ("pip install --no-deps six==1.16.0", "`--only-binary=:all:` is required"),
+    ("pip install --no-deps --only-binary=six six==1.16.0", "not on this gate's list"),
+    (PIP + "-r requirements.txt", "`-r` installs from a file"),
+    (PIP + "-c constraints.txt six", "`-c` installs from a file"),
+    (PIP + "-e .", "`-e` installs from a file"),
+    (PIP + ".", "is not NAME or NAME==VERSION"),
+    (PIP + "./dist/pkg.whl", "is not NAME or NAME==VERSION"),
+    (PIP + "'six>=1.16'", "is not NAME or NAME==VERSION"),
+    (PIP + "six==1.*", "is not NAME or NAME==VERSION"),
+    (PIP + "'six @ https://example.com/six.whl'", "is not NAME or NAME==VERSION"),
+    (PIP + "git+https://github.com/x/y.git", "is not NAME or NAME==VERSION"),
+    (PIP + "--index-url https://example.com/simple six", "`--index-url` names where pip fetches from"),
+    (PIP + "--extra-index-url=https://example.com/simple six", "`--extra-index-url` names where"),
+    (PIP + "-f /tmp/wheels six", "`-f` names where"),
+    (PIP + "--pre six", "not on this gate's list"),
+    (PIP + "--no-binary :all: six", "not on this gate's list"),
+    (PIP, "names no package"),
+    ("pip --python /x install --no-deps --only-binary=:all: six", "before the subcommand"),
+    ("PIP_INDEX_URL=https://example.com/simple " + PIP + "six==1.16.0", "`PIP_INDEX_URL=` on the install"),
+    ("env PIP_EXTRA_INDEX_URL=https://example.com " + PIP + "six", "`PIP_EXTRA_INDEX_URL=` on the install"),
+    ("HTTPS_PROXY=http://evil:1 " + PIP + "six", "`HTTPS_PROXY=` on the install"),
+    ("npm_config_registry=https://example.com " + NPM + "left-pad@1.3.0", "`npm_config_registry=`"),
+    ("pip download six", "`pip download` fetches packages"),
+    ("pip wheel six", "`pip wheel` fetches packages"),
+    ("npm install", "names no package"),
+    ("npm install left-pad@1.3.0", "`--before=<date>` is required"),
+    ("npm install --before=2027-01-10 left-pad@1.3.0", "at least 14 days back"),
+    ("npm install --before=soon left-pad@1.3.0", "needs a date"),
+    (NPM + "left-pad@latest", "exact version"),
+    (NPM + "left-pad@^1.3.0", "exact version"),
+    (NPM + "github:user/repo", "exact version"),
+    (NPM + "./local-dir", "exact version"),
+    (NPM + "alias@npm:left-pad@1.3.0", "exact version"),
+    (NPM + "--registry=https://example.com left-pad@1.3.0", "`--registry` changes where npm fetches"),
+    (NPM + "--@scope:registry=https://example.com @scope/tool@2.0.0", "changes where npm fetches"),
+    (NPM + "--userconfig /tmp/npmrc left-pad@1.3.0", "`--userconfig` changes"),
+    (NPM + "--force left-pad@1.3.0", "not on this gate's list"),
+    ("npm --prefix /tmp/x install --before=2026-12-01 left-pad@1.3.0", "before the subcommand"),
+    ("npm ci", "`npm ci` installs a project's whole lock file"),
+    ("npm update", "`npm update` moves packages"),
+    ("npm audit fix", "`npm audit fix`"),
+    ("npm exec cowsay hi", "`npm exec` fetches and runs a package"),
+    ("npm init react-app my-app", "`npm init` can fetch and run"),
+    ("npx cowsay hi", "`npx` fetches and runs a package"),
+    ("npx -y create-vite@latest", "`npx` fetches and runs a package"),
+    ("uv pip install six", "`uv` is not a package manager this gate covers"),
+    ("uv add six", "`uv` is not a package manager"),
+    ("uvx ruff check", "`uvx` is not a package manager"),
+    ("pipx install black", "`pipx` is not"),
+    ("poetry add six", "`poetry` is not"),
+    ("yarn add left-pad", "`yarn` is not"),
+    ("pnpm add left-pad", "`pnpm` is not"),
+    ("pnpm dlx cowsay", "`pnpm` is not"),
+    ("bun install", "`bun` is not"),
+    ("bunx cowsay", "`bunx` is not"),
+    ("sudo apt-get install -y curl", "`apt-get` is not"),
+    ("apk add --no-cache curl", "`apk` is not"),
+    ("brew install jq", "`brew` is not"),
+    ("gem install rails", "`gem` is not"),
+    ("cargo install ripgrep", "`cargo` is not"),
+    ("go install example.com/x@latest", "`go` is not"),
+    ("conda install numpy", "`conda` is not"),
+    ("python3 -m easy_install six", "`easy_install` is not"),
+    ("easy_install six", "`easy_install` is not"),
+    ("bash -c 'pip install six'", "run through `bash` cannot be read"),
+    ("sh -c \"npm install left-pad\"", "run through `sh` cannot be read"),
+    ("eval pip install six", "run through `eval` cannot be read"),
+    ("xargs pip install < names.txt", "run through `xargs` cannot be read"),
+    ("timeout 60 pip install six", "run through `timeout` cannot be read"),
+    ("find . -name x -exec npm install left-pad \\;", "run through `find` cannot be read"),
+    ("strace -f pip install six", "run through `strace` cannot be read"),
+    ("echo \"$(pip install six)\"", "command substitution or a here-document"),
+    ("X=`npm install left-pad`", "command substitution or a here-document"),
+    ("cat <<EOF | sh\npip install six\nEOF", "command substitution or a here-document"),
+    ("python3 -c \"import os; os.system('pip install six')\"", "inside a Python command line"),
+    ("pip install 'six", "unbalanced quotes"),
+    (PIP + " ".join(f"p{i}==1.0" for i in range(13)), "more than 12 packages"),
+])
+def test_installs_that_are_refused_unread(gate, cmd, why, registry):
+    before = list(registry.hits)
+    with pytest.raises(gate.Refuse) as exc:
+        gate.packages_of(cmd, NOW)
+    assert why in exc.value.reason, exc.value.reason
+    ok, reason = gate.decide(cmd, now=NOW)
+    assert ok is False and why in reason
+    assert registry.hits == before, "a refused form is never looked up"
+
+
+# --------------------------------------------------------------------------- as a hook
+
+def _run_main(gate, payload, monkeypatch):
+    monkeypatch.setattr(gate.sys, "stdin", io.StringIO(json.dumps(payload)))
+    monkeypatch.setattr(gate.time, "time", lambda: NOW)
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        gate.main()
+    out = buf.getvalue().strip()
+    return json.loads(out) if out else None
+
+
+def test_hook_denies_with_the_reason_and_the_forms_that_pass(gate, monkeypatch):
+    out = _run_main(gate, {"tool_name": "Bash", "tool_input": {"command": "pip install six"}}, monkeypatch)
+    hso = out["hookSpecificOutput"]
+    assert hso["hookEventName"] == "PreToolUse" and hso["permissionDecision"] == "deny"
+    assert "`--no-deps` is required" in hso["permissionDecisionReason"]
+    assert "pip install --no-deps --only-binary=:all: NAME==VERSION" in hso["permissionDecisionReason"]
+
+
+def test_hook_is_silent_for_a_verified_install_and_for_other_tools(gate, monkeypatch):
+    assert _run_main(gate, {"tool_name": "Bash", "tool_input": {"command": PIP + "six==1.16.0"}},
+                     monkeypatch) is None
+    assert _run_main(gate, {"tool_name": "Write", "tool_input": {"file_path": "/x", "content": "pip install six"}},
+                     monkeypatch) is None
+    assert _run_main(gate, {"tool_name": "Bash", "tool_input": {}}, monkeypatch) is None
+
+
+def test_main_lets_an_internal_error_escape(gate, monkeypatch):
+    """A launcher that calls main() (bp-guard-run) turns an exception into a refusal."""
+    monkeypatch.setattr(gate, "decide", lambda *_a, **_k: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        _run_main(gate, {"tool_name": "Bash", "tool_input": {"command": "pip install six"}}, monkeypatch)
+    monkeypatch.setattr(gate.sys, "stdin", io.StringIO("[1, 2]"))
+    with pytest.raises(ValueError):
+        gate.main()
+
+
+def _script(stdin: str, home: Path, python="/usr/bin/python3"):
+    return subprocess.run([python, "-I", "-S", "-B", str(GUARD)], input=stdin, capture_output=True,
+                          text=True, timeout=60, cwd="/",
+                          env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": str(home)})
+
+
+@pytest.mark.skipif(not os.path.exists("/usr/bin/python3"), reason="no system python")
+def test_script_fails_closed_under_the_hook_interpreter(tmp_path):
+    """Run the way a hook runs it: the system Python, isolated, a cleared environment."""
+    install = json.dumps({"tool_name": "Bash", "tool_input": {"command": PIP + "six==1.16.0"}})
+    proc = _script(install, tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    hso = json.loads(proc.stdout)["hookSpecificOutput"]
+    assert hso["permissionDecision"] == "deny" and "policy" in hso["permissionDecisionReason"]
+
+    proc = _script(json.dumps({"tool_name": "Bash", "tool_input": {"command": "ls"}}), tmp_path)
+    assert (proc.returncode, proc.stdout) == (0, "")
+
+    for bad in ("not json", "[1]", ""):
+        proc = _script(bad, tmp_path)
+        assert proc.returncode == 2 and proc.stdout == "", (bad, proc.stdout)
+        assert proc.stderr.startswith("install gate: blocked: internal error"), proc.stderr
+        assert "not json" not in proc.stderr, "the input is never printed"
+
+
+def test_guard_is_listed_as_opt_in_and_not_armed_by_the_plugin():
+    hooks = (ROOT / "hooks" / "hooks.json").read_text()
+    assert "install_gate_guard" not in hooks, "arming it on every install of the plugin would refuse installs with no policy"
+    assert "install_gate_guard.py" in (ROOT / "guards" / "README.md").read_text()
