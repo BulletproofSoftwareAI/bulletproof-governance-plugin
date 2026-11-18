@@ -713,6 +713,21 @@ ROUND2_FORMS = [
     "node /usr/lib/node_modules/npm/bin/npx-cli.js cowsay",
     # an expansion in the subcommand slot
     "pip $x install requests", "pip ${x:+<} install requests", "npm $x install foo",
+    # second fix confirmation: arithmetic is not a here-document
+    ": $((1<<2))\nnpm ins --before=2026-01-01 evilpkg@1.0.0",
+    "((x = 1 << 2))\npython3 -mpip install --no-deps --only-binary=:all: evil==1.0",
+    "cat <<E\npnpm i evil\nE",
+    "cat <<E\nit's\nnpm ins --before=2026-01-01 evilpkg@1.0.0\nE",
+    # npx / npm exec: --no counts only before the package
+    "npx evilpkg --no", "npm exec evilpkg -- --no", "npx evilpkg --no-install",
+    "npm exec --no-install evilpkg",
+    # launchers in the table
+    "poetry run npx evilpkg", "pipenv run npx evilpkg", "pdm run npx x",
+    "conda run npm i evil@1.0.0", "bundle exec npx x", "corepack pnpm add evil",
+    "corepack yarn add evil", "yarn exec npm i x",
+    # programs that run a command they are given
+    "man -P 'npx evilpkg' ls", "rg --pre='npx evilpkg' x", "rg --pre 'pip install x' y",
+    "git -c core.pager='npx evilpkg' log", "git -c alias.z='!npm i evil' z",
 ]
 
 
@@ -791,6 +806,7 @@ def test_round2_normalise_reads_as_bash_does(gate):
     assert n("p\\\nip") == "pip"
     assert n("cat <<E\nbody 'x\nE\nls") == "cat << E\nls"
     assert n("cat <<-E\n\tbody\n\tE\nls") == "cat << E\nls"
+    assert n(": $((1<<2))\nls") == ": $((1<<2))\nls" and n("((x <<= 1))\nls") == "((x <<= 1))\nls"
     with pytest.raises(ValueError):
         n("echo 'x")
     with pytest.raises(ValueError):
@@ -902,3 +918,25 @@ def test_c3_npm_redirect_is_not_a_registry_miss(gate, registry):
     ok, why = gate.decide(NPM + "left-pad@1.3.0", now=NOW)
     assert ok is False and "redirected" in why
     assert '"registry-miss"' not in gate.log_path.read_text()
+
+
+
+@pytest.mark.parametrize("cmd", [
+    "npx --no-install tsc -p .", "npx --no tsc", "npm exec --no -- eslint .",
+    "poetry run pytest", "bundle exec rake", "echo $((1 << 2)) go", "((n++)) ; ls go",
+    "rg 'pip install' docs", "man pip", "git -c user.name=x commit -m 'go'", "grep -rn go .",
+    "git commit -m \"$(cat <<'EOF'\nfix: go time; it's done\nEOF\n)\"",
+])
+def test_c4_ordinary_forms_still_pass(gate, cmd):
+    assert gate.packages_of(cmd, NOW) == [], cmd
+
+
+def test_c4_ca_file_is_read_through_one_descriptor(gate, tmp_path):
+    target = tmp_path / "real.crt"
+    target.write_text("x")
+    link = tmp_path / "link.crt"
+    link.symlink_to(target)
+    for bad in (link, tmp_path):
+        with pytest.raises(gate.Refuse):
+            gate._ca_text(str(bad))
+    assert gate._ca_text(str(target)) == "x"

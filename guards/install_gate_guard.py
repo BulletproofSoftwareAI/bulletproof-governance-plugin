@@ -77,7 +77,8 @@ LIMITS, STATED PLAINLY
     a descriptor number against `<` or `>`, zsh's =NAME), and text given to a shell is read
     again, up to three levels. Not every bash or zsh expansion is modelled; a command
     whose quotes do not close and that names a manager is refused, and so is install text
-    in what the guard takes for a comment (bash reads no comment inside ${...} or [[ ]]).
+    in what the guard takes for a comment or a here-document body (it is read again as
+    commands: bash reads no comment inside ${...} or [[ ]], and `<<` in $((...)) is a shift).
   - The lookups trust OpenSSL's compiled-in bundle and CA_FILE; SSL_CERT_FILE and
     SSL_CERT_DIR are not read (on Windows Python's own loader still reads them).
 
@@ -138,7 +139,7 @@ _SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish", "eval", "xargs", "su", "w
            "awk", "gawk", "mawk", "perl", "ruby", "node", "nodejs", "php", "lua", "tclsh",
            "osascript", "make", "trap"}
 # Commands whose arguments are text, not a command to run.
-_TEXT_COMMANDS = {"echo", "printf", "grep", "egrep", "fgrep", "rg", "ag", "cat", "man",
+_TEXT_COMMANDS = {"echo", "printf", "grep", "egrep", "fgrep", "ag", "cat",
                   "which", "type", "whereis", "ls", "true", ":", "apropos", "whatis", "help"}
 
 # Managers this guard does not cover: (the words after the program that make it an install).
@@ -253,6 +254,17 @@ def _npm_deref(word: str) -> str:
             break
         word = _NPM_ALIASES[word]
     return word
+
+
+def _runs_installed_only(args: list, npx: bool) -> bool:
+    """npx / npm exec with --no (npx also --no-install) among ITS options: the options
+    before the first positional word; everything after it belongs to what is run."""
+    for a in args:
+        if a == "--" or not a.startswith("-"):
+            return False
+        if a == "--no" or (npx and a == "--no-install"):
+            return True
+    return False
 
 
 def _npm_fetches(word: str) -> bool:
@@ -386,8 +398,9 @@ def _normalise(cmd: str, dropped: list = None) -> str:
     lines, a file-descriptor number written against `<` or `>` is left out (a number with a
     space before the operator is a word and stays), and the body of a here-document is left
     out (an install in it is refused before this runs). ValueError when the quotes do not
-    close, which bash refuses too. Inside ${...} a `#` opens no comment. The text of each
-    comment left out is appended to `dropped`."""
+    close, which bash refuses too. Inside ${...} a `#` opens no comment, and $((...)) and
+    ((...)) are copied as they stand (their `<<` is a shift). The text of each comment and
+    each here-document body left out is appended to `dropped`."""
     out, i, n = [], 0, len(cmd)
     word_start, heredocs, braces = True, [], 0
     while i < n:
@@ -436,6 +449,15 @@ def _normalise(cmd: str, dropped: list = None) -> str:
             if dropped is not None:
                 dropped.append(cmd[i:] if j < 0 else cmd[i:j])
             i = n if j < 0 else j
+        elif cmd.startswith("$((", i) or (word_start and cmd.startswith("((", i)):
+            j, depth = i + (3 if c == "$" else 2), 2
+            while j < n and depth:
+                depth += {"(": 1, ")": -1}.get(cmd[j], 0)
+                j += 1
+            if depth:
+                raise ValueError("unterminated arithmetic")
+            out.append(cmd[i:j])
+            i, word_start = j, False
         elif c == "$" and cmd.startswith("{", i + 1):
             out.append("${")
             i, braces, word_start = i + 2, braces + 1, False
@@ -464,12 +486,16 @@ def _normalise(cmd: str, dropped: list = None) -> str:
             i += 1
             word_start = True
             for delim, strip in heredocs:         # the bodies start on the next line
+                body = []
                 while i < n:
                     j = cmd.find("\n", i)
                     line = cmd[i:] if j < 0 else cmd[i:j]
                     i = n if j < 0 else j + 1
                     if (line.lstrip("\t") if strip else line) == delim:
                         break
+                    body.append(line)
+                if dropped is not None:
+                    dropped.append("\n".join(body))
             heredocs = []
         else:
             out.append(c)
@@ -724,7 +750,7 @@ def _npm(args: list, now: float, cooldown_days: int) -> list:
     sub, rest = _npm_deref(args[i]), args[i + 1:]
     if sub in _NPM_INSTALL:
         return _npm_install(rest, now, cooldown_days)
-    if sub in ("exec", "x") and ("--no-install" in rest or "--no" in rest):
+    if sub in ("exec", "x") and _runs_installed_only(rest, npx=False):
         return []
     if sub in ("init", "create", "innit") and not [a for a in rest if not a.startswith("-")]:
         return []                       # a plain `npm init` writes package.json and fetches nothing
@@ -822,6 +848,50 @@ def _shell_reads_stdin(args: list) -> bool:
     return not [a for a in args if not a.startswith(("-", "+"))]
 
 
+def _dropped_installs(d: str, now: float, cooldown_days: int, depth: int) -> bool:
+    if _RAW_INSTALL_RE.search(d) or _RAW_INSTALL_RE.search(_unq(d)):
+        return True
+    if not (_PREFILTER_RE.search(d) or _PREFILTER_RE.search(_unq(d))):
+        return False
+    if depth >= _MAX_DEPTH:
+        return True
+    try:
+        _normalise(d)
+        parts = [d]
+    except ValueError:
+        parts = [ln for ln in d.splitlines() if _readable(ln)]
+    for part in parts:
+        try:
+            if packages_of(part, now, cooldown_days, depth + 1):
+                return True
+        except Refuse:
+            return True
+    return False
+
+
+def _readable(line: str) -> bool:
+    try:
+        _normalise(line)
+        return True
+    except ValueError:
+        return False
+
+
+# Programs that run a command given as an option's value: (options).
+_OPTION_RUNNERS = {"man": ("-P", "--pager"), "rg": ("--pre",), "git": ("-c",)}
+
+
+def _option_values(args: list, opts: tuple) -> list:
+    out = []
+    for k, a in enumerate(args):
+        for o in opts:
+            if a == o and k + 1 < len(args):
+                out.append(args[k + 1])
+            elif a.startswith(o + "=") or (len(o) == 2 and a.startswith(o) and len(a) > 2):
+                out.append(a.split("=", 1)[1] if a.startswith(o + "=") else a[2:])
+    return out
+
+
 def _check_shell(base: str, args: list, now: float, cooldown_days: int, depth: int) -> None:
     """A shell (or any program that runs its arguments as commands): its arguments are read
     as written, with the quotes taken out, and each one again as a command of its own."""
@@ -862,15 +932,19 @@ def packages_of(cmd: str, now: float, cooldown_days: int = MIN_COOLDOWN_DAYS,
         raise Refuse("the command could not be read (unbalanced quotes) and names a "
                      "package manager")
     raw_install = any(_RAW_INSTALL_RE.search(v) for v in views)
-    # What the guard took for a comment must not hold an install: where bash disagrees
-    # (inside [[ =~ ]], an expansion bash reads differently) the "comment" runs.
-    if any(_RAW_INSTALL_RE.search(d) or _RAW_INSTALL_RE.search(_unq(d)) for d in dropped):
-        raise Refuse("install text after a `#` cannot be told from a command; take the "
-                     "comment out")
     hidden = "$(" in cmd or "`" in cmd or "<(" in cmd or ">(" in cmd or "<<" in cmd
     if hidden and raw_install:
         raise Refuse("an install inside a command substitution or a here-document cannot be "
                      "read; run the install as a command of its own")
+    # What the guard left out (a comment, a here-document body) must not read as an install
+    # either: where bash disagrees with the guard's reading, that text runs. Each is read
+    # as commands of its own, with every recogniser, failing closed; a text that does not
+    # parse is read line by line (a line bash could not parse either cannot run).
+    for d in dropped:
+        d = d[1:] if d.startswith("#") else d
+        if _dropped_installs(d, now, cooldown_days, _depth):
+            raise Refuse("install text in a comment or a here-document cannot be told from "
+                         "a command; take it out or run the install on its own")
     try:
         segs = _segments(text)
     except ValueError:
@@ -912,7 +986,7 @@ def packages_of(cmd: str, now: float, cooldown_days: int = MIN_COOLDOWN_DAYS,
         elif base in _NPM_PROGRAMS:
             found = _npm(args, now, cooldown_days)
         elif base in _NPX_PROGRAMS:
-            if "--no-install" in args or "--no" in args:
+            if _runs_installed_only(args, npx=True):
                 found = []
             else:
                 raise Refuse("`npx` fetches and runs a package; with `--no-install` it runs "
@@ -928,6 +1002,7 @@ def packages_of(cmd: str, now: float, cooldown_days: int = MIN_COOLDOWN_DAYS,
             if not verbs or any(a in verbs for a in args) or ("" in verbs and bare) or pacman:
                 raise Refuse(f"`{base}` is not a package manager this gate covers (pip and "
                              "npm are); its installs cannot be verified")
+            _check_shell(base, args, now, cooldown_days, _depth)   # poetry run npx x
         elif base in _SHELLS or base in _STDIN_SHELLS or _SHELL_NAME_RE.match(base):
             _check_shell(base, args, now, cooldown_days, _depth)
             if (base in _STDIN_SHELLS or _SHELL_NAME_RE.match(base)) and _shell_reads_stdin(args):
@@ -935,6 +1010,15 @@ def packages_of(cmd: str, now: float, cooldown_days: int = MIN_COOLDOWN_DAYS,
         elif any(ch in words[0] for ch in "$*?[{") and any(a in _VERB_WORDS for a in args):
             raise Refuse(f"the program `{safe_reason(words[0])[:40]}` is a name the shell "
                          "expands, followed by an install word; run the manager by its name")
+        elif base in _OPTION_RUNNERS:
+            # man -P CMD, rg --pre CMD, git -c core.pager=CMD / alias.x=!CMD run CMD
+            values = [v.split("=", 1)[1] if base == "git" and "=" in v else v
+                      for v in _option_values(args, _OPTION_RUNNERS[base])]
+            if values:
+                _check_shell(base, values, now, cooldown_days, _depth)
+            if base == "git" and _has_install_words(args):
+                raise Refuse("an install run through `git` cannot be read; run the install "
+                             "as a command of its own")
         elif base not in _TEXT_COMMANDS and _has_install_words(args):
             raise Refuse(f"an install run through `{safe_reason(base)[:40]}` cannot be read; "
                          "run the install as a command of its own")
@@ -1153,13 +1237,33 @@ def _tls_context(pol: Policy) -> ssl.SSLContext:
         if cafile or capath:
             ctx = ssl.create_default_context(cafile=cafile, capath=capath)
         elif pol.ca_file:
-            return ssl.create_default_context(cafile=pol.ca_file)
+            return ssl.create_default_context(cadata=_ca_text(pol.ca_file))
         else:
             raise Refuse("no certificate bundle at OpenSSL's default path; set CA_FILE in "
                          "the gate's policy")
     if pol.ca_file:
-        ctx.load_verify_locations(cafile=pol.ca_file)
+        ctx.load_verify_locations(cadata=_ca_text(pol.ca_file))
     return ctx
+
+
+def _ca_text(path: str) -> str:
+    """CA_FILE's text, read through one descriptor: no link, a regular file, at most 1 MiB
+    (so it cannot be swapped between a check and a second open by path)."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as exc:
+        raise Refuse(f"CA_FILE cannot be opened ({exc.strerror})") from None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > 1 << 20:
+            raise Refuse("CA_FILE is not a regular file of at most 1 MiB")
+        data = os.read(fd, (1 << 20) + 1)
+    finally:
+        os.close(fd)
+    try:
+        return data.decode("ascii")
+    except UnicodeDecodeError:
+        raise Refuse("CA_FILE is not a PEM text file") from None
 
 
 def _fetch(url: str, pol: Policy, deadline: float):

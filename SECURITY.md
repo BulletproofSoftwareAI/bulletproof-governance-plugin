@@ -119,7 +119,13 @@ What the default tier does guarantee since the 2026-11-10 review fixes:
   swapped between the check and the opens (every file read must still pass the owner
   check); (q) a word that fails the name check is quoted in the refusal and the log, cut
   to 80 characters, so a bare token typed as a package name (no URL, no `user:pass@`)
-  reaches both.
+  reaches both. Accepted after the second fix-confirmation review (2026-11-18,
+  `review-4.9-install-gate-c4`; its three HIGH findings, the MEDIUM and LOW 6-7 are fixed):
+  (r) what the guard leaves out of its reading (a comment, a here-document body) is read
+  again as commands and refused when it reads as an install, so prose in a here-document
+  that reads as a manager command (`cargo build`, `npm i x` at the start of a line) is
+  refused although it installs nothing; (s) policy files may carry other-read bits, as (i)
+  says: the stated rule refuses group and other write.
 - Known limitations of 0.3.7, accepted after the fix-confirmation review (2026-11-18):
   (a) on the user tier the web approver's config may be owned by the session's account,
   so the agent can choose the approvals directory and the approver uids there; a file
