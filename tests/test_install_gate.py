@@ -42,6 +42,7 @@ class Registry:
     def __init__(self):
         self.routes = {}
         self.hits = []
+        self.supports_redirects = True      # a (3xx, {"Location": ...}) route names its target
         registry = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -53,8 +54,9 @@ class Registry:
                     return
                 data = body if isinstance(body, bytes) else json.dumps(body).encode()
                 self.send_response(status)
-                if status in (301, 302):
-                    self.send_header("Location", "http://127.0.0.1:9/elsewhere")
+                if status in (301, 302, 303, 307, 308):
+                    where = body.get("Location") if isinstance(body, dict) else None
+                    self.send_header("Location", where or "http://127.0.0.1:9/elsewhere")
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
@@ -700,6 +702,17 @@ ROUND2_FORMS = [
     "npm exe evil", "npm upd", "npm installTest", "npm install-cl", "npm sit", "npm cr x",
     # zsh: =NAME is the path of NAME
     "=pip install evil", "sudo =npm i evil",
+    # fix-confirmation review: a `#` bash does not read as a comment
+    "echo ${x:- #}; pip install requests", "echo ${x:-;#}; pip install requests",
+    "echo ${x/|#/}; npm i evil", "[[ x =~ ( #) ]] || pip install requests",
+    # shells by any name, npm by its file
+    "rbash -c 'pip install requests'", "mksh -c 'npm i x'", "printf 'pip install x' | rbash",
+    "tcsh -c 'pip install x'", "bash5.2 -c 'pip install x'",
+    "/usr/lib/node_modules/npm/bin/npm-cli.js install foo",
+    "node /usr/lib/node_modules/npm/bin/npm-cli.js install foo",
+    "node /usr/lib/node_modules/npm/bin/npx-cli.js cowsay",
+    # an expansion in the subcommand slot
+    "pip $x install requests", "pip ${x:+<} install requests", "npm $x install foo",
 ]
 
 
@@ -859,3 +872,33 @@ def test_round2_policy_file_that_cannot_be_opened_is_a_refusal(gate, registry):
         finally:
             f.chmod(0o600)
     assert gate.decide(ok_cmd, now=NOW) == (True, "")
+
+
+
+def test_c3_ordinary_comments_and_expansions_still_pass(gate):
+    strict = "pip install --no-deps --only-binary=:all: six==1.16.0"
+    assert [repr(p) for p in gate.packages_of(strict + " # pinned", NOW)] == ["pypi:six==1.16.0"]
+    assert gate.packages_of("echo ${HOME} # go", NOW) == []
+    assert gate.packages_of("echo ${x:-a} ; ls # see notes", NOW) == []
+    assert gate._normalise("echo ${x:- #} y # z") == "echo ${x:- #} y "
+    with pytest.raises(gate.Refuse):
+        gate.packages_of("ls # pip install requests", NOW)       # fail-closed, documented
+
+
+def test_c3_before_with_a_time_needs_an_offset(gate):
+    base = "npm install --before=%s left-pad@1.3.0"
+    for v in ("2026-11-01T00:00", "'2026-11-01 00:00:00'"):
+        with pytest.raises(gate.Refuse) as exc:
+            gate.packages_of(base % v, NOW)
+        assert "local time" in exc.value.reason
+    for v in ("2026-11-01", "2026-11-01T00:00Z", "2026-11-01T00:00:00+00:00"):
+        assert [p.name for p in gate.packages_of(base % v, NOW)] == ["left-pad"], v
+
+
+def test_c3_npm_redirect_is_not_a_registry_miss(gate, registry):
+    if not getattr(registry, "supports_redirects", False):
+        pytest.skip("the fixture registry cannot answer with a Location header")
+    registry.routes["/left-pad"] = (301, {"Location": "/elsewhere"})
+    ok, why = gate.decide(NPM + "left-pad@1.3.0", now=NOW)
+    assert ok is False and "redirected" in why
+    assert '"registry-miss"' not in gate.log_path.read_text()

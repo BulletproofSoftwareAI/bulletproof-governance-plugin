@@ -76,7 +76,8 @@ LIMITS, STATED PLAINLY
   - The command is read the way bash reads it (a comment, $'...', $"...", a here-document,
     a descriptor number against `<` or `>`, zsh's =NAME), and text given to a shell is read
     again, up to three levels. Not every bash or zsh expansion is modelled; a command
-    whose quotes do not close and that names a manager is refused.
+    whose quotes do not close and that names a manager is refused, and so is install text
+    in what the guard takes for a comment (bash reads no comment inside ${...} or [[ ]]).
   - The lookups trust OpenSSL's compiled-in bundle and CA_FILE; SSL_CERT_FILE and
     SSL_CERT_DIR are not read (on Windows Python's own loader still reads them).
 
@@ -377,7 +378,7 @@ def _ansi_c(cmd: str, i: int) -> tuple:
             i = m.end()
 
 
-def _normalise(cmd: str) -> str:
+def _normalise(cmd: str, dropped: list = None) -> str:
     """The command rewritten so that shlex splits it the way bash does. shlex alone does
     not: it has no comments, no $'...' and no here-documents, and it cannot tell `2>log`
     from `2 >log`. So: a comment (a `#` that starts a word) is left out, $'...' is decoded
@@ -385,9 +386,10 @@ def _normalise(cmd: str) -> str:
     lines, a file-descriptor number written against `<` or `>` is left out (a number with a
     space before the operator is a word and stays), and the body of a here-document is left
     out (an install in it is refused before this runs). ValueError when the quotes do not
-    close, which bash refuses too."""
+    close, which bash refuses too. Inside ${...} a `#` opens no comment. The text of each
+    comment left out is appended to `dropped`."""
     out, i, n = [], 0, len(cmd)
-    word_start, heredocs = True, []
+    word_start, heredocs, braces = True, [], 0
     while i < n:
         c = cmd[i]
         if c == "\\":
@@ -429,10 +431,18 @@ def _normalise(cmd: str) -> str:
                         break
             out.append("".join(buf))
             word_start = False
-        elif c == "#" and word_start:
+        elif c == "#" and word_start and not braces:
             j = cmd.find("\n", i)
+            if dropped is not None:
+                dropped.append(cmd[i:] if j < 0 else cmd[i:j])
             i = n if j < 0 else j
-        elif word_start and c in "0123456789" and _FD_RE.match(cmd, i):
+        elif c == "$" and cmd.startswith("{", i + 1):
+            out.append("${")
+            i, braces, word_start = i + 2, braces + 1, False
+        elif c == "}" and braces:
+            out.append("}")
+            i, braces, word_start = i + 1, braces - 1, False
+        elif word_start and not braces and c in "0123456789" and _FD_RE.match(cmd, i):
             i = _FD_RE.match(cmd, i).end()
         elif cmd.startswith("<<", i) and not cmd.startswith("<<<", i):
             j = i + 2
@@ -554,14 +564,14 @@ def _has_install_words(words: list) -> bool:
     for i, w in enumerate(words):
         base = os.path.basename(w)
         rest = words[i + 1:]
-        if base in ("npx", "uvx", "bunx", "pnpx"):
+        if base in ("npx", "npx-cli.js", "uvx", "bunx", "pnpx"):
             return True
         if _PIP_RE.match(base) and any(r in ("install", "download", "wheel") for r in rest):
             return True
         if _PY_RE.match(base) and "pip" in rest and any(
                 r in ("install", "download", "wheel") for r in rest):
             return True
-        if base == "npm" and any(_npm_fetches(r) for r in rest):
+        if base in ("npm", "npm-cli.js") and any(_npm_fetches(r) for r in rest):
             return True
         if (_PY_MODPIP_RE.match(w) or (_PY_MODFLAG_RE.match(w) and rest[:1] == ["pip"])) and any(
                 r in ("install", "download", "wheel") for r in rest):
@@ -637,6 +647,9 @@ def _pip(args: list) -> list:
 
 
 def _npm_before(value: str, now: float, cooldown_days: int) -> None:
+    if re.search(r"\d[T ]\d", value) and not re.search(r"(?:Z|[+-]00:?00)$", value):
+        raise Refuse("`--before` with a time needs Z or +00:00: npm reads a time without an "
+                     "offset as local time")
     ts = _parse_time(value)
     if ts is None:
         raise Refuse("`--before` needs a date such as 2026-01-31")
@@ -789,7 +802,12 @@ def _python_target(args: list) -> tuple:
 
 
 _GLOB_RE = re.compile(r"[][{}*?]")           # pi[p] and {pip,} are pip to the shell, too
-_STDIN_SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish", "busybox"}
+_NPM_PROGRAMS = {"npm", "npm-cli.js"}          # /usr/lib/node_modules/npm/bin/npm-cli.js
+_NPX_PROGRAMS = {"npx", "npx-cli.js"}
+_STDIN_SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish", "busybox", "nu", "powershell"}
+# A program named like a shell is read as one: rbash, ash, mksh, lksh, tcsh, csh, yash, posh,
+# hush, oksh, xonsh, elvish, pwsh, bash5.2 ...
+_SHELL_NAME_RE = re.compile(r"^[a-z]{0,6}sh[0-9.]*$")
 # Words that, after a program name the shell expands ($X, a glob, a brace), make it an install.
 _VERB_WORDS = {"install", "i", "download", "wheel", "exec", "x", "ci", "dlx", "sync"}
 _MAX_DEPTH = 3
@@ -829,8 +847,9 @@ def _check_shell(base: str, args: list, now: float, cooldown_days: int, depth: i
 def packages_of(cmd: str, now: float, cooldown_days: int = MIN_COOLDOWN_DAYS,
                 _depth: int = 0) -> list:
     """Every package the command would install, or Refuse. [] when it installs nothing."""
+    dropped = []
     try:
-        text = _normalise(cmd)
+        text = _normalise(cmd, dropped)
     except ValueError:
         text = None
     # The cheap tests read the command as written, with the quotes taken out, and as bash
@@ -843,6 +862,11 @@ def packages_of(cmd: str, now: float, cooldown_days: int = MIN_COOLDOWN_DAYS,
         raise Refuse("the command could not be read (unbalanced quotes) and names a "
                      "package manager")
     raw_install = any(_RAW_INSTALL_RE.search(v) for v in views)
+    # What the guard took for a comment must not hold an install: where bash disagrees
+    # (inside [[ =~ ]], an expansion bash reads differently) the "comment" runs.
+    if any(_RAW_INSTALL_RE.search(d) or _RAW_INSTALL_RE.search(_unq(d)) for d in dropped):
+        raise Refuse("install text after a `#` cannot be told from a command; take the "
+                     "comment out")
     hidden = "$(" in cmd or "`" in cmd or "<(" in cmd or ">(" in cmd or "<<" in cmd
     if hidden and raw_install:
         raise Refuse("an install inside a command substitution or a here-document cannot be "
@@ -864,6 +888,10 @@ def packages_of(cmd: str, now: float, cooldown_days: int = MIN_COOLDOWN_DAYS,
         if base in _EXPORTERS:
             exported += [a.split("=", 1)[0] for a in args if _INDEX_ENV_RE.match(a)]
             continue
+        if (_PIP_RE.match(base) or base in _NPM_PROGRAMS) and any("$" in a for a in args) and any(
+                a in _VERB_WORDS or a == "add" for a in args):
+            raise Refuse(f"an expansion in a `{base}` command line cannot be read; write "
+                         "the words out")
         if _PIP_RE.match(base):
             found = _pip(args)
         elif _PY_RE.match(base):
@@ -881,9 +909,9 @@ def packages_of(cmd: str, now: float, cooldown_days: int = MIN_COOLDOWN_DAYS,
                              "the install as a command of its own")
             elif kind == "stdin":
                 reads_stdin = True
-        elif base == "npm":
+        elif base in _NPM_PROGRAMS:
             found = _npm(args, now, cooldown_days)
-        elif base == "npx":
+        elif base in _NPX_PROGRAMS:
             if "--no-install" in args or "--no" in args:
                 found = []
             else:
@@ -900,9 +928,9 @@ def packages_of(cmd: str, now: float, cooldown_days: int = MIN_COOLDOWN_DAYS,
             if not verbs or any(a in verbs for a in args) or ("" in verbs and bare) or pacman:
                 raise Refuse(f"`{base}` is not a package manager this gate covers (pip and "
                              "npm are); its installs cannot be verified")
-        elif base in _SHELLS:
+        elif base in _SHELLS or base in _STDIN_SHELLS or _SHELL_NAME_RE.match(base):
             _check_shell(base, args, now, cooldown_days, _depth)
-            if base in _STDIN_SHELLS and _shell_reads_stdin(args):
+            if (base in _STDIN_SHELLS or _SHELL_NAME_RE.match(base)) and _shell_reads_stdin(args):
                 reads_stdin = True
         elif any(ch in words[0] for ch in "$*?[{") and any(a in _VERB_WORDS for a in args):
             raise Refuse(f"the program `{safe_reason(words[0])[:40]}` is a name the shell "
@@ -1230,6 +1258,8 @@ def _pypi_published(p: Package, pol: Policy, deadline: float) -> float:
 
 def _npm_published(p: Package, pol: Policy, deadline: float) -> float:
     status, doc = _fetch(f"{pol.npm}/{urllib.parse.quote(p.name, safe='@')}", pol, deadline)
+    if status in _REDIRECTS:
+        raise Refuse(f"the registry redirected the lookup of {p.name}", p)
     if status != 200:
         raise Refuse(f"{p!r} does not exist in the registry (HTTP {status})", p, miss=True)
     if doc.get("name") != p.name:

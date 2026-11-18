@@ -107,12 +107,19 @@ What the default tier does guarantee since the 2026-11-10 review fixes:
   double-quoted text; (l) a manager not in the guard's table (`_UNCOVERED`) is not seen
   (`bun a` is unconfirmed and not listed); (m) fail-closed false positives: a command whose
   quotes do not close and that names a manager word is refused although bash would not run
-  it, and so is install text in a comment of a command that pipes into a shell or holds a
-  substitution; (n) Python under a name other than `python*`, `pypy*`, `ipython*` or
+  it, and so is install text in a comment (since the fix-confirmation review, any
+  comment); (n) Python under a name other than `python*`, `pypy*`, `ipython*` or
   `py*` is read only by the generic check (`-m pip` / `-mpip` followed by an install word);
   (o) on Windows the lookups use Python's default context, whose loader reads
   `SSL_CERT_FILE`; elsewhere only OpenSSL's compiled-in bundle and `CA_FILE` are trusted,
-  and with neither present every lookup is refused.
+  and with neither present every lookup is refused. Accepted after the fix-confirmation
+  review (2026-11-18, `review-4.9-install-gate-c3`; its HIGH, both MEDIUMs and three LOWs
+  are fixed): (p) only the policy directory and its files are checked, not the directory's
+  parents; where a parent is writable by the session's account the directory can be
+  swapped between the check and the opens (every file read must still pass the owner
+  check); (q) a word that fails the name check is quoted in the refusal and the log, cut
+  to 80 characters, so a bare token typed as a package name (no URL, no `user:pass@`)
+  reaches both.
 - Known limitations of 0.3.7, accepted after the fix-confirmation review (2026-11-18):
   (a) on the user tier the web approver's config may be owned by the session's account,
   so the agent can choose the approvals directory and the approver uids there; a file

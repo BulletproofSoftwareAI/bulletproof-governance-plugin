@@ -33,11 +33,13 @@ nothing changes for an install that does not arm it.
   `$"..."`, here-documents, a descriptor number against a redirection, zsh's `=NAME`);
   the text given to a shell is read again (up to three levels); Python options are read one
   by one; npm subcommands are resolved as npm resolves them (abbreviations, camelCase);
-  install text piped into a shell or Python is refused. Refusal reasons and log lines mask
+  install text piped into a shell or Python is refused, as is install text in what reads
+  as a comment; any program named like a shell (rbash, mksh, tcsh ...) is read as one, and
+  npm by its file (`npm-cli.js`). `--before` with a time needs an explicit UTC offset. Refusal reasons and log lines mask
   URLs and credentials. The lookups do not read `SSL_CERT_FILE` / `SSL_CERT_DIR`.
-- Tests: `tests/test_install_gate.py` (360), including the plan's six named behaviours and
-  every form found by two review rounds. Every one of 64 mutations of the guard fails the
-  tests.
+- Tests: `tests/test_install_gate.py` (393), including the plan's six named behaviours and
+  every form found by two review rounds and the fix-confirmation review. Every one of 71
+  mutations of the guard fails the tests.
 
 
 A second approver backend for the approval gate, `web`, for installs where the approver
