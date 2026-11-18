@@ -57,7 +57,9 @@ What the default tier does guarantee since the 2026-11-10 review fixes:
 - The `web` approver (0.3.7) is selected by a config file only, and accepts a decision
   only from a file another account owns, in a directory the requesting account cannot
   write, bound to the request's id and text (docs/CONFIGURATION.md, "The `web`
-  approver"). Not checked: ACLs on that directory.
+  approver"). Not checked: ACLs on that directory. The approver config file follows the
+  Telegram config's rule (owner, no group or other write bit; a root-owned 0644 file is
+  accepted): it holds no secret.
 
 To take the approver's identity and the gate code out of the session's reach, install
 them root-owned ([docs/HARDENED-MODE.md](docs/HARDENED-MODE.md)). Reports that depend on

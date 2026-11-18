@@ -79,14 +79,15 @@ def test_hook_timeouts_are_seconds():
     budget would turn a slow Telegram round trip into an unreviewed outbound send. Its
     worst case on the Telegram path is about 127 s (getUpdates 5 s, then two request
     attempts of up to two 30 s sendMessage calls each, 1.5 s apart). Since 0.3.7 the web
-    approver may wait up to 600 s for a decision on top of that (guards/web_approval.py,
-    MAX_WAIT; tests/test_web_approver.py pins the relation), so it gets 720 s."""
+    approver may hold the hook for up to 550 s in all (guards/web_approval.py, MAX_TOTAL;
+    tests/test_web_approver.py pins the relation), so it gets 600 s: the value Claude Code
+    documents as the default for command hooks, and the largest this test accepts."""
     cfg = json.loads((ROOT / "hooks" / "hooks.json").read_text())
     budgets = {("approval" if "approval_gate_hook.py" in h["command"] else "check"): h.get("timeout")
                for grp in cfg["hooks"]["PreToolUse"] for h in grp["hooks"]}
     assert set(budgets) == {"approval", "check"}, budgets
     assert isinstance(budgets["check"], int) and 1 <= budgets["check"] <= 60, budgets
-    assert isinstance(budgets["approval"], int) and 700 <= budgets["approval"] <= 900, budgets
+    assert isinstance(budgets["approval"], int) and 130 <= budgets["approval"] <= 600, budgets
 
 
 @pytest.mark.parametrize("tool,tool_input", [

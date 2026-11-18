@@ -211,23 +211,27 @@ It is off unless a config file selects it.
   | Key | Meaning | Default |
   |---|---|---|
   | `GOVERNANCE_APPROVER` | `web` turns the backend on; `telegram` or absent leaves it off; any other value closes the gate | off |
-  | `GOVERNANCE_WEB_APPROVAL_DIR` | absolute path of the approvals directory | `<governance data dir>/approvals` |
+  | `GOVERNANCE_WEB_APPROVAL_DIR` | absolute path of the approvals directory. **Required** with `web`; it is never derived from `GOVERNANCE_DATA_DIR` or `CLAUDE_PLUGIN_DATA`, which a project `env` block can set (the Bulletproof stack uses `/data/approvals`) | none: a config without it closes the gate |
   | `GOVERNANCE_WEB_APPROVER_UIDS` | numeric uids, comma-separated: the only accounts whose decision files count | any account other than the requester |
-  | `GOVERNANCE_WEB_WAIT_SECONDS` | how long the hook waits for a decision, 1 to 600 | 600 |
+  | `GOVERNANCE_WEB_APPROVER_GID` | the approver's numeric group. A request file is group-readable (0640) only when its group is this one | unset: request files are 0600, so name the group the approver reads them through |
+  | `GOVERNANCE_WEB_WAIT_SECONDS` | how long the hook waits for a decision, 1 to 480 | 480 |
 
 - **What happens on an enforced outbound call** — the hook writes
   `<approvals>/requests/<id>.json` (`id`, `created`, `tool`, `summary`, `requester`,
-  `expires`, plus `requester_uid`, `content_sha256`, `version`; mode 0640) and polls
+  `expires`, plus `requester_uid`, `content_sha256`, `version`; mode 0600, or 0640 when
+  the file's group is `GOVERNANCE_WEB_APPROVER_GID`) and polls
   `<approvals>/decisions/<id>.json` until the request expires. A missing or expired
   decision is a deny. Each attempt is a new request with a new id; a decision is never
   reused.
 - **The decision file** — JSON with `id`, `decision` (`approve` or `deny`), `by`,
   `decided` and `request_sha256` (the SHA-256 of the request file's bytes as the approver
   read them). It counts only when: `decisions/` is a real directory owned by another
-  account that the requesting account cannot write; the file is a regular file with one
-  link, owned by another account (one of `GOVERNANCE_WEB_APPROVER_UIDS` when set) and
-  not writable by the requester; `id` is this request's; and `request_sha256` matches the
-  request the hook wrote. Anything else is ignored and recorded, and the wait ends in a
+  account that the requesting account cannot write (checked on the open directory, and
+  the file is opened relative to it); the file is a regular file with one link, owned by
+  another account (one of `GOVERNANCE_WEB_APPROVER_UIDS` when set), not writable by the
+  requester and with no permission bit for other accounts (write it 0640); `id` is this
+  request's; and `request_sha256` matches the request the hook wrote. "The requester"
+  is the hook's uid with every group the account is listed in. Anything else is ignored and recorded, and the wait ends in a
   deny. The hook never creates `decisions/`: the approver's installer does, owned by the
   approver's account.
 - **Telegram as a second approver** — when the Telegram approver is configured too, both
@@ -235,9 +239,13 @@ It is off unless a config file selects it.
   approval. `<approvals>/requests/<id>.result.json` and `<approvals>/requests/audit.jsonl`
   record what each approver said. They are written by the requesting account: an audit
   trail, not evidence.
-- **The hook's time budget** — `hooks/hooks.json` gives the approval hook 720 s. Claude
-  Code lets a tool call go on when a hook is killed by its timeout, so the wait is capped
-  at 600 s in the code and `tests/test_web_approver.py` pins the two numbers together.
+- **The hook's time budget** — `hooks/hooks.json` gives the approval hook 600 s (the
+  value Claude Code documents as the default for command hooks; no larger value is
+  relied on). Claude Code lets a tool call go on when a hook is killed by its timeout,
+  so the hook ends its own wait first: at most 480 s per request and at most 540 s after
+  the gate started on the call, measured on the monotonic clock, with every Telegram
+  check run off the main thread and bounded at 10 s. `tests/test_web_approver.py` pins
+  the numbers together.
 - **Limits** — POSIX and macOS ACLs are not read: do not grant the requesting account an
   ACL on `decisions/`. On a machine with one account nobody else can write a decision,
   so selecting `web` there denies every enforced send. As everywhere in the default tier,

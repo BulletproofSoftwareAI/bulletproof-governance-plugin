@@ -8,7 +8,7 @@
           {
             "type": "command",
             "command": "/bin/bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/approval_gate_run.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/approval_gate_hook.py\"",
-            "timeout": 720
+            "timeout": 600
           },
           {
             "type": "command",

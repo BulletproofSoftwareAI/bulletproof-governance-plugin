@@ -27,6 +27,9 @@ import pytest
 from governance.lib import approval_gates as ag
 
 ROOT = Path(__file__).resolve().parent.parent
+# tests/conftest.py replaces ag._web_backend for every test (no test may reach a web
+# approver configured on the host). The tests of the gate's wiring put the real one back.
+REAL_WEB_BACKEND = ag._web_backend
 WEB = ROOT / "guards" / "web_approval.py"
 HOOK = ROOT / "hooks" / "approval_gate_hook.py"
 GMAIL = "mcp__claude_ai_Gmail__send_message"
@@ -95,9 +98,10 @@ def result_of(cfg):
     return json.loads((cfg.requests / f"{doc['id']}.result.json").read_text())
 
 
-def run(web, cfg, clock, second=None):
+def run(web, cfg, clock, second=None, **kw):
     return web.request_and_wait(cfg, DIGEST, GMAIL, "Gmail send | body=hello",
-                                second=second, clock=clock.now, sleep=clock.sleep)
+                                second=second, clock=clock.now, sleep=clock.sleep,
+                                mono=clock.now, **kw)
 
 
 # --------------------------------------------------------------------------- the request
@@ -111,7 +115,23 @@ def test_request_file_has_the_named_fields(web, cfg):
     assert doc["tool"] == GMAIL and doc["content_sha256"] == DIGEST
     assert doc["created"] == "2027-01-15T08:00:00Z" and doc["expires"] == "2027-01-15T08:00:20Z"
     mode = (cfg.requests / f"{doc['id']}.json").stat().st_mode & 0o777
-    assert mode == 0o640, oct(mode)
+    assert mode == 0o600, "with no approver group configured the request is private"
+
+
+def test_request_is_group_readable_only_for_the_configured_approver_group(web, cfg, tmp_path):
+    """On BSD and macOS a new file takes its directory's group, which may be one every
+    local user is in. 0640 only when the file's group is the approver's."""
+    gid = cfg.base.stat().st_gid
+    theirs = web.Config(cfg.base, wait=20, approver_gid=gid)
+    out = run(web, theirs, Clock())
+    for name in (f"{out['id']}.json", f"{out['id']}.result.json", "audit.jsonl"):
+        assert (cfg.requests / name).stat().st_mode & 0o777 == 0o640, name
+
+    other = web.Config(tmp_path / "other", wait=20, approver_gid=gid + 4242)
+    other.decisions.mkdir(parents=True)
+    out = run(web, other, Clock())
+    for name in (f"{out['id']}.json", f"{out['id']}.result.json", "audit.jsonl"):
+        assert (other.requests / name).stat().st_mode & 0o777 == 0o600, name
 
 
 # --------------------------------------------------------------------------- plan tests
@@ -125,17 +145,21 @@ def test_web_approver_timeout_denies(web, cfg):
     assert clock.t - 1_800_000_000.0 >= 20, "the hook waited until the request expired"
     assert result_of(cfg)["outcome"] == "expired"
 
-    # A decision that arrives after the expiry changes nothing: nobody is waiting for it,
-    # and a new attempt is a new request with a new id.
-    decide(cfg)
-    assert out["approved"] is False
+    # A decision that arrives after the expiry changes nothing: a new attempt is a new
+    # request with a new id, and the stale decision is for the old one.
+    stale = decide(cfg)
+    for f in cfg.requests.glob("*.json"):
+        f.unlink()
+    again = run(web, cfg, Clock())
+    assert again["approved"] is False and again["winner"] == "none"
+    assert again["id"] != out["id"] and stale.name == f"{out['id']}.json"
 
 
 def test_decision_file_from_requester_ignored(web, cfg, monkeypatch):
     """A decision file owned by the requesting user is rejected."""
     # The file check uses the real uid: the decision this test writes is the requester's own.
     monkeypatch.setattr(web, "_ids", lambda: (os.getuid(), {os.getgid()}))
-    monkeypatch.setattr(web, "decisions_dir_problem", lambda _cfg: None)
+    monkeypatch.setattr(web, "_dir_stat_problem", lambda *_a: None)
     clock = Clock()
     clock.on_sleep.append(lambda c: decide(cfg) if c.t - 1_800_000_000.0 < 5 else None)
     out = run(web, cfg, clock)
@@ -301,6 +325,41 @@ def test_hard_linked_decision_is_ignored(web, cfg, tmp_path):
     assert "more than one link" in out["reason"]
 
 
+def test_decision_readable_by_other_accounts_is_ignored(web, cfg):
+    clock = Clock()
+    clock.on_sleep.append(_arrives(cfg, mode=0o644))
+    out = run(web, cfg, clock)
+    assert out["approved"] is False
+    assert "decision file has a permission bit for other accounts" in out["reason"]
+
+
+def test_directory_swapped_after_the_check_is_not_read(web, cfg, tmp_path, monkeypatch):
+    """The decision is opened relative to the directory that was checked, not by path."""
+    clock = Clock()
+    run(web, web.Config(cfg.base, wait=4), clock)          # leaves one request behind
+    doc, sha = the_request(cfg)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / f"{doc['id']}.json").write_text(json.dumps(
+        {"id": doc["id"], "decision": "approve", "by": "x", "request_sha256": sha}))
+    (elsewhere / f"{doc['id']}.json").chmod(0o640)
+    real_open = web.open_decisions_dir
+
+    def swap_after_check(c):
+        fd, why = real_open(c)
+        c.decisions.rename(tmp_path / "moved-away")
+        elsewhere.rename(c.decisions)
+        return fd, why
+    monkeypatch.setattr(web, "open_decisions_dir", swap_after_check)
+    assert web.read_decision(cfg, doc["id"], sha) == (None, "", None)
+
+
+def test_requester_groups_include_every_group_of_the_account(monkeypatch):
+    mod = load_web()
+    monkeypatch.setattr(mod.os, "getgrouplist", lambda _name, _gid: [424242])
+    assert 424242 in mod._ids()[1]
+
+
 def test_decision_writable_by_the_requester_is_ignored(web, cfg, monkeypatch):
     # The requester is in the file's group and the file is group-writable.
     monkeypatch.setattr(web, "_ids", lambda: (os.getuid() + 4242, {os.getgid()}))
@@ -329,7 +388,7 @@ def test_decision_file_of_an_unlisted_account_is_ignored(web, tmp_path, monkeypa
     """The directory passes (stubbed); the file belongs to an account the config does not list."""
     c = web.Config(tmp_path / "a", approver_uids=(os.getuid() + 1,), wait=20)
     c.decisions.mkdir(parents=True)
-    monkeypatch.setattr(web, "decisions_dir_problem", lambda _cfg: None)
+    monkeypatch.setattr(web, "_dir_stat_problem", lambda *_a: None)
     clock = Clock()
     clock.on_sleep.append(_arrives(c))
     out = run(web, c, clock)
@@ -378,14 +437,65 @@ def test_wait_never_exceeds_the_hook_budget(web, cfg):
     out = run(web, web.Config(cfg.base, wait=99999), clock)
     assert out["approved"] is False
     assert clock.t - 1_800_000_000.0 <= web.MAX_WAIT + web.POLL_SECONDS
+    doc, _ = the_request(cfg)
+    assert doc["expires"] == "2027-01-15T08:08:00Z", "the request says when the hook stops waiting"
+    for f in cfg.requests.glob("*.json"):
+        f.unlink()
+
+    # Time the gate already spent on the call comes off the wait.
+    clock = Clock()
+    out = run(web, web.Config(cfg.base, wait=480), clock, started=clock.t - 530)
+    assert out["approved"] is False and "no decision within 10 s" in out["reason"]
+    assert clock.t - 1_800_000_000.0 <= 10 + web.POLL_SECONDS
+    for f in cfg.requests.glob("*.json"):
+        f.unlink()
+    clock = Clock()
+    out = run(web, web.Config(cfg.base, wait=480), clock, started=clock.t - 600)
+    assert out["approved"] is False and "no time left" in out["reason"] and out["id"] == ""
+    assert not list(cfg.requests.glob("*.json")), "no request is shown that nobody will wait for"
 
     hooks = json.loads((ROOT / "hooks" / "hooks.json").read_text())
     budget = [h["timeout"] for grp in hooks["hooks"]["PreToolUse"] for h in grp["hooks"]
               if "approval_gate_hook.py" in h["command"]][0]
-    # Before the wait: one Telegram poll (5 s) and the request to the phone (two sends of
-    # up to 30 s, 1.5 s apart). After it: one acknowledgement (30 s).
-    assert budget >= web.MAX_WAIT + 100, budget
-    assert web.SECOND_APPROVER_MIN_REMAINING >= 35
+    assert budget == web.HOOK_TIMEOUT == 600
+    assert web.MAX_WAIT <= web.MAX_TOTAL
+    assert web.MAX_TOTAL + web.SECOND_APPROVER_BOUND + 30 <= budget
+
+
+def test_clock_set_back_does_not_stretch_the_wait(web, cfg):
+    """The wait is measured on the monotonic clock; the wall clock only dates the files."""
+    mono = Clock()
+
+    class Backwards:
+        t = 1_800_000_000.0
+
+        def now(self):
+            self.t -= 3600
+            return self.t
+    out = web.request_and_wait(cfg, DIGEST, GMAIL, "s", clock=Backwards().now,
+                               sleep=mono.sleep, mono=mono.now)
+    assert out["approved"] is False and "no decision within 20 s" in out["reason"]
+    assert mono.t - 1_800_000_000.0 <= 20 + web.POLL_SECONDS
+
+
+def test_second_approver_that_hangs_cannot_hold_the_hook(web, cfg, monkeypatch):
+    monkeypatch.setattr(web, "SECOND_APPROVER_BOUND", 0.3)
+    monkeypatch.setattr(web, "POLL_SECONDS", 0.05)
+    started = time.time()
+    out = web.request_and_wait(web.Config(cfg.base, wait=2), DIGEST, GMAIL, "s",
+                               second=lambda: time.sleep(60) or (True, "late"),
+                               before_second=lambda: None)
+    assert out["approved"] is False and out["winner"] == "none"
+    assert time.time() - started < 6, "the wait ended on its own deadline"
+
+
+def test_request_to_the_second_approver_runs_before_its_first_check(web, cfg):
+    order = []
+    out = run(web, web.Config(cfg.base, wait=30), Clock(),
+              second=lambda: (order.append("check") or False, "pending"),
+              before_second=lambda: order.append("request"))
+    assert out["approved"] is False
+    assert order[0] == "request" and "check" in order
 
 
 def test_can_write_reads_owner_group_and_other(web):
@@ -428,9 +538,12 @@ def test_real_second_account(tmp_path):
                 raw = reqs[0].read_bytes()
                 doc = json.loads(raw)
                 dec = base / "decisions" / f"{doc['id']}.json"
-                dec.write_text(json.dumps({"id": doc["id"], "decision": "approve", "by": "root",
+                tmp = base / "decisions" / f".{doc['id']}.tmp"
+                tmp.write_text(json.dumps({"id": doc["id"], "decision": "approve", "by": "root",
                                            "request_sha256": hashlib.sha256(raw).hexdigest()}))
-                dec.chmod(0o644)
+                os.chown(tmp, 0, 65534)
+                tmp.chmod(0o640)
+                tmp.rename(dec)
                 return
             time.sleep(0.05)
     t = threading.Thread(target=approve)
@@ -473,29 +586,42 @@ def test_config_that_does_not_select_web_is_off(tmp_path, monkeypatch, text):
 
 
 def test_config_selects_web_with_defaults(tmp_path, monkeypatch):
-    mod, _ = _config(tmp_path, monkeypatch, "GOVERNANCE_APPROVER=web\n")
-    monkeypatch.setenv("GOVERNANCE_DATA_DIR", str(tmp_path / "data"))
+    mod, _ = _config(tmp_path, monkeypatch,
+                     "GOVERNANCE_APPROVER=web\nGOVERNANCE_WEB_APPROVAL_DIR=/data/approvals\n")
     c = mod.load_config()
-    assert c.base == tmp_path / "data" / "approvals"
+    assert str(c.base) == "/data/approvals"
     assert c.requests == c.base / "requests" and c.decisions == c.base / "decisions"
-    assert c.wait == 600 and c.approver_uids == ()
+    assert c.wait == 480 and c.approver_uids == () and c.approver_gid is None
+
+
+def test_approvals_directory_is_never_taken_from_the_environment(tmp_path, monkeypatch):
+    """GOVERNANCE_DATA_DIR and CLAUDE_PLUGIN_DATA can be set by a project `env` block."""
+    monkeypatch.setenv("GOVERNANCE_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("CLAUDE_PLUGIN_DATA", str(tmp_path / "plugin-data"))
+    mod, _ = _config(tmp_path, monkeypatch, "GOVERNANCE_APPROVER=web\n")
+    with pytest.raises(mod.ConfigRefused):
+        mod.load_config()
 
 
 def test_config_values(tmp_path, monkeypatch):
     mod, _ = _config(tmp_path, monkeypatch,
                      'GOVERNANCE_APPROVER="web"\nGOVERNANCE_WEB_APPROVAL_DIR=/data/gov/approvals\n'
-                     "GOVERNANCE_WEB_APPROVER_UIDS=7001, 7002\nGOVERNANCE_WEB_WAIT_SECONDS=45\n")
+                     "GOVERNANCE_WEB_APPROVER_UIDS=7001, 7002\nGOVERNANCE_WEB_WAIT_SECONDS=45\n"
+                     "GOVERNANCE_WEB_APPROVER_GID=7001\n")
     c = mod.load_config()
     assert str(c.base) == "/data/gov/approvals" and c.approver_uids == (7001, 7002) and c.wait == 45
+    assert c.approver_gid == 7001
 
 
 @pytest.mark.parametrize("text", [
     "GOVERNANCE_APPROVER=always-yes\n",
+    "GOVERNANCE_APPROVER=web\n",
     "GOVERNANCE_APPROVER=web\nGOVERNANCE_WEB_APPROVAL_DIR=relative/dir\n",
-    "GOVERNANCE_APPROVER=web\nGOVERNANCE_WEB_APPROVER_UIDS=marc\n",
-    "GOVERNANCE_APPROVER=web\nGOVERNANCE_WEB_WAIT_SECONDS=0\n",
-    "GOVERNANCE_APPROVER=web\nGOVERNANCE_WEB_WAIT_SECONDS=601\n",
-    "GOVERNANCE_APPROVER=web\nGOVERNANCE_WEB_WAIT_SECONDS=ten\n",
+    "GOVERNANCE_APPROVER=web\nGOVERNANCE_WEB_APPROVAL_DIR=/data/approvals\nGOVERNANCE_WEB_APPROVER_UIDS=marc\n",
+    "GOVERNANCE_APPROVER=web\nGOVERNANCE_WEB_APPROVAL_DIR=/data/approvals\nGOVERNANCE_WEB_APPROVER_GID=staff\n",
+    "GOVERNANCE_APPROVER=web\nGOVERNANCE_WEB_APPROVAL_DIR=/data/approvals\nGOVERNANCE_WEB_WAIT_SECONDS=0\n",
+    "GOVERNANCE_APPROVER=web\nGOVERNANCE_WEB_APPROVAL_DIR=/data/approvals\nGOVERNANCE_WEB_WAIT_SECONDS=481\n",
+    "GOVERNANCE_APPROVER=web\nGOVERNANCE_WEB_APPROVAL_DIR=/data/approvals\nGOVERNANCE_WEB_WAIT_SECONDS=ten\n",
 ])
 def test_bad_config_value_fails_closed(tmp_path, monkeypatch, text):
     mod, _ = _config(tmp_path, monkeypatch, text)
@@ -504,13 +630,14 @@ def test_bad_config_value_fails_closed(tmp_path, monkeypatch, text):
 
 
 def test_group_writable_config_is_refused(tmp_path, monkeypatch):
-    mod, _ = _config(tmp_path, monkeypatch, "GOVERNANCE_APPROVER=web\n", mode=0o664)
+    mod, _ = _config(tmp_path, monkeypatch, "GOVERNANCE_APPROVER=web\nGOVERNANCE_WEB_APPROVAL_DIR=/data/approvals\n", mode=0o664)
     with pytest.raises(mod.ConfigRefused):
         mod.load_config()
 
 
 def test_symlinked_config_is_refused(tmp_path, monkeypatch):
-    mod, f = _config(tmp_path, monkeypatch, "GOVERNANCE_APPROVER=web\n")
+    mod, f = _config(tmp_path, monkeypatch, "GOVERNANCE_APPROVER=web\nGOVERNANCE_WEB_APPROVAL_DIR=/data/approvals\n")
+    assert mod.load_config().wait == 480, "precondition: the same file is accepted when real"
     real = f.with_name("real.env")
     f.rename(real)
     f.symlink_to(real)
@@ -523,7 +650,7 @@ def test_root_config_wins_and_must_be_root_owned(tmp_path, monkeypatch):
     the gate (it does not fall back to the user file)."""
     if os.getuid() == 0:
         pytest.skip("as root the file would be root-owned")
-    mod, _ = _config(tmp_path, monkeypatch, "GOVERNANCE_APPROVER=web\n")
+    mod, _ = _config(tmp_path, monkeypatch, "GOVERNANCE_APPROVER=web\nGOVERNANCE_WEB_APPROVAL_DIR=/data/approvals\n")
     rootish = tmp_path / "rootdir" / "governance-approver.env"
     rootish.parent.mkdir()
     rootish.write_text("GOVERNANCE_APPROVER=telegram\n")
@@ -570,6 +697,7 @@ def _gate(monkeypatch, tmp_path, wait=2, tg=None, requester_is_other=True):
     c = mod.Config(tmp_path / "approvals", wait=wait)
     c.decisions.mkdir(parents=True)
     monkeypatch.setattr(mod, "load_config", lambda: c)
+    monkeypatch.setattr(ag, "_web_backend", REAL_WEB_BACKEND)
     monkeypatch.setattr(ag, "_load_web", lambda: mod)
     monkeypatch.setattr(ag, "APPROVAL_DIR", tmp_path / "receipts")
     tg = tg or _Tg(configured=False)
@@ -585,9 +713,11 @@ def _decide_when_asked(c, decision):
             if reqs:
                 raw = reqs[0].read_bytes()
                 doc = json.loads(raw)
-                p = c.decisions / f"{doc['id']}.json"
-                p.write_text(json.dumps({"id": doc["id"], "decision": decision, "by": "marc",
-                                         "request_sha256": hashlib.sha256(raw).hexdigest()}))
+                tmp = c.decisions / f".{doc['id']}.tmp"
+                tmp.write_text(json.dumps({"id": doc["id"], "decision": decision, "by": "marc",
+                                           "request_sha256": hashlib.sha256(raw).hexdigest()}))
+                tmp.chmod(0o640)
+                tmp.rename(c.decisions / f"{doc['id']}.json")
                 return
             time.sleep(0.02)
     t = threading.Thread(target=worker)
@@ -649,16 +779,27 @@ def test_refused_config_fails_closed(monkeypatch, tmp_path):
     def refuse():
         raise mod.ConfigRefused("approver config refused: test")
     monkeypatch.setattr(mod, "load_config", refuse)
+    monkeypatch.setattr(ag, "_web_backend", REAL_WEB_BACKEND)
     monkeypatch.setattr(ag, "_load_web", lambda: mod)
     r = ag.evaluate(GMAIL, {"body": "x"})
     assert r["decision"] == "deny" and "FAILED CLOSED" in r["reason"]
 
 
+def test_the_suite_never_reaches_a_web_approver_configured_on_the_host():
+    """tests/conftest.py: without it, a host whose approver config selects `web` would get
+    a real request in its "Needs you" list, and a wait of minutes, from every test that
+    calls the real evaluate()."""
+    assert ag._web_backend is not REAL_WEB_BACKEND and ag._web_backend() is None
+    assert os.environ["GOVERNANCE_APPROVER_ENV"].startswith("/nonexistent/")
+
+
 def test_without_a_config_the_gate_is_the_telegram_gate(monkeypatch, tmp_path):
     """No approver config file: nothing about the gate changes."""
     monkeypatch.setenv("GOVERNANCE_APPROVER_ENV", str(tmp_path / "absent.env"))
-    if os.path.lexists("/usr/local/governance-lib/governance-approver.env"):
-        pytest.skip("this host has a root-tier approver config")
+    mod = load_web()
+    monkeypatch.setattr(mod, "ROOT_CONFIG", tmp_path / "no-root-config.env")
+    monkeypatch.setattr(ag, "_web_backend", REAL_WEB_BACKEND)
+    monkeypatch.setattr(ag, "_load_web", lambda: mod)
     tg = _Tg(configured=True)
     monkeypatch.setattr(ag, "_load_telegram", lambda: tg)
     r = ag.evaluate(GMAIL, {"body": "x"})
@@ -669,6 +810,7 @@ def test_without_a_config_the_gate_is_the_telegram_gate(monkeypatch, tmp_path):
 def test_unloadable_web_module_leaves_the_telegram_gate(monkeypatch):
     def boom():
         raise OSError("web_approval.py is gone")
+    monkeypatch.setattr(ag, "_web_backend", REAL_WEB_BACKEND)
     monkeypatch.setattr(ag, "_load_web", boom)
     tg = _Tg(configured=True)
     monkeypatch.setattr(ag, "_load_telegram", lambda: tg)
@@ -677,8 +819,15 @@ def test_unloadable_web_module_leaves_the_telegram_gate(monkeypatch):
     assert ag.evaluate(GMAIL, {"body": "x"})["decision"] == "allow"
 
 
-def test_web_module_is_never_taken_from_a_user_writable_directory():
-    assert ag._web_approver_path() == WEB or ag.SHARED_SURFACE_TRUSTED
+def test_web_module_is_never_taken_from_a_user_writable_directory(tmp_path, monkeypatch):
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    (shared / "web_approval.py").write_text("raise SystemExit('planted')\n")
+    monkeypatch.setattr(ag, "_SHARED_SURFACE", shared)
+    monkeypatch.setattr(ag, "SHARED_SURFACE_TRUSTED", False)
+    assert ag._web_approver_path() == WEB, "an installed copy in an untrusted directory is not used"
+    monkeypatch.setattr(ag, "SHARED_SURFACE_TRUSTED", True)
+    assert ag._web_approver_path() == shared / "web_approval.py"
 
 
 # --------------------------------------------------------------------------- the hook

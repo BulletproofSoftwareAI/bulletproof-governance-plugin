@@ -15,26 +15,31 @@ Tests: `tests/test_web_approver.py`.
 - **`web` approver backend (`guards/web_approval.py`).** On an enforced outbound call
   the approval hook writes `<governance data dir>/approvals/requests/<id>.json` (`id`,
   `created`, `tool`, `summary`, `requester`, `expires`) and polls
-  `approvals/decisions/<id>.json` until the request expires (default and maximum 600 s).
+  `approvals/decisions/<id>.json` until the request expires (default and maximum 480 s).
   A missing or expired decision is a deny. A decision counts only from a file another
-  account owns, in a directory the requesting account cannot write, bound to the
-  request's id and to the SHA-256 of the request text; a decision file owned by the
-  requesting account is ignored and recorded. Telegram stays an optional second approver:
+  account owns (no permission bit for "other"), in a directory the requesting account
+  cannot write, bound to the request's id and to the SHA-256 of the request text; a
+  decision file owned by the requesting account is ignored and recorded. Request files
+  are 0600, or 0640 when their group is the configured approver group. Telegram stays an optional second approver:
   the first decision wins (at the same check a web deny wins), and what each approver
   said is written to `requests/<id>.result.json` and `requests/audit.jsonl`.
 - **The backend is selected by a file, never by the environment:**
   `/usr/local/governance-lib/governance-approver.env` (root-owned, and then the only file
-  read) or `~/.claude/state/governance-approver.env`. Keys and rules:
-  docs/CONFIGURATION.md, "The `web` approver".
+  read) or `~/.claude/state/governance-approver.env`. The approvals directory is a key in
+  that file (`GOVERNANCE_WEB_APPROVAL_DIR`, required), never derived from an environment
+  variable. Keys and rules: docs/CONFIGURATION.md, "The `web` approver".
 - The approval hook returns a one-line `systemMessage` with the outcome of a web request.
 - The hook's self-protection also refuses a shell or editor write that names an
   `approvals/decisions` path.
 
 ### Changed
-- **`hooks/hooks.json`: the approval hook's timeout is 720 s (was 180 s).** The web
-  approver may wait 600 s; a hook killed by its timeout lets the call go on, so the
-  budget must be the larger number. The Telegram path is unchanged and still answers in
-  one poll.
+- **`hooks/hooks.json`: the approval hook's timeout is 600 s (was 180 s).** The web
+  approver holds the hook for at most 550 s (a wait of at most 480 s per request); a hook
+  killed by its timeout lets the call go on, so the budget must be the larger number.
+  600 s is the value Claude Code documents as the default for command hooks. The
+  Telegram path is unchanged and still answers in one poll.
+- `tests/conftest.py` keeps the whole suite away from a web approver configured on the
+  host, as it already does for the Telegram approver.
 
 ### Upgrade notes
 - Nothing changes until an approver config file exists. Not verified on a real second

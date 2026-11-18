@@ -14,16 +14,20 @@ WHAT IT IS FOR
 
         <approvals>/decisions/<id>.json   id, decision, by, decided, request_sha256
 
-    until the request expires (default 600 s). Missing or expired means DENY.
+    until the request expires (default and maximum 480 s). Missing or expired means DENY.
 
 THE TRUST ANCHOR IS THE OWNER OF THE DECISION FILE
     The agent shares the requester's uid, so nothing the requester can write is evidence.
     A decision counts only when ALL of these hold:
       - `decisions/` is a real directory (no symlink), owned by an account other than the
-        requester, and the requester cannot write it (owner, group and other bits);
+        requester, and the requester cannot write it (owner, group and other bits). It is
+        opened once (O_DIRECTORY|O_NOFOLLOW), checked on that descriptor, and the
+        decision is opened relative to it, so a directory swapped in afterwards is never
+        the one that was checked;
       - the decision is a regular file, opened with O_NOFOLLOW, with one link, owned by
         an account other than the requester (and, when the config lists approver uids,
-        by one of them), and not writable by the requester;
+        by one of them), not writable by the requester and with no permission bit for
+        "other";
       - its `id` is this request's id and its `request_sha256` is the SHA-256 of the
         exact request bytes this process wrote. An old decision renamed onto a new id
         fails the first; a request file rewritten after the hook wrote it (to show the
@@ -50,9 +54,13 @@ WHICH BACKEND IS ON IS DECIDED BY A FILE, NEVER BY THE ENVIRONMENT
 
     Keys:
         GOVERNANCE_APPROVER=web                  turns this backend on
-        GOVERNANCE_WEB_APPROVAL_DIR=/abs/path    default <governance data dir>/approvals
+        GOVERNANCE_WEB_APPROVAL_DIR=/abs/path    REQUIRED with web: the approvals directory
+                                                 (never derived from an environment variable)
         GOVERNANCE_WEB_APPROVER_UIDS=7001,7002   optional: the only accepted decision owners
-        GOVERNANCE_WEB_WAIT_SECONDS=600          1 to 600
+        GOVERNANCE_WEB_APPROVER_GID=7001         optional: the approver's group. A request
+                                                 file is group-readable (0640) only when its
+                                                 group is this one; otherwise it is 0600
+        GOVERNANCE_WEB_WAIT_SECONDS=480          1 to 480
 
 TELEGRAM STAYS AN OPTIONAL SECOND APPROVER
     When the Telegram approver is configured too, both are asked. The first decision
@@ -70,6 +78,7 @@ import json
 import os
 import secrets
 import stat
+import threading
 import time
 from pathlib import Path
 
@@ -82,16 +91,23 @@ USER_CONFIG = Path(os.environ.get(
 _CONFIG_READ_CAP = 64 * 1024
 _DECISION_READ_CAP = 64 * 1024
 
-# The longest the hook may wait. hooks/hooks.json gives the approval hook MAX_WAIT plus a
-# margin (tests/test_web_approver.py pins the relation): a hook killed by its timeout
-# emits nothing, and nothing means ALLOW, so the wait must always end first.
-MAX_WAIT = 600
-DEFAULT_WAIT = 600
+# A hook killed by its timeout emits nothing, and nothing means ALLOW, so everything the
+# approval hook does must end before the timeout in hooks/hooks.json. That timeout is 600 s:
+# the value Claude Code documents as the default for command hooks, and the largest this
+# repository relies on (no larger value is documented as honoured). The budget, measured
+# on the monotonic clock from the moment the gate started on the call:
+#   MAX_TOTAL                  540 s  the wait ends here whatever the request's expiry says
+#   + SECOND_APPROVER_BOUND     10 s  a second-approver check still in flight at the end
+#   = 550 s, 50 s inside the timeout. tests/test_web_approver.py pins the relation.
+HOOK_TIMEOUT = 600
+MAX_TOTAL = 540.0
+MAX_WAIT = 480
+DEFAULT_WAIT = 480
 POLL_SECONDS = 2.0
 SECOND_APPROVER_EVERY = 5.0
-# A second-approver check is started only with this much of the wait left: one Telegram
-# poll is bounded at 5 s and its acknowledgement at 30 s.
-SECOND_APPROVER_MIN_REMAINING = 40.0
+# One second-approver check may take this long; a check that has not answered by then is
+# left behind (its thread is a daemon) and counts as "no decision".
+SECOND_APPROVER_BOUND = 10.0
 
 DECISIONS = ("approve", "deny")
 
@@ -105,10 +121,11 @@ class ConfigRefused(Exception):
 
 
 class Config:
-    def __init__(self, base, approver_uids=(), wait=DEFAULT_WAIT):
+    def __init__(self, base, approver_uids=(), wait=DEFAULT_WAIT, approver_gid=None):
         self.base = Path(base)
         self.approver_uids = tuple(approver_uids)
         self.wait = int(wait)
+        self.approver_gid = approver_gid
 
     @property
     def requests(self) -> Path:
@@ -120,13 +137,22 @@ class Config:
 
 
 def _ids() -> tuple:
-    """(uid, set of gids) of this process: the requester. Tests replace this."""
-    gids = {os.getegid()}
+    """(uid, set of gids) of the requester: this process, plus every group the account is
+    listed in (a group the process does not hold now can be taken with newgrp or sg).
+    Tests replace this."""
+    uid = os.geteuid()
+    gids = {os.getegid(), os.getgid()}
     try:
         gids.update(os.getgroups())
     except OSError:
         pass
-    return os.geteuid(), gids
+    try:
+        import pwd  # noqa: PLC0415
+        pw = pwd.getpwuid(uid)
+        gids.update(os.getgrouplist(pw.pw_name, pw.pw_gid))
+    except Exception:  # noqa: BLE001
+        pass
+    return uid, gids
 
 
 def _can_write(st, uid: int, gids) -> bool:
@@ -189,19 +215,6 @@ def config_source() -> tuple:
     return USER_CONFIG, (0, os.getuid())
 
 
-def _default_base() -> Path:
-    """<governance data dir>/approvals, by the order of governance/lib/paths.py."""
-    env = os.environ.get("GOVERNANCE_DATA_DIR") or os.environ.get("CLAUDE_PLUGIN_DATA")
-    if env:
-        return Path(env) / "approvals"
-    import sys  # noqa: PLC0415
-    root = Path(__file__).resolve().parents[1]
-    if str(root) not in sys.path:
-        sys.path.insert(0, str(root))
-    from governance.lib import paths  # noqa: PLC0415
-    return paths.data_dir() / "approvals"
-
-
 def load_config() -> Config:
     """The web backend's settings. NotConfigured: off. ConfigRefused: fail closed."""
     path, uids = config_source()
@@ -221,13 +234,12 @@ def load_config() -> Config:
         raise ConfigRefused(f"approver config refused: GOVERNANCE_APPROVER={backend!r} "
                             "(expected web or telegram)")
     base = values.get("GOVERNANCE_WEB_APPROVAL_DIR", "")
-    if base:
-        if not os.path.isabs(base):
-            raise ConfigRefused("approver config refused: GOVERNANCE_WEB_APPROVAL_DIR "
-                                "must be an absolute path")
-        base_path = Path(base)
-    else:
-        base_path = _default_base()
+    if not base or not os.path.isabs(base):
+        # Never derived from GOVERNANCE_DATA_DIR or CLAUDE_PLUGIN_DATA: a project `env`
+        # block can set both, and the governance data directory is private to one account.
+        raise ConfigRefused("approver config refused: GOVERNANCE_WEB_APPROVAL_DIR must be "
+                            "set to an absolute path when GOVERNANCE_APPROVER=web")
+    base_path = Path(base)
     approver_uids = []
     for part in values.get("GOVERNANCE_WEB_APPROVER_UIDS", "").split(","):
         part = part.strip()
@@ -237,11 +249,16 @@ def load_config() -> Config:
             raise ConfigRefused("approver config refused: GOVERNANCE_WEB_APPROVER_UIDS "
                                 "must be numeric uids separated by commas")
         approver_uids.append(int(part))
+    gid_raw = values.get("GOVERNANCE_WEB_APPROVER_GID", "")
+    if gid_raw and not gid_raw.isdigit():
+        raise ConfigRefused("approver config refused: GOVERNANCE_WEB_APPROVER_GID must be "
+                            "a numeric gid")
     wait_raw = values.get("GOVERNANCE_WEB_WAIT_SECONDS", "") or str(DEFAULT_WAIT)
     if not wait_raw.isdigit() or not 1 <= int(wait_raw) <= MAX_WAIT:
         raise ConfigRefused("approver config refused: GOVERNANCE_WEB_WAIT_SECONDS must be "
                             f"a whole number from 1 to {MAX_WAIT}")
-    return Config(base_path, approver_uids, int(wait_raw))
+    return Config(base_path, approver_uids, int(wait_raw),
+                  int(gid_raw) if gid_raw else None)
 
 
 # --------------------------------------------------------------------------- files
@@ -258,18 +275,7 @@ def _requester_name(uid: int) -> str:
         return str(uid)
 
 
-def decisions_dir_problem(cfg: Config):
-    """None when decisions/ can hold evidence; otherwise why it cannot."""
-    uid, gids = _ids()
-    if uid == 0:
-        return "the hook runs as root, which can write any decision file"
-    d = str(cfg.decisions)
-    try:
-        st = os.lstat(d)
-    except OSError:
-        return f"{d} does not exist (the approver's installer creates it)"
-    if stat.S_ISLNK(st.st_mode):
-        return f"{d} is a symlink"
+def _dir_stat_problem(st, d: str, cfg: Config, uid: int, gids):
     if not stat.S_ISDIR(st.st_mode):
         return f"{d} is not a directory"
     if st.st_uid == uid:
@@ -279,6 +285,56 @@ def decisions_dir_problem(cfg: Config):
     if _can_write(st, uid, gids):
         return f"{d} is writable by the requesting account"
     return None
+
+
+def open_decisions_dir(cfg: Config) -> tuple:
+    """(descriptor, None) for a decisions/ that can hold evidence, else (None, why).
+
+    The checks run on the open descriptor, and decisions are then opened relative to it:
+    whatever is renamed into place afterwards is not the directory that was checked.
+    The caller closes the descriptor."""
+    uid, gids = _ids()
+    if uid == 0:
+        return None, "the hook runs as root, which can write any decision file"
+    d = str(cfg.decisions)
+    try:
+        st = os.lstat(d)
+    except OSError:
+        return None, f"{d} does not exist (the approver's installer creates it)"
+    if stat.S_ISLNK(st.st_mode):
+        return None, f"{d} is a symlink"
+    if not stat.S_ISDIR(st.st_mode):
+        return None, f"{d} is not a directory"
+    try:
+        fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as exc:
+        return None, f"{d} cannot be opened ({type(exc).__name__})"
+    why = _dir_stat_problem(os.fstat(fd), d, cfg, uid, gids)
+    if why:
+        os.close(fd)
+        return None, why
+    return fd, None
+
+
+def decisions_dir_problem(cfg: Config):
+    """None when decisions/ can hold evidence; otherwise why it cannot."""
+    fd, why = open_decisions_dir(cfg)
+    if fd is not None:
+        os.close(fd)
+    return why
+
+
+def _write_private(cfg: Config, path: Path, data: bytes, flags: int) -> None:
+    """Write a request-side file: 0600, or 0640 when its group is the configured
+    approver group (on BSD and macOS a new file takes its directory's group, which may
+    be a group every local user is in)."""
+    fd = os.open(str(path), flags | os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        os.write(fd, data)
+        shared = cfg.approver_gid is not None and os.fstat(fd).st_gid == cfg.approver_gid
+        os.fchmod(fd, 0o640 if shared else 0o600)
+    finally:
+        os.close(fd)
 
 
 def write_request(cfg: Config, digest: str, tool: str, summary: str, now: float) -> tuple:
@@ -300,12 +356,7 @@ def write_request(cfg: Config, digest: str, tool: str, summary: str, now: float)
     data = (json.dumps(doc, indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8")
     os.makedirs(str(cfg.requests), mode=0o750, exist_ok=True)
     tmp = cfg.requests / f".{rid}.tmp"
-    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o640)
-    try:
-        os.write(fd, data)
-        os.fchmod(fd, 0o640)   # the approver reads it through the group; umask must not hide it
-    finally:
-        os.close(fd)
+    _write_private(cfg, tmp, data, os.O_EXCL)
     os.replace(str(tmp), str(cfg.requests / f"{rid}.json"))
     return rid, hashlib.sha256(data).hexdigest(), expires
 
@@ -316,16 +367,17 @@ def read_decision(cfg: Config, rid: str, request_sha256: str) -> tuple:
     None with problem None: no decision file yet. None with a problem: a file is there
     and was refused; it is never evidence."""
     uid, gids = _ids()
-    why = decisions_dir_problem(cfg)
+    dfd, why = open_decisions_dir(cfg)
     if why:
         return None, "", why
-    path = str(cfg.decisions / f"{rid}.json")
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        fd = os.open(f"{rid}.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
     except FileNotFoundError:
         return None, "", None
     except OSError as exc:
         return None, "", f"decision file cannot be opened ({type(exc).__name__})"
+    finally:
+        os.close(dfd)
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
@@ -338,6 +390,8 @@ def read_decision(cfg: Config, rid: str, request_sha256: str) -> tuple:
             return None, "", f"decision file is owned by uid {st.st_uid}, not a configured approver"
         if _can_write(st, uid, gids):
             return None, "", "decision file is writable by the requesting account"
+        if st.st_mode & stat.S_IRWXO:
+            return None, "", "decision file has a permission bit for other accounts"
         if st.st_size > _DECISION_READ_CAP:
             return None, "", "decision file is too large"
         raw = os.read(fd, _DECISION_READ_CAP + 1)
@@ -366,38 +420,77 @@ def _append_audit(cfg: Config, rid: str, record: dict) -> None:
     try:
         data = json.dumps(record, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
         tmp = cfg.requests / f".{rid}.result.tmp"
-        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o640)
-        try:
-            os.write(fd, data.encode("utf-8"))
-            os.fchmod(fd, 0o640)
-        finally:
-            os.close(fd)
+        _write_private(cfg, tmp, data.encode("utf-8"), os.O_TRUNC)
         os.replace(str(tmp), str(cfg.requests / f"{rid}.result.json"))
     except OSError:
         pass
     try:
-        fd = os.open(str(cfg.requests / "audit.jsonl"),
-                     os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o640)
-        try:
-            os.write(fd, (json.dumps(record, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8"))
-        finally:
-            os.close(fd)
+        line = json.dumps(record, sort_keys=True, ensure_ascii=False) + "\n"
+        _write_private(cfg, cfg.requests / "audit.jsonl", line.encode("utf-8"), os.O_APPEND)
     except OSError:
         pass
 
 
 # --------------------------------------------------------------------------- the wait
 
+class _Bounded:
+    """Run the second approver's check off the main thread, so that a check which hangs
+    (a name lookup has no timeout) cannot hold the hook past its budget. One check at a
+    time: while one is in flight no other is started."""
+
+    def __init__(self, fn):
+        self.fn = fn
+        self.thread = None
+        self.box = None
+
+    def busy(self) -> bool:
+        return self.thread is not None and self.thread.is_alive()
+
+    def start(self) -> None:
+        box = {}
+
+        def run():
+            try:
+                ok, why = self.fn()
+                box["answer"] = (ok is True, str(why)[:200])
+            except Exception as exc:  # noqa: BLE001
+                box["answer"] = (False, f"check failed ({type(exc).__name__})")
+        self.box = box
+        self.thread = threading.Thread(target=run, daemon=True)
+        self.thread.start()
+
+    def take(self, wait: float = 0.0):
+        """The finished check's (approved, reason), once; None while there is none."""
+        if self.thread is None:
+            return None
+        self.thread.join(max(0.0, wait))
+        if self.thread.is_alive():
+            return None
+        self.thread = None
+        return self.box.get("answer", (False, "check failed"))
+
+
 def request_and_wait(cfg: Config, digest: str, tool: str, summary: str,
-                     second=None, clock=time.time, sleep=time.sleep) -> dict:
+                     second=None, clock=time.time, sleep=time.sleep,
+                     mono=time.monotonic, started=None, before_second=None) -> dict:
     """Ask the web approver, and the optional second approver, and wait for the first.
 
-    `second` is None or a callable returning (approved: bool, reason: str); it is polled
-    every SECOND_APPROVER_EVERY seconds and may raise (recorded, never an approval).
+    `second` is None or a callable returning (approved: bool, reason: str); it is checked
+    every SECOND_APPROVER_EVERY seconds, one check at a time, each bounded by
+    SECOND_APPROVER_BOUND, and may raise (recorded, never an approval). `before_second`
+    is None or a callable run once, off the main thread, before the first check (the
+    request to the second approver's phone).
+
+    `started` is the monotonic time at which the gate began work on this call; the wait
+    ends MAX_TOTAL seconds after it at the latest, whatever the request's expiry says.
+    `clock` gives the wall-clock time written into the files; the wait itself is measured
+    with `mono`, so a clock that is set back cannot stretch it.
 
     Returns {"approved": bool, "winner": "web"|"telegram"|"none", "by": str, "id": str,
     "reason": str, "approvers": {...}}. Every failure is a deny.
     """
+    t0 = mono()
+    started = t0 if started is None else started
     start = clock()
     approvers = {
         "web": {"state": "pending", "detail": ""},
@@ -411,17 +504,27 @@ def request_and_wait(cfg: Config, digest: str, tool: str, summary: str,
         approvers["web"] = {"state": "unavailable", "detail": why}
         out["reason"] = f"web approver unavailable: {why}"
         return out
+    deadline = min(t0 + min(cfg.wait, MAX_WAIT), started + MAX_TOTAL)
+    if deadline - t0 < 1.0:
+        approvers["web"] = {"state": "unavailable", "detail": "no time left in the hook's budget"}
+        out["reason"] = "web approver unavailable: no time left in the hook's budget"
+        return out
+    cfg_now = Config(cfg.base, cfg.approver_uids, max(1, int(deadline - t0)), cfg.approver_gid)
     try:
-        rid, req_sha, expires = write_request(cfg, digest, tool, summary, start)
+        rid, req_sha, _expires = write_request(cfg_now, digest, tool, summary, start)
     except OSError as exc:
         approvers["web"] = {"state": "unavailable",
                             "detail": f"request not written ({type(exc).__name__})"}
         out["reason"] = f"web approver unavailable: the request could not be written ({type(exc).__name__})"
         return out
     out["id"] = rid
-    deadline = min(expires, start + MAX_WAIT)
-    next_second = start
     ignored = []
+    checker = _Bounded(second) if second else None
+    prelude = None
+    if second and before_second:
+        prelude = threading.Thread(target=lambda: _quiet(before_second), daemon=True)
+        prelude.start()
+    next_second = t0
 
     def finish(approved, winner, by, reason):
         out.update(approved=approved, winner=winner, by=by, reason=reason)
@@ -434,7 +537,7 @@ def request_and_wait(cfg: Config, digest: str, tool: str, summary: str,
         return out
 
     while True:
-        now = clock()
+        now = mono()
         decision, by, problem = read_decision(cfg, rid, req_sha)
         if problem and problem not in ignored:
             ignored.append(problem)
@@ -443,15 +546,18 @@ def request_and_wait(cfg: Config, digest: str, tool: str, summary: str,
                                 "detail": by}
 
         tg_ok = False
-        if second and now >= next_second and deadline - now >= SECOND_APPROVER_MIN_REMAINING:
-            next_second = now + SECOND_APPROVER_EVERY
-            try:
-                tg_ok, tg_why = second()
-                tg_ok = tg_ok is True
-            except Exception as exc:  # noqa: BLE001
-                tg_ok, tg_why = False, f"check failed ({type(exc).__name__})"
-            approvers["telegram"] = {"state": "approved" if tg_ok else "pending",
-                                     "detail": str(tg_why)[:200]}
+        if checker is not None and not (prelude is not None and prelude.is_alive()):
+            if not checker.busy() and checker.thread is None and now >= next_second \
+                    and deadline - now > SECOND_APPROVER_BOUND:
+                next_second = now + SECOND_APPROVER_EVERY
+                checker.start()
+            # A decision already read ends the wait now; give a check that is in flight a
+            # moment to land so that both approvers' answers are recorded.
+            answer = checker.take(wait=1.0 if decision else 0.05)
+            if answer is not None:
+                tg_ok, tg_why = answer
+                approvers["telegram"] = {"state": "approved" if tg_ok else "pending",
+                                         "detail": tg_why}
 
         if decision == "deny":
             return finish(False, "web", by, f"denied in the web home by {by}")
@@ -460,11 +566,23 @@ def request_and_wait(cfg: Config, digest: str, tool: str, summary: str,
         if tg_ok:
             return finish(True, "telegram", "telegram", approvers["telegram"]["detail"])
 
-        if clock() >= deadline:
+        if mono() >= deadline:
+            if checker is not None and checker.thread is not None:
+                answer = checker.take(wait=SECOND_APPROVER_BOUND)
+                if answer is not None and answer[0]:
+                    approvers["telegram"] = {"state": "approved", "detail": answer[1]}
+                    return finish(True, "telegram", "telegram", answer[1])
             if approvers["web"]["state"] == "pending" and ignored:
                 approvers["web"]["detail"] = "ignored: " + "; ".join(ignored)
-            waited = int(deadline - start)
+            waited = int(deadline - t0)
             return finish(False, "none", "",
                           f"no decision within {waited} s"
                           + (f" (ignored: {'; '.join(ignored)})" if ignored else ""))
-        sleep(max(0.0, min(POLL_SECONDS, deadline - clock())))
+        sleep(max(0.0, min(POLL_SECONDS, deadline - mono())))
+
+
+def _quiet(fn) -> None:
+    try:
+        fn()
+    except Exception:  # noqa: BLE001
+        pass

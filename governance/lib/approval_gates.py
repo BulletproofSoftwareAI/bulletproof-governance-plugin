@@ -446,18 +446,20 @@ def _web_backend():
 
 
 def _web_round(web, cfg, tool_name: str, tool_input: dict, digest: str,
-               telegram_configured: bool) -> dict:
+               telegram_configured: bool, started: float) -> dict:
     """One request to the web approver, with Telegram as the optional second approver.
-    Blocks until the first decision or the request's expiry. Returns evaluate()'s dict."""
+    Blocks until the first decision or the request's expiry. Returns evaluate()'s dict.
+
+    `started` is the monotonic time at which evaluate() began: the wait is cut so that the
+    whole hook ends inside its timeout (guards/web_approval.py, HOOK_TIMEOUT). The request
+    to the operator's phone and every Telegram check run off the main thread, bounded."""
     preview = payload_preview(tool_name, tool_input)
-    second = None
+    second = before = None
     if telegram_configured:
-        try:
-            _load_telegram().ensure_requested(digest, preview)
-        except Exception:  # noqa: BLE001
-            pass
         second = lambda: _telegram_check(digest)[:2]  # noqa: E731
-    out = web.request_and_wait(cfg, digest, tool_name, preview, second=second)
+        before = lambda: _load_telegram().ensure_requested(digest, preview)  # noqa: E731
+    out = web.request_and_wait(cfg, digest, tool_name, preview, second=second,
+                               started=started, before_second=before)
     rid = out.get("id") or "(none)"
     if out.get("approved") is True:
         try:
@@ -505,6 +507,7 @@ def evaluate(tool_name: str, tool_input: dict, gated_skill: bool = False) -> dic
     Fails CLOSED: any internal error becomes a deny, because the alternative is
     transmitting unreviewed content.
     """
+    started = time.monotonic()
     try:
         if not is_outbound(tool_name, tool_input):
             return {"decision": "allow", "reason": "not an outbound transmission",
@@ -551,7 +554,7 @@ def evaluate(tool_name: str, tool_input: dict, gated_skill: bool = False) -> dic
         backend = _web_backend()
         if backend is not None:
             return _web_round(backend[0], backend[1], tool_name, tool_input, digest,
-                              tg_configured)
+                              tg_configured, started)
 
         # Put the request on the operator's phone so the block is actionable rather than a
         # wall. Sending a request approves nothing; it only shows them the hash and

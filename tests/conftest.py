@@ -73,6 +73,14 @@ def _no_live_approval_channel(monkeypatch):
     """
     monkeypatch.setattr(_ag, "_load_telegram", OfflineTelegram, raising=True)
     monkeypatch.setenv("GOVERNANCE_APPROVAL_BOT_ENV", "/nonexistent/offline-tests.env")
+    # The web approver (0.3.7) is selected by a config file on the host. On a host that
+    # has one (the Bulletproof workspace image ships a root-owned one) every test that
+    # calls the real evaluate() would write a real request into the operator's "Needs
+    # you" list and block for minutes. Layer 1: the gate sees no web backend at all.
+    # Layer 2: a test that loads guards/web_approval.py itself finds no user-tier config.
+    # Tests of the backend install their own, later, and win.
+    monkeypatch.setattr(_ag, "_web_backend", lambda: None, raising=True)
+    monkeypatch.setenv("GOVERNANCE_APPROVER_ENV", "/nonexistent/offline-tests-approver.env")
 
 
 @pytest.fixture(autouse=True)
