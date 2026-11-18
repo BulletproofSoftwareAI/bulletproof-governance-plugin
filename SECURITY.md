@@ -72,7 +72,25 @@ What the default tier does guarantee since the 2026-11-10 review fixes:
   every Telegram call and every write under `requests/` is bounded. Still unbounded on a
   Telegram-only install: the Telegram approver's own state files under `~/.claude/state`
   (`guards/telegram_approval.py` reads them with a plain open), which the session's
-  account can replace.
+  account can replace. Since 0.3.7 the hook also has a watchdog
+  (`hooks/approval_gate_hook.py`, `EVALUATE_BUDGET_S` 570 s): an evaluation that has not
+  finished by then, whatever step it is in, is answered with a deny before the 600 s
+  timeout, so an unbounded step costs the operator a retry, not the gate. A payload file
+  is hashed up to the size it had at open (at most 64 MiB); a larger file, or one that
+  grows or shrinks while it is read, is an unreadable payload (a deny).
+- Known limitations of 0.3.7, accepted after the fix-confirmation review (2026-11-18):
+  (a) on the user tier the web approver's config may be owned by the session's account,
+  so the agent can choose the approvals directory and the approver uids there; a file
+  system that reports a foreign owner it does not enforce (a user-mounted FUSE file
+  system) would then pass the ownership checks. Install the root-owned config
+  (`/usr/local/governance-lib/governance-approver.env`) where that matters; the Bulletproof
+  stack does. (b) In web mode the Telegram checks run in threads that are abandoned when
+  the hook answers; one stopped in the middle of writing the Telegram approver's offset or
+  `.used` file can leave it truncated (non-atomic `write_text`), which widens a window
+  that already existed when the hook was killed. (c) Two tests cannot fail on the check
+  they name (`test_decisions_directory_open_never_blocks` and the `{id}.result.json` case
+  of the requests-directory FIFO test): an `lstat` and a random temp name catch the FIFO
+  first. The O_NONBLOCK they name stays in the code.
 
 To take the approver's identity and the gate code out of the session's reach, install
 them root-owned ([docs/HARDENED-MODE.md](docs/HARDENED-MODE.md)). Reports that depend on

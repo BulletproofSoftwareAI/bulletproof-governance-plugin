@@ -17,6 +17,7 @@ import json
 import os
 import re
 import sys
+import threading
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -210,6 +211,44 @@ def _self_protection_deny(tool: str, tool_input: dict) -> str | None:
     return None
 
 
+# The watchdog. A PreToolUse hook killed by its timeout lets the call go on, so the
+# evaluation runs in a thread and the hook answers DENY when it has not finished in
+# EVALUATE_BUDGET_S, whatever step is still running (a read of a file the agent named, a
+# file system that stops answering, a name lookup). hooks/hooks.json gives the hook 600 s;
+# the web approver's own wait ends by 555 s (guards/web_approval.py, HOOK_TIMEOUT).
+EVALUATE_BUDGET_S = 570.0
+WATCHDOG_REASON = (
+    "APPROVAL GATE TIMED OUT — denying an outbound send.\n\n"
+    "The approval check did not finish in time, so this content was not reviewed. "
+    "Failing closed rather than letting the hook be killed by its timeout (a killed "
+    "hook lets the call go on).")
+# os._exit after a timed-out evaluation: the thread still running is abandoned and the
+# interpreter does not wait for it or run its cleanup. A test replaces this.
+_hard_exit = os._exit
+
+
+def _bounded_evaluate(tool: str, tool_input: dict, gated: bool):
+    """evaluate() in a daemon thread. Its result; its exception re-raised here (the
+    handler at the bottom of this file turns it into a deny); None when it did not finish
+    within EVALUATE_BUDGET_S."""
+    box: dict = {}
+
+    def run() -> None:
+        try:
+            box["result"] = evaluate(tool, tool_input, gated_skill=gated)
+        except BaseException as exc:  # noqa: BLE001 - re-raised in the hook's thread
+            box["error"] = exc
+
+    worker = threading.Thread(target=run, daemon=True, name="approval-evaluate")
+    worker.start()
+    worker.join(EVALUATE_BUDGET_S)
+    if worker.is_alive():
+        return None
+    if "error" in box:
+        raise box["error"]
+    return box["result"]
+
+
 def _emit_deny(reason: str, notice: str = "") -> None:
     out = {"hookSpecificOutput": {
         # REQUIRED. Without it the harness silently discards the whole response.
@@ -263,7 +302,14 @@ def main() -> None:
     # applies -- which is still a real gate, not a no-op.
     gated = os.environ.get("CLAUDE_DATA_CLASSIFICATION_GATE", "").lower() in ("1", "true", "yes")
 
-    result = evaluate(tool, tool_input, gated_skill=gated)
+    result = _bounded_evaluate(tool, tool_input, gated)
+    if result is None:
+        try:
+            _emit_deny(WATCHDOG_REASON)
+        except SystemExit:
+            pass
+        sys.stdout.flush()
+        _hard_exit(0)
     notice = result.get("notice") if isinstance(result.get("notice"), str) else ""
     if result["decision"] == "deny":
         _emit_deny(result["reason"], notice)

@@ -8,6 +8,8 @@ import json
 import sys
 from pathlib import Path
 
+import time
+
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -206,6 +208,41 @@ def test_fifo_as_payload_file_cannot_hold_the_hook(tmp_path):
     regular = tmp_path / "real.html"
     regular.write_text("x")
     assert box["r"]["sha256"] != ag.payload_digest({"file_path": str(regular)})
+
+
+def test_payload_file_is_hashed_by_its_size_never_until_eof(tmp_path, monkeypatch):
+    """A file another process keeps extending never reaches EOF: the hash used to read
+    until EOF, the hook was killed by its timeout and the call went on. The hash now
+    reads the size the file had at open; a file longer than that, or above the cap, is an
+    unreadable payload, and the answer comes back at once."""
+    import os
+    real = tmp_path / "real.html"
+    real.write_text("0123456789")
+    unreadable = ag.payload_digest({"file_path": str(tmp_path / "missing.html")})
+    assert ag.payload_digest({"file_path": str(real)}) != unreadable
+    # Above the cap (a sparse file: no disk is used).
+    big = tmp_path / "big.html"
+    with open(big, "wb") as fh:
+        fh.truncate(ag.MAX_PAYLOAD_FILE_BYTES + 1)
+    started = time.time()
+    too_big = ag.payload_digest({"file_path": str(big)})
+    assert time.time() - started < 5
+    big.unlink()
+    assert too_big == ag.payload_digest({"file_path": str(big)}), "a file above the cap is unreadable"
+    # Longer than it was at open: the size the hash sees is short by four bytes.
+    real_fstat = os.fstat
+
+    def stale_fstat(fd):
+        st = real_fstat(fd)
+        if st.st_size == 10:
+            return os.stat_result((st.st_mode, st.st_ino, st.st_dev, st.st_nlink, st.st_uid,
+                                   st.st_gid, 6, st.st_atime, st.st_mtime, st.st_ctime))
+        return st
+    monkeypatch.setattr(ag.os, "fstat", stale_fstat)
+    grown = ag.payload_digest({"file_path": str(real)})
+    monkeypatch.setattr(ag.os, "fstat", real_fstat)
+    real.unlink()
+    assert grown == ag.payload_digest({"file_path": str(real)}), "a grown file is unreadable"
 
 
 # --- data classification gate ----------------------------------------------

@@ -191,6 +191,11 @@ def normalize_hash(digest: str) -> str:
     return re.sub(r"[^0-9a-fA-F]", "", digest or "").lower()
 
 
+# The most a payload file may hold to be hashed. Above it the file is an unreadable
+# payload (a deny): hashing is bounded by size, never "until EOF" (see payload_digest).
+MAX_PAYLOAD_FILE_BYTES = 64 * 1024 * 1024
+
+
 def _open_regular(fp: str) -> int:
     """A read descriptor for fp, only when it is a regular file. Never blocks.
 
@@ -295,8 +300,22 @@ def payload_digest(tool_input: dict) -> str:
         try:
             inner = hashlib.sha256()
             with os.fdopen(_open_regular(fp), "rb") as fh:
-                for chunk in iter(lambda: fh.read(1 << 20), b""):
+                # Bounded by the size at open, never "until EOF": a file another process
+                # keeps extending never reaches EOF, the hook was killed by its timeout,
+                # and a killed hook lets the call go on. A file above the cap, one that
+                # shrinks while it is read, or one that is longer than it was at open, is
+                # an unreadable payload.
+                left = os.fstat(fh.fileno()).st_size
+                if left > MAX_PAYLOAD_FILE_BYTES:
+                    raise OSError("payload file too large")
+                while left > 0:
+                    chunk = fh.read(min(1 << 20, left))
+                    if not chunk:
+                        raise OSError("payload file shrank while it was read")
                     inner.update(chunk)
+                    left -= len(chunk)
+                if fh.read(1):
+                    raise OSError("payload file grew while it was read")
             h.update(b"\x00sha256\x00" + inner.digest())
         except OSError:
             # Cannot read what we are about to send -> cannot approve it.

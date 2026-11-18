@@ -40,6 +40,17 @@ Tests: `tests/test_web_approver.py`.
   without blocking; anything else is an unreadable payload. Found while reviewing the web
   approver; it affects 0.3.6 and earlier with either approver. Test:
   `tests/test_approval_gates.py::test_fifo_as_payload_file_cannot_hold_the_hook`.
+- **A payload file that keeps growing no longer holds the approval hook.** The hash read
+  each named file until EOF, so a file another process kept extending was never finished,
+  and the hook was killed by its timeout (the call went on). The hash now reads the size
+  the file had at open, at most 64 MiB; a larger file, or one that grows or shrinks while
+  it is read, is an unreadable payload. Affects 0.3.6 and earlier. Test:
+  `tests/test_approval_gates.py::test_payload_file_is_hashed_by_its_size_never_until_eof`.
+- **Watchdog in the approval hook.** The evaluation runs in a thread; when it has not
+  finished in 570 s (`EVALUATE_BUDGET_S`, 30 s inside the 600 s hook timeout) the hook
+  answers deny, whatever step is still running. Tests:
+  `tests/test_approval_gate_hook.py::test_evaluation_that_never_finishes_is_denied_before_the_timeout`
+  and `test_watchdog_budget_sits_between_the_web_wait_and_the_hook_timeout`.
 
 ### Changed
 - **`hooks/hooks.json`: the approval hook's timeout is 600 s (was 180 s).** The web
