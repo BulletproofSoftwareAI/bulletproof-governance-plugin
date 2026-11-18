@@ -91,6 +91,29 @@ What the default tier does guarantee since the 2026-11-10 review fixes:
   they name (`test_decisions_directory_open_never_blocks` and the `{id}.result.json` case
   of the requests-directory FIFO test): an `lstat` and a random temp name catch the FIFO
   first. The O_NONBLOCK they name stays in the code.
+- Known limitations of 0.3.7, accepted after the second fix-confirmation review
+  (2026-11-18, `review-5.1-web-c4-fixcheck`; no HIGH found):
+  (d) MEDIUM, predates 0.3.7 (`hooks/approval_gate_run.sh`, `hooks/approval_gate_hook.py`):
+  the watchdog bounds the hook's own work, but the session's account can signal the hook
+  from outside. A loop of `SIGSTOP` on the Python child, or `SIGKILL` on the bash launcher,
+  holds the hook until its 600 s timeout, and a killed hook lets the call go on. (SIGINT,
+  SIGTERM or SIGKILL on the Python child already end in a deny.) It cannot be closed
+  inside the hook: the hook runs as the account it gates. Where it matters, run the
+  decision outside that account; in the Bulletproof stack the approval decision is
+  another account's file, but the hook process itself is still the session's.
+  (e) LOW (`hooks/approval_gate_hook.py`): the watchdog's `join` cannot return while the
+  evaluation thread holds the interpreter lock inside one long C call; the candidate is
+  the third-party regex over up to 2,000,000 characters per named file on a gated skill.
+  No way was found to make it span the budget. (f) LOW (`tests/test_approval_gate_hook.py`):
+  `test_an_exception_in_the_evaluation_thread_still_denies` checks that the exception
+  leaves `main()`, not the deny the `__main__` handler prints (that handler is covered by
+  the crash tests at the top of the file). (g) LOW (`governance/lib/approval_gates.py`,
+  `record_approval` and `_record_observation`): the approval receipt and the observation
+  log are opened with a plain open in directories the session's account can write. A FIFO
+  there makes the watchdog deny at 570 s; it fails closed, but the web audit can already
+  say "approved" for a call that was then denied, and an observed-only call (git push,
+  WebFetch) stalls. (h) LOW (`governance/lib/approval_gates.py`): a payload file above
+  64 MiB is always unreadable, so it cannot be approved (documented in the changelog).
 
 To take the approver's identity and the gate code out of the session's reach, install
 them root-owned ([docs/HARDENED-MODE.md](docs/HARDENED-MODE.md)). Reports that depend on
