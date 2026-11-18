@@ -18,6 +18,7 @@ register it with an interpreter that has PyYAML (stock macOS `/usr/bin/python3` 
 | `dead_end_gate.py` | `Stop` / `""` (timeout 30) | Blocks a turn that ends with work remaining and no selectable next step. Wording from `stop-gates.json`. Continuation turns are shadow-logged unless `DEAD_END_GATE_CONTINUATION_MODE=live`. | fail open, never loops |
 | `open_ended_question_gate.py` | `Stop` / `""` (timeout 30) | Blocks a turn that ends with an open-ended question instead of a choice list / `AskUserQuestion`. Wording from `stop-gates.json`. | fail open, never loops |
 | `telegram_approval.py` | (library + CLI) | The bundled out-of-band approver for the plugin's approval gate. Off until configured (`GOVERNANCE_BOT_TOKEN`, `GOVERNANCE_APPROVER_ID`; see [docs/CONFIGURATION.md](../docs/CONFIGURATION.md)). | unconfigured = gate stays closed |
+| `web_approval.py` | (library) | The `web` approver backend for the approval gate: a request file, and a decision file that only another account can have written. Off until a config file selects it (`GOVERNANCE_APPROVER=web`; see [docs/CONFIGURATION.md](../docs/CONFIGURATION.md)). | no valid decision before the request expires = deny |
 | `outbound_surface.py` | (library) | The one definition of which tools are outbound and which tier is enforced, imported by the approval gate. | — |
 
 Shared modules: `text_masking.py` (quote/markdown masking) and `_vendor/stop_chain.py`

@@ -124,7 +124,7 @@ _EDIT_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
 # decided statically: a variable holding the path, `eval`, or a wrapper script all
 # evade this. It raises cost and makes tampering loud. The actual boundary is the
 # operator's Telegram reply, which lives where this process cannot forge it.
-_APPROVAL_PATH_RE = re.compile(r"state[/\\]+approvals\b", re.I)
+_APPROVAL_PATH_RE = re.compile(r"state[/\\]+approvals\b|approvals[/\\]+decisions\b", re.I)
 
 # Constructs that can create or alter a file. Reads (ls, cat, grep, stat, find) are
 # deliberately allowed so the store stays inspectable.
@@ -144,6 +144,11 @@ _WRITE_INDICATOR_RE = re.compile(
 # that blocks plain inspection gets routed around, taking the real rule with it.
 # Strip these before asking whether anything writes.
 _DISCARD_REDIRECT_RE = re.compile(r"(?:\d*>&\d+|&?>>?\s*/dev/null|\d*>>?\s*/dev/null)")
+
+
+# The web approver's decision files (guards/web_approval.py). A decision the requester
+# wrote is ignored there by ownership; refusing the write here makes the attempt loud.
+_WEB_DECISION_RE = re.compile(r"[/\\]approvals[/\\]+decisions(?:[/\\]|$)", re.I)
 
 
 def _approval_dir() -> str:
@@ -191,7 +196,8 @@ def _self_protection_deny(tool: str, tool_input: dict) -> str | None:
             except (OSError, ValueError):
                 return None
             approvals = _approval_dir()
-            if resolved == approvals or resolved.startswith(approvals + os.sep):
+            if (resolved == approvals or resolved.startswith(approvals + os.sep)
+                    or _WEB_DECISION_RE.search(resolved)):
                 return (
                     "APPROVAL GATE — refusing a direct write to the approval store.\n\n"
                     f"Target: {target}\n\n"
@@ -204,13 +210,16 @@ def _self_protection_deny(tool: str, tool_input: dict) -> str | None:
     return None
 
 
-def _emit_deny(reason: str) -> None:
-    print(json.dumps({"hookSpecificOutput": {
+def _emit_deny(reason: str, notice: str = "") -> None:
+    out = {"hookSpecificOutput": {
         # REQUIRED. Without it the harness silently discards the whole response.
         "hookEventName": "PreToolUse",
         "permissionDecision": "deny",
         "permissionDecisionReason": reason,
-    }}))
+    }}
+    if notice:
+        out["systemMessage"] = notice     # one line for the person at the terminal
+    print(json.dumps(out))
     sys.exit(0)
 
 
@@ -255,8 +264,12 @@ def main() -> None:
     gated = os.environ.get("CLAUDE_DATA_CLASSIFICATION_GATE", "").lower() in ("1", "true", "yes")
 
     result = evaluate(tool, tool_input, gated_skill=gated)
+    notice = result.get("notice") if isinstance(result.get("notice"), str) else ""
     if result["decision"] == "deny":
-        _emit_deny(result["reason"])
+        _emit_deny(result["reason"], notice)
+    if notice:
+        # No permission decision: the call goes on through the normal permission flow.
+        print(json.dumps({"systemMessage": notice}))
     sys.exit(0)
 
 

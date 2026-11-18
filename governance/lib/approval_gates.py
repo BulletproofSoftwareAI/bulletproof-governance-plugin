@@ -377,6 +377,22 @@ def read_receipt(digest: str) -> dict | None:
         return None
 
 
+def _telegram_check(digest: str, wait: int = 0) -> tuple[bool, str, bool]:
+    """(approved, reason, configured). `configured` is False when there is no Telegram
+    channel at all (module unavailable or no bot config), True when one was asked."""
+    try:
+        tg = _load_telegram()
+    except Exception as exc:  # noqa: BLE001
+        return False, f"approval channel unavailable ({type(exc).__name__}); failing closed", False
+    try:
+        ok, why = tg.verify_live(digest, wait=wait)
+        return ok, why, True
+    except getattr(tg, "NotConfigured", ()) as exc:
+        return False, f"approval channel not configured: {exc}", False
+    except Exception as exc:  # noqa: BLE001
+        return False, f"approval check failed ({type(exc).__name__}); failing closed", True
+
+
 def is_approved(digest: str, wait: int = 0) -> tuple[bool, str]:
     """Ask Telegram. Returns (approved, reason).
 
@@ -392,16 +408,89 @@ def is_approved(digest: str, wait: int = 0) -> tuple[bool, str]:
     FAILS CLOSED on every failure mode -- no channel, unreachable, not yet
     approved -- because the alternative is transmitting unreviewed content.
     """
+    ok, why, _configured = _telegram_check(digest, wait)
+    return ok, why
+
+
+def _web_approver_path() -> Path:
+    """guards/web_approval.py, by the same rule as _approver_path: the installed copy only
+    from a root-owned directory, else the bundled one. Never chosen by the environment."""
+    installed = _SHARED_SURFACE / "web_approval.py"
+    if SHARED_SURFACE_TRUSTED and installed.is_file():
+        return installed
+    return _BUNDLED_GUARDS / "web_approval.py"
+
+
+def _load_web():
+    import importlib.util  # noqa: PLC0415
+    spec = importlib.util.spec_from_file_location("_gov_web_approval", _web_approver_path())
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _web_backend():
+    """(module, config) when the `web` approver is selected by its config file, else None.
+
+    Raises when a config file exists but is refused: the caller denies (fail closed).
+    A web module that cannot be loaded at all leaves the gate on its Telegram path, which
+    denies unless Telegram itself approves."""
     try:
-        tg = _load_telegram()
-    except Exception as exc:  # noqa: BLE001
-        return False, f"approval channel unavailable ({type(exc).__name__}); failing closed"
+        web = _load_web()
+    except Exception:  # noqa: BLE001
+        return None
     try:
-        return tg.verify_live(digest, wait=wait)
-    except getattr(tg, "NotConfigured", ()) as exc:
-        return False, f"approval channel not configured: {exc}"
-    except Exception as exc:  # noqa: BLE001
-        return False, f"approval check failed ({type(exc).__name__}); failing closed"
+        return web, web.load_config()
+    except web.NotConfigured:
+        return None
+
+
+def _web_round(web, cfg, tool_name: str, tool_input: dict, digest: str,
+               telegram_configured: bool) -> dict:
+    """One request to the web approver, with Telegram as the optional second approver.
+    Blocks until the first decision or the request's expiry. Returns evaluate()'s dict."""
+    preview = payload_preview(tool_name, tool_input)
+    second = None
+    if telegram_configured:
+        try:
+            _load_telegram().ensure_requested(digest, preview)
+        except Exception:  # noqa: BLE001
+            pass
+        second = lambda: _telegram_check(digest)[:2]  # noqa: E731
+    out = web.request_and_wait(cfg, digest, tool_name, preview, second=second)
+    rid = out.get("id") or "(none)"
+    if out.get("approved") is True:
+        try:
+            record_approval(digest, "APPROVE", operator=f"{out.get('winner')}:{out.get('by')}",
+                            note=f"web approval request {rid}")          # audit trail only
+        except Exception:  # noqa: BLE001
+            pass
+        return {"decision": "allow", "sha256": digest,
+                "reason": f"operator-approved content {digest[:16]} — {out.get('reason')}",
+                "notice": f"Governance: approval request {rid[:8]} released ({out.get('reason')})."}
+    return {
+        "decision": "deny",
+        "sha256": digest,
+        "notice": f"Governance: approval request {rid[:8]} not released ({out.get('reason')}).",
+        "reason": (
+            "EXTERNAL COMMUNICATION GATE — operator approval required.\n\n"
+            f"Tool:            {tool_name}\n"
+            f"Content SHA-256: {display_hash(digest)}\n"
+            f"Request:         {rid}\n"
+            f"Gate check:      {out.get('reason')}\n\n"
+            "The request was put in front of the operator in the web home (the "
+            "\"Needs you\" list) and was not approved.\n\n"
+            "WHAT TO DO NOW:\n"
+            "  1. Show the operator the EXACT content that would be sent, and the hash above.\n"
+            "  2. STOP. Release is the operator's action, taken in the web home. You do not\n"
+            "     perform it, and you do not instruct yourself in how to.\n"
+            "  3. Retry the send UNCHANGED only when the operator asks for it. Each attempt\n"
+            "     is a new request; an earlier decision is never reused.\n\n"
+            "Do not write a file, set a variable or run a command to clear this gate. A\n"
+            "decision counts only when another account wrote it; a decision file you can\n"
+            "write is ignored and recorded. Report the block instead."
+        ),
+    }
 
 
 def classify_third_party(text: str) -> str | None:
@@ -452,10 +541,17 @@ def evaluate(tool_name: str, tool_input: dict, gated_skill: bool = False) -> dic
                     ),
                 }
 
-        approved, why = is_approved(digest)
+        approved, why, tg_configured = _telegram_check(digest)
         if approved:
             return {"decision": "allow", "sha256": digest,
                     "reason": f"operator-approved content {digest[:16]} — {why}"}
+
+        # The `web` approver, when its config file selects it (guards/web_approval.py).
+        # A config that exists but is refused raises here and becomes the deny below.
+        backend = _web_backend()
+        if backend is not None:
+            return _web_round(backend[0], backend[1], tool_name, tool_input, digest,
+                              tg_configured)
 
         # Put the request on the operator's phone so the block is actionable rather than a
         # wall. Sending a request approves nothing; it only shows them the hash and

@@ -98,6 +98,7 @@ the same directory reuses its own `migrated/` folder.
 | `GOVERNANCE_OBSERVED_LOG` | approval gate | Log of outbound calls in the observe tier. | `~/.claude/state/outbound-observed.log` |
 | `GOVERNANCE_BOT_TOKEN`, `GOVERNANCE_APPROVER_ID` | `guards/telegram_approval.py` | **Keys in the approver config file, not environment variables.** The bundled out-of-band approver (Telegram) is off until the file holds both. The approver id is the numeric Telegram user id whose button press counts as approval. Values set in the environment are ignored: a project `env` block reaches every hook, so it could otherwise name its own bot and approver. | unset |
 | `GOVERNANCE_APPROVAL_BOT_ENV` | `guards/telegram_approval.py` | Path of the user-tier approver config file. Not read when `/usr/local/governance-lib/governance-approval-bot.env` exists. The file must be a regular file (not a symlink), owned by you or root, not writable by group or other (keep it mode 600), in a directory that group and other cannot write; otherwise the gate stays closed. | `~/.claude/state/governance-approval-bot.env` |
+| `GOVERNANCE_APPROVER_ENV` | `guards/web_approval.py` | Path of the user-tier config file that can select the `web` approver (see "The `web` approver"). Not read when `/usr/local/governance-lib/governance-approver.env` exists. Same ownership rule as the file above. `GOVERNANCE_APPROVER` and the `GOVERNANCE_WEB_*` names are **keys in that file, not environment variables**. | `~/.claude/state/governance-approver.env` |
 | `GOVERNANCE_TG_OFFSET` | `guards/telegram_approval.py` | getUpdates offset file; `<file>.used` beside it records the approvals already used. | `~/.claude/state/governance-tg-offset` |
 | `GOVERNANCE_PENDING_DIR` | `guards/telegram_approval.py` | One marker per requested digest (dedupes requests; never authority). | `~/.claude/state/approval-pending` |
 | `BPM_ENV_FILE` | `scripts/create_security_collections.py` | Env file holding `QDRANT_API_KEY`. | `~/.bulletproof-memory/.env` |
@@ -193,6 +194,55 @@ pending markers, and `approval-request-failures.log`) live under `~/.claude/stat
 - **Unconfigured means closed.** With no bot token/approver id the gate denies
   enforced-tier sends and says why. To use the plugin without the approval gate,
   remove its entry from `hooks/hooks.json` and bump the version (see HOW-TO-USE).
+
+### The `web` approver (since 0.3.7)
+
+A second approver backend, `guards/web_approval.py`, for installs where the person who
+approves works in a local web page run by **another account** (the Bulletproof home app).
+It is off unless a config file selects it.
+
+- **Selecting it** — a file, never the environment. If
+  `/usr/local/governance-lib/governance-approver.env` exists it is the only file read and
+  it must be root-owned; otherwise `~/.claude/state/governance-approver.env`
+  (`GOVERNANCE_APPROVER_ENV` moves it), under the same ownership rule as the Telegram
+  config. No file: the backend is off and the gate behaves as before. A file that exists
+  but is refused, or holds a bad value, closes the gate.
+
+  | Key | Meaning | Default |
+  |---|---|---|
+  | `GOVERNANCE_APPROVER` | `web` turns the backend on; `telegram` or absent leaves it off; any other value closes the gate | off |
+  | `GOVERNANCE_WEB_APPROVAL_DIR` | absolute path of the approvals directory | `<governance data dir>/approvals` |
+  | `GOVERNANCE_WEB_APPROVER_UIDS` | numeric uids, comma-separated: the only accounts whose decision files count | any account other than the requester |
+  | `GOVERNANCE_WEB_WAIT_SECONDS` | how long the hook waits for a decision, 1 to 600 | 600 |
+
+- **What happens on an enforced outbound call** — the hook writes
+  `<approvals>/requests/<id>.json` (`id`, `created`, `tool`, `summary`, `requester`,
+  `expires`, plus `requester_uid`, `content_sha256`, `version`; mode 0640) and polls
+  `<approvals>/decisions/<id>.json` until the request expires. A missing or expired
+  decision is a deny. Each attempt is a new request with a new id; a decision is never
+  reused.
+- **The decision file** — JSON with `id`, `decision` (`approve` or `deny`), `by`,
+  `decided` and `request_sha256` (the SHA-256 of the request file's bytes as the approver
+  read them). It counts only when: `decisions/` is a real directory owned by another
+  account that the requesting account cannot write; the file is a regular file with one
+  link, owned by another account (one of `GOVERNANCE_WEB_APPROVER_UIDS` when set) and
+  not writable by the requester; `id` is this request's; and `request_sha256` matches the
+  request the hook wrote. Anything else is ignored and recorded, and the wait ends in a
+  deny. The hook never creates `decisions/`: the approver's installer does, owned by the
+  approver's account.
+- **Telegram as a second approver** — when the Telegram approver is configured too, both
+  are asked. The first decision wins; at the same check a web deny wins over any
+  approval. `<approvals>/requests/<id>.result.json` and `<approvals>/requests/audit.jsonl`
+  record what each approver said. They are written by the requesting account: an audit
+  trail, not evidence.
+- **The hook's time budget** — `hooks/hooks.json` gives the approval hook 720 s. Claude
+  Code lets a tool call go on when a hook is killed by its timeout, so the wait is capped
+  at 600 s in the code and `tests/test_web_approver.py` pins the two numbers together.
+- **Limits** — POSIX and macOS ACLs are not read: do not grant the requesting account an
+  ACL on `decisions/`. On a machine with one account nobody else can write a decision,
+  so selecting `web` there denies every enforced send. As everywhere in the default tier,
+  a session that can rewrite the plugin's own files can rewrite this check; the workspace
+  image of the Bulletproof stack ships them root-owned.
 
 ## Change-impact gate: `change_impact/estate.json`
 

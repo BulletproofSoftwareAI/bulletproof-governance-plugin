@@ -4,6 +4,44 @@ All notable changes to this plugin. Versions follow semver; the version source i
 `.claude-plugin/plugin.json` (mirrored in `plugin.json`, `.claude-plugin/marketplace.json`
 and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
+## 0.3.7 — 2026-11-18
+
+A second approver backend for the approval gate, `web`, for installs where the approver
+works in a local web page run by another account (the Bulletproof stack's home app).
+Off unless a config file selects it; without that file the gate behaves as in 0.3.6.
+Tests: `tests/test_web_approver.py`.
+
+### Added
+- **`web` approver backend (`guards/web_approval.py`).** On an enforced outbound call
+  the approval hook writes `<governance data dir>/approvals/requests/<id>.json` (`id`,
+  `created`, `tool`, `summary`, `requester`, `expires`) and polls
+  `approvals/decisions/<id>.json` until the request expires (default and maximum 600 s).
+  A missing or expired decision is a deny. A decision counts only from a file another
+  account owns, in a directory the requesting account cannot write, bound to the
+  request's id and to the SHA-256 of the request text; a decision file owned by the
+  requesting account is ignored and recorded. Telegram stays an optional second approver:
+  the first decision wins (at the same check a web deny wins), and what each approver
+  said is written to `requests/<id>.result.json` and `requests/audit.jsonl`.
+- **The backend is selected by a file, never by the environment:**
+  `/usr/local/governance-lib/governance-approver.env` (root-owned, and then the only file
+  read) or `~/.claude/state/governance-approver.env`. Keys and rules:
+  docs/CONFIGURATION.md, "The `web` approver".
+- The approval hook returns a one-line `systemMessage` with the outcome of a web request.
+- The hook's self-protection also refuses a shell or editor write that names an
+  `approvals/decisions` path.
+
+### Changed
+- **`hooks/hooks.json`: the approval hook's timeout is 720 s (was 180 s).** The web
+  approver may wait 600 s; a hook killed by its timeout lets the call go on, so the
+  budget must be the larger number. The Telegram path is unchanged and still answers in
+  one poll.
+
+### Upgrade notes
+- Nothing changes until an approver config file exists. Not verified on a real second
+  account in this repository's CI (the suite runs as one user and simulates the other
+  account; `test_real_second_account` runs only as root); the Bulletproof stack's
+  container tests exercise it with two real accounts.
+
 ## 0.3.6 — 2026-11-14
 
 Fixes for the two Low findings assigned to this repository in the 2026-11-13 triage (rows

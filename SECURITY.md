@@ -54,6 +54,10 @@ What the default tier does guarantee since the 2026-11-10 review fixes:
 - Code and config under `~/.claude/scripts/governance` and
   `/usr/local/governance-lib` are used only when root-owned.
 - When the approval gate cannot run, outbound tool calls are denied.
+- The `web` approver (0.3.7) is selected by a config file only, and accepts a decision
+  only from a file another account owns, in a directory the requesting account cannot
+  write, bound to the request's id and text (docs/CONFIGURATION.md, "The `web`
+  approver"). Not checked: ACLs on that directory.
 
 To take the approver's identity and the gate code out of the session's reach, install
 them root-owned ([docs/HARDENED-MODE.md](docs/HARDENED-MODE.md)). Reports that depend on
