@@ -35,8 +35,10 @@ MANAGERS COVERED: pip and npm. The only forms that can pass:
     newest publication is itself 14 days old.
 
     Everything else that installs or fetches-and-runs a package is refused: `npm ci`,
-    `npm update`, `npm exec`/`npx` (unless `--no-install`), `pip download`, and every other
-    manager (uv, pipx, poetry, yarn, pnpm, bun, conda, apt, apk, brew, gem, cargo, go ...).
+    `npm update`, `npm exec`/`npx` (unless `--no-install`; npm's own abbreviations and
+    camelCase names are resolved first), `pip download`, and every other manager in the
+    guard's table (`_UNCOVERED`: uv, pipx, poetry, yarn, pnpm, bun, deno, conda, rye, pixi,
+    mise, apt, apk, brew, gem, cargo, go ...). A manager not in that table is not seen.
 
 POLICY: A DIRECTORY OF ROOT-OWNED FILES, NEVER THE ENVIRONMENT
     The first of these that exists is the only one read, and it must be root-owned, with
@@ -71,6 +73,12 @@ LIMITS, STATED PLAINLY
   - npm: packages beyond the named ones are held to the cooldown by `--before`, not to
     the allow-list.
   - The log is written by the session's own account: an audit trail, not evidence.
+  - The command is read the way bash reads it (a comment, $'...', $"...", a here-document,
+    a descriptor number against `<` or `>`, zsh's =NAME), and text given to a shell is read
+    again, up to three levels. Not every bash or zsh expansion is modelled; a command
+    whose quotes do not close and that names a manager is refused.
+  - The lookups trust OpenSSL's compiled-in bundle and CA_FILE; SSL_CERT_FILE and
+    SSL_CERT_DIR are not read (on Windows Python's own loader still reads them).
 
 Standard library only, Python 3.9+. Exit 0 with no output: no decision. A refusal is a
 PreToolUse deny on stdout. An internal error when run as a script is exit 2 (blocks).
@@ -104,11 +112,12 @@ MAX_PACKAGES = 12
 
 # --------------------------------------------------------------------------- the command
 
-_PY_RE = re.compile(r"^(?:python|pypy)[0-9.]*$")
+_PY_RE = re.compile(r"^(?:python|pypy|ipython|py)[0-9.]*(?:-[A-Za-z0-9]+)?$")
 _PIP_RE = re.compile(r"^pip-?[0-9.]*$")
 _ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _PY_MODULE_FLAG_RE = re.compile(r"^-[A-Za-z]*m(.*)$")
-_PY_MANAGER_MODULES = ("easy_install", "pipx", "uv", "poetry", "pdm", "pipenv", "conda", "hatch")
+_PY_MANAGER_MODULES = ("easy_install", "pipx", "uv", "poetry", "pdm", "pipenv", "conda", "hatch",
+                       "piptools", "rye", "pixi")
 _EXPORTERS = {"export", "declare", "typeset", "readonly", "local", "setenv", "set"}
 _WRAPPERS = {"sudo", "doas", "env", "command", "exec", "builtin", "nohup", "time", "nice",
              "ionice", "stdbuf", "setsid", "unbuffer",
@@ -144,12 +153,18 @@ _UNCOVERED = {
     "yarn": ("", "add", "install", "up", "upgrade", "dlx", "create", "global"),
     "pnpm": ("add", "install", "i", "up", "update", "dlx", "create", "import"), "pnpx": (),
     "bun": ("add", "install", "i", "x", "create", "update"), "bunx": (),
-    "deno": ("install", "add", "cache"), "corepack": ("install", "prepare", "use", "up"),
-    "apt": ("install", "upgrade", "full-upgrade", "dist-upgrade"),
-    "apt-get": ("install", "upgrade", "dist-upgrade"), "aptitude": ("install", "upgrade"),
+    "deno": ("install", "add", "cache", "run", "x", "compile", "test", "bench", "serve", "eval",
+             "repl", "outdated", "upgrade", "jupyter"),
+    "corepack": ("install", "prepare", "use", "up"),
+    "pip-sync": (), "pip-compile": (), "rye": ("sync", "add", "install", "tools", "run"),
+    "pixi": ("add", "install", "run", "global", "exec", "update", "upgrade", "shell", "x"),
+    "bower": ("install", "i", "update"), "volta": ("install", "fetch", "pin", "run"),
+    "mise": ("install", "i", "use", "u", "exec", "x", "run", "r", "upgrade", "up"),
+    "apt": ("install", "upgrade", "full-upgrade", "dist-upgrade", "build-dep", "source"),
+    "apt-get": ("install", "upgrade", "dist-upgrade", "build-dep", "source"), "aptitude": ("install", "upgrade"),
     "apk": ("add", "upgrade"), "dnf": ("install", "upgrade", "update"),
     "yum": ("install", "upgrade", "update"), "zypper": ("install", "in", "update"),
-    "pacman": ("-S", "-Sy", "-Syu", "-U"), "brew": ("install", "upgrade", "reinstall", "tap"),
+    "pacman": ("-S", "-Sy", "-Syu", "-U"), "brew": ("install", "upgrade", "reinstall", "tap", "bundle"),
     "port": ("install", "upgrade"), "snap": ("install", "refresh"), "flatpak": ("install", "update"),
     "nix-env": ("-i", "-iA", "--install"), "gem": ("install", "update"),
     "bundle": ("", "install", "update", "add"), "bundler": ("", "install", "update", "add"),
@@ -189,6 +204,61 @@ _NPM_REFUSED = {
     "link": "can install a package from the registry",
     "ln": "can install a package from the registry",
 }
+# npm resolves a subcommand word itself (lib/utils/cmd-list.js, `deref`): camelCase to
+# kebab-case, an alias, or an unambiguous abbreviation of a command or an alias. npm 11.
+_NPM_COMMANDS = (
+    "access", "adduser", "approve-scripts", "audit", "bugs", "cache", "ci", "completion",
+    "config", "dedupe", "deny-scripts", "deprecate", "diff", "dist-tag", "docs", "doctor", "edit",
+    "exec", "explain", "explore", "find-dupes", "fund", "get", "help", "help-search", "init",
+    "install", "install-ci-test", "install-scripts", "install-test", "link", "ll", "login",
+    "logout", "ls", "org", "outdated", "owner", "pack", "ping", "pkg", "prefix", "profile",
+    "prune", "publish", "query", "rebuild", "repo", "restart", "root", "run", "sbom", "search",
+    "set", "shrinkwrap", "stage", "star", "stars", "start", "stop", "team", "test", "token",
+    "trust", "undeprecate", "uninstall", "unpublish", "unstar", "update", "version", "view",
+    "whoami")
+_NPM_ALIASES = {
+    "author": "owner", "home": "docs", "issues": "bugs", "info": "view", "show": "view",
+    "find": "search", "add": "install", "unlink": "uninstall", "remove": "uninstall",
+    "rm": "uninstall", "r": "uninstall", "un": "uninstall", "rb": "rebuild", "list": "ls",
+    "ln": "link", "create": "init", "i": "install", "it": "install-test",
+    "cit": "install-ci-test", "u": "update", "up": "update", "c": "config", "s": "search",
+    "se": "search", "tst": "test", "t": "test", "ddp": "dedupe", "v": "view",
+    "run-script": "run", "clean-install": "ci", "clean-install-test": "install-ci-test",
+    "x": "exec", "why": "explain", "la": "ll", "verison": "version", "ic": "ci",
+    "innit": "init", "in": "install", "ins": "install", "inst": "install", "insta": "install",
+    "instal": "install", "isnt": "install", "isnta": "install", "isntal": "install",
+    "isntall": "install", "install-clean": "ci", "isntall-clean": "ci", "hlep": "help",
+    "dist-tags": "dist-tag", "upgrade": "update", "udpate": "update", "rum": "run",
+    "sit": "install-ci-test", "urn": "run", "ogr": "org", "add-user": "adduser",
+}
+_NPM_NAMES = _NPM_COMMANDS + tuple(_NPM_ALIASES)
+
+
+def _npm_deref(word: str) -> str:
+    """The npm command a subcommand word runs, resolved the way npm resolves it; the word
+    itself when npm would not know it (npm then fails with "Unknown command")."""
+    if re.search("[A-Z]", word):
+        word = re.sub("[A-Z]", lambda m: "-" + m.group(0).lower(), word)
+    if word in _NPM_COMMANDS:
+        return word
+    if word in _NPM_ALIASES:
+        return _NPM_ALIASES[word]
+    hits = [n for n in _NPM_NAMES if n.startswith(word)] if word else []
+    if len(hits) != 1:
+        return word
+    word = hits[0]
+    for _ in range(5):
+        if word not in _NPM_ALIASES:
+            break
+        word = _NPM_ALIASES[word]
+    return word
+
+
+def _npm_fetches(word: str) -> bool:
+    w = _npm_deref(word)
+    return w in _NPM_INSTALL or w in _NPM_REFUSED
+
+
 _NPM_GLOBAL_OK = {"--silent", "-s", "--quiet", "-q", "--no-fund", "--no-audit", "--no-progress",
                   "--no-color", "--no-update-notifier", "-d", "-dd", "--verbose"}
 _NPM_INSTALL_OK = _NPM_GLOBAL_OK | {
@@ -265,11 +335,144 @@ def norm_pypi(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
+_FD_RE = re.compile(r"[0-9]+(?=[<>])")
+_ANSI_SIMPLE = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n",
+                "r": "\r", "t": "\t", "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?"}
+_ANSI_NUM_RE = re.compile(
+    r"([0-7]{1,3})|x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})|c(.)", re.S)
+_METACHARS = frozenset(" \t\n;&|()<>")
+
+
+def _ansi_c(cmd: str, i: int) -> tuple:
+    """bash's $'...' decoded, from just after the opening quote: (text, index after it)."""
+    out, n = [], len(cmd)
+    while True:
+        if i >= n:
+            raise ValueError("unterminated $'...'")
+        c = cmd[i]
+        if c == "'":
+            return "".join(out).split("\0", 1)[0], i + 1
+        if c != "\\":
+            out.append(c)
+            i += 1
+            continue
+        e = cmd[i + 1:i + 2]
+        if not e:
+            raise ValueError("unterminated $'...'")
+        m = None if e in _ANSI_SIMPLE else _ANSI_NUM_RE.match(cmd, i + 1)
+        if e in _ANSI_SIMPLE:
+            out.append(_ANSI_SIMPLE[e])
+            i += 2
+        elif m is None:
+            out.append("\\" + e)              # bash keeps an unknown escape as written
+            i += 2
+        else:
+            if m.group(1):
+                out.append(chr(int(m.group(1), 8) & 0xFF))
+            elif m.group(5) is not None:
+                out.append(chr(ord(m.group(5)) & 0x1F))
+            else:
+                v = int(m.group(2) or m.group(3) or m.group(4), 16)
+                out.append(chr(v) if v <= 0x10FFFF else "�")
+            i = m.end()
+
+
+def _normalise(cmd: str) -> str:
+    """The command rewritten so that shlex splits it the way bash does. shlex alone does
+    not: it has no comments, no $'...' and no here-documents, and it cannot tell `2>log`
+    from `2 >log`. So: a comment (a `#` that starts a word) is left out, $'...' is decoded
+    into a plain quoted string, $"..." is read as "...", a backslash-newline joins two
+    lines, a file-descriptor number written against `<` or `>` is left out (a number with a
+    space before the operator is a word and stays), and the body of a here-document is left
+    out (an install in it is refused before this runs). ValueError when the quotes do not
+    close, which bash refuses too."""
+    out, i, n = [], 0, len(cmd)
+    word_start, heredocs = True, []
+    while i < n:
+        c = cmd[i]
+        if c == "\\":
+            if cmd.startswith("\n", i + 1):
+                i += 2
+                continue
+            out.append(cmd[i:i + 2])
+            i += 2
+            word_start = False
+        elif c == "'":
+            j = cmd.find("'", i + 1)
+            if j < 0:
+                raise ValueError("unterminated quote")
+            out.append(cmd[i:j + 1])
+            i, word_start = j + 1, False
+        elif c == "$" and cmd.startswith("'", i + 1):
+            text, i = _ansi_c(cmd, i + 2)
+            out.append("'" + text.replace("'", "'\\''") + "'")
+            word_start = False
+        elif c == '"' or (c == "$" and cmd.startswith('"', i + 1)):
+            i += 1 if c == '"' else 2
+            buf = ['"']
+            while True:
+                if i >= n:
+                    raise ValueError("unterminated quote")
+                d = cmd[i]
+                if d == "\\" and cmd.startswith("\n", i + 1):
+                    i += 2
+                elif d == "\\" and cmd[i + 1:i + 2] in ("$", "`"):
+                    buf.append(cmd[i + 1])            # bash drops this backslash; shlex keeps it
+                    i += 2
+                elif d == "\\":
+                    buf.append(cmd[i:i + 2])
+                    i += 2
+                else:
+                    buf.append(d)
+                    i += 1
+                    if d == '"':
+                        break
+            out.append("".join(buf))
+            word_start = False
+        elif c == "#" and word_start:
+            j = cmd.find("\n", i)
+            i = n if j < 0 else j
+        elif word_start and c in "0123456789" and _FD_RE.match(cmd, i):
+            i = _FD_RE.match(cmd, i).end()
+        elif cmd.startswith("<<", i) and not cmd.startswith("<<<", i):
+            j = i + 2
+            strip = cmd.startswith("-", j)
+            j += strip
+            while j < n and cmd[j] in " \t":
+                j += 1
+            k = j
+            while k < n and cmd[k] not in _METACHARS:
+                k += 1
+            delim = re.sub(r"[\"'\\]", "", cmd[j:k])
+            if not delim:
+                raise ValueError("a here-document without a delimiter")
+            heredocs.append((delim, strip))
+            out.append("<< " + delim)
+            i, word_start = k, False
+        elif c == "\n":
+            out.append("\n")
+            i += 1
+            word_start = True
+            for delim, strip in heredocs:         # the bodies start on the next line
+                while i < n:
+                    j = cmd.find("\n", i)
+                    line = cmd[i:] if j < 0 else cmd[i:j]
+                    i = n if j < 0 else j + 1
+                    if (line.lstrip("\t") if strip else line) == delim:
+                        break
+            heredocs = []
+        else:
+            out.append(c)
+            i += 1
+            word_start = c in _METACHARS
+    return "".join(out)
+
+
 def _segments(cmd: str) -> list:
-    """The command as lists of words, one list per simple command."""
+    """The command (as `_normalise` gives it) as lists of words, one per simple command."""
     # A newline ends a command as `;` does (inside quotes the replacement only changes a
-    # string nobody reads); a backslash before a newline joins the two lines.
-    text = cmd.replace("\\\n", " ").replace("\r", "\n").replace("\n", " ; ").replace("`", " ; ")
+    # string nobody reads).
+    text = cmd.replace("\r", "\n").replace("\n", " ; ").replace("`", " ; ")
     lex = shlex.shlex(text, posix=True, punctuation_chars=";&|()<>")
     lex.whitespace_split = True
     lex.commenters = ""
@@ -280,11 +483,8 @@ def _segments(cmd: str) -> list:
                 segs.append(cur)
             cur, skip_next = [], False
         elif tok and set(tok) <= set("<>&") and ("<" in tok or ">" in tok):
-            # A redirection: the operator, its target and a file-descriptor number before
-            # it are not words of the command. (A here-document never gets this far: with
-            # an install in the text it is refused before the command is split.)
-            if cur and cur[-1].isdigit():
-                cur.pop()
+            # A redirection: the operator and its target are not words of the command (a
+            # file-descriptor number against the operator was left out by _normalise).
             skip_next = True
         elif skip_next:
             skip_next = False
@@ -345,6 +545,10 @@ def _is_pip_path(text: str) -> bool:
     return "/" in t and bool(_PIP_RE.match(os.path.basename(t)))
 
 
+_PY_MODPIP_RE = re.compile(r"^-[A-Za-z]*mpip(?:\.\S*)?$")
+_PY_MODFLAG_RE = re.compile(r"^-[A-Za-z]*m$")
+
+
 def _has_install_words(words: list) -> bool:
     """A manager word followed by an install word, anywhere among the words."""
     for i, w in enumerate(words):
@@ -357,8 +561,11 @@ def _has_install_words(words: list) -> bool:
         if _PY_RE.match(base) and "pip" in rest and any(
                 r in ("install", "download", "wheel") for r in rest):
             return True
-        if base == "npm" and any(r in _NPM_INSTALL or r in _NPM_REFUSED for r in rest):
+        if base == "npm" and any(_npm_fetches(r) for r in rest):
             return True
+        if (_PY_MODPIP_RE.match(w) or (_PY_MODFLAG_RE.match(w) and rest[:1] == ["pip"])) and any(
+                r in ("install", "download", "wheel") for r in rest):
+            return True                                    # (any interpreter) -mpip install
         verbs = _UNCOVERED.get(base)
         if verbs is not None and (not verbs or any(r in verbs for r in rest)):
             return True
@@ -393,7 +600,7 @@ def _pip_install(args: list) -> list:
         else:
             m = _PYPI_REQ_RE.match(a)
             if not m or not _PYPI_NAME_RE.match(m.group(1)):
-                raise Refuse(f"`{a[:80]}` is not NAME or NAME==VERSION (a path, a URL, a range "
+                raise Refuse(f"`{safe_reason(a)[:80]}` is not NAME or NAME==VERSION (a path, a URL, a range "
                              "and a marker are not verifiable)")
             pkgs.append(Package("pypi", norm_pypi(m.group(1)),
                                 m.group(2).lower() if m.group(2) else None))
@@ -475,7 +682,7 @@ def _npm_install(args: list, now: float, cooldown_days: int) -> list:
                 name, version = a[:at], a[at + 1:]
             if not _NPM_NAME_RE.match(name) or (version is not None
                                                 and not _NPM_VERSION_RE.match(version)):
-                raise Refuse(f"`{a[:80]}` is not NAME or NAME@VERSION with an exact version "
+                raise Refuse(f"`{safe_reason(a)[:80]}` is not NAME or NAME@VERSION with an exact version "
                              "(a tag, a range, a path, a URL and an alias are not verifiable)")
             pkgs.append(Package("npm", name, version))
         i += 1
@@ -494,14 +701,14 @@ def _npm(args: list, now: float, cooldown_days: int) -> list:
     i = 0
     while i < len(args) and args[i].startswith("-"):
         if args[i] not in _NPM_GLOBAL_OK:
-            if any(a in _NPM_INSTALL or a in _NPM_REFUSED for a in args[i + 1:]):
+            if any(_npm_fetches(a) for a in args[i + 1:]):
                 raise Refuse(f"npm option `{args[i].split('=', 1)[0]}` before the subcommand "
                              "is not on this gate's list")
             return []
         i += 1
     if i >= len(args):
         return []
-    sub, rest = args[i], args[i + 1:]
+    sub, rest = _npm_deref(args[i]), args[i + 1:]
     if sub in _NPM_INSTALL:
         return _npm_install(rest, now, cooldown_days)
     if sub in ("exec", "x") and ("--no-install" in rest or "--no" in rest):
@@ -519,28 +726,138 @@ def _npm(args: list, now: float, cooldown_days: int) -> list:
     return []
 
 
-def packages_of(cmd: str, now: float, cooldown_days: int = MIN_COOLDOWN_DAYS) -> list:
-    """Every package the command would install, or Refuse. [] when it installs nothing."""
-    # p''ip, "pi"p and p\\ip are pip to the shell: the cheap tests read the text the way the
-    # shell will, with quotes and backslashes removed, as well as the text as written.
-    unquoted = re.sub(r"[\"'\\]", "", cmd)
-    if not (_PREFILTER_RE.search(cmd) or _PREFILTER_RE.search(unquoted)):
+_ANSI_ANY_RE = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.S)
+
+
+def _ansi_or_as_is(m) -> str:
+    try:
+        return _ansi_c(m.group(1) + "'", 0)[0]
+    except ValueError:                                     # `\c'`: the quote was eaten
+        return m.group(0)
+
+
+def _ansi_views(cmd: str) -> list:
+    """Every $'...' in the text decoded wherever it stands, also with the backslashes of up
+    to three levels of nested quoting collapsed: `bash -c "\\$'\\\\x70ip' ..."` runs pip."""
+    if "$'" not in cmd:
         return []
+    out, t = [], cmd
+    for _ in range(4):
+        dec = _ANSI_ANY_RE.sub(_ansi_or_as_is, t)
+        out += [dec, _unq(dec)]
+        t = t.replace("\\\\", "\\")
+    return out
+
+
+def _unq(text: str) -> str:
+    """The text with the shell's quotes and backslashes taken out: p''ip, "pi"p and p\\ip
+    are all pip to the shell."""
+    return re.sub(r"[\"'\\]", "", text)
+
+
+def _python_target(args: list) -> tuple:
+    """What a Python command line runs, read option by option the way Python reads it:
+    ("module", NAME, rest), ("code", CODE, rest), ("script", PATH, rest) or ("stdin", "", rest).
+    -W and -X take a value (attached or the next word); -m and -c end the options."""
+    j = 0
+    while j < len(args):
+        a = args[j]
+        if a == "--":
+            if j + 1 < len(args):
+                return "script", args[j + 1], args[j + 2:]
+            return "stdin", "", []
+        if a == "-":
+            return "stdin", "", args[j + 1:]
+        if not a.startswith("-"):
+            return "script", a, args[j + 1:]
+        if a.startswith("--"):
+            j += 2 if a == "--check-hash-based-pycs" else 1
+            continue
+        nxt = j + 1
+        for k in range(1, len(a)):
+            ch = a[k]
+            if ch in "mcWX":
+                value = a[k + 1:] if k + 1 < len(a) else (args[j + 1] if j + 1 < len(args) else "")
+                nxt = j + 1 if k + 1 < len(a) else j + 2
+                if ch == "m":
+                    return "module", value, args[nxt:]
+                if ch == "c":
+                    return "code", value, args[nxt:]
+                break                                      # -W ARG / -X ARG: the value is used up
+        j = nxt
+    return "stdin", "", []
+
+
+_GLOB_RE = re.compile(r"[][{}*?]")           # pi[p] and {pip,} are pip to the shell, too
+_STDIN_SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish", "busybox"}
+# Words that, after a program name the shell expands ($X, a glob, a brace), make it an install.
+_VERB_WORDS = {"install", "i", "download", "wheel", "exec", "x", "ci", "dlx", "sync"}
+_MAX_DEPTH = 3
+
+
+def _shell_reads_stdin(args: list) -> bool:
+    shorts = [a[1:] for a in args if a.startswith("-") and not a.startswith("--")]
+    if any("c" in f for f in shorts):
+        return False                                       # -c STRING: read as a command
+    if any("s" in f for f in shorts):
+        return True
+    return not [a for a in args if not a.startswith(("-", "+"))]
+
+
+def _check_shell(base: str, args: list, now: float, cooldown_days: int, depth: int) -> None:
+    """A shell (or any program that runs its arguments as commands): its arguments are read
+    as written, with the quotes taken out, and each one again as a command of its own."""
+    plain = [_unq(a) for a in args]
+    if (any(_RAW_INSTALL_RE.search(a) for a in args + plain) or _has_install_words(args)
+            or _has_install_words(plain)):
+        raise Refuse(f"an install run through `{base}` cannot be read; run the install as a "
+                     "command of its own")
+    for a in args:
+        if depth >= _MAX_DEPTH:
+            if _PREFILTER_RE.search(a) or _PREFILTER_RE.search(_unq(a)):
+                raise Refuse(f"commands nested more than {_MAX_DEPTH} deep name a package manager")
+            continue
+        try:
+            inner = packages_of(a, now, cooldown_days, depth + 1)
+        except Refuse:
+            inner = True
+        if inner:
+            raise Refuse(f"an install run through `{base}` cannot be read; run the install as "
+                         "a command of its own")
+
+
+def packages_of(cmd: str, now: float, cooldown_days: int = MIN_COOLDOWN_DAYS,
+                _depth: int = 0) -> list:
+    """Every package the command would install, or Refuse. [] when it installs nothing."""
+    try:
+        text = _normalise(cmd)
+    except ValueError:
+        text = None
+    # The cheap tests read the command as written, with the quotes taken out, and as bash
+    # reads it ($'\x70ip' is pip too).
+    views = [cmd, _unq(cmd), _GLOB_RE.sub("", _unq(cmd))] + (
+        [text, _unq(text)] if text is not None else []) + _ansi_views(cmd)
+    if not any(_PREFILTER_RE.search(v) for v in views):
+        return []
+    if text is None:
+        raise Refuse("the command could not be read (unbalanced quotes) and names a "
+                     "package manager")
+    raw_install = any(_RAW_INSTALL_RE.search(v) for v in views)
     hidden = "$(" in cmd or "`" in cmd or "<(" in cmd or ">(" in cmd or "<<" in cmd
-    if hidden and (_RAW_INSTALL_RE.search(cmd) or _RAW_INSTALL_RE.search(unquoted)):
+    if hidden and raw_install:
         raise Refuse("an install inside a command substitution or a here-document cannot be "
                      "read; run the install as a command of its own")
     try:
-        segs = _segments(cmd)
+        segs = _segments(text)
     except ValueError:
-        if _RAW_INSTALL_RE.search(cmd):
-            raise Refuse("the command could not be read (unbalanced quotes) and names an install")
-        return []
-    pkgs, exported = [], []
+        raise Refuse("the command could not be read and names a package manager") from None
+    pkgs, exported, reads_stdin = [], [], False
     for words in segs:
         words, assigns = _strip_wrappers(words)
         if not words:
             continue
+        if len(words[0]) > 1 and words[0].startswith("="):
+            words = [words[0][1:]] + words[1:]            # zsh: =pip is the path of pip
         base = os.path.basename(words[0])
         args = words[1:]
         found = None
@@ -550,40 +867,20 @@ def packages_of(cmd: str, now: float, cooldown_days: int = MIN_COOLDOWN_DAYS) ->
         if _PIP_RE.match(base):
             found = _pip(args)
         elif _PY_RE.match(base):
-            module, after, j = None, [], 0
-            while j < len(args):
-                a = args[j]
-                if a == "--":
-                    if j + 1 < len(args) and _is_pip_path(args[j + 1]):
-                        module, after = "pip", args[j + 2:]
-                    break
-                if not a.startswith("-") or a == "-":
-                    if _is_pip_path(a):                    # python .../site-packages/pip
-                        module, after = "pip", args[j + 1:]
-                    break                                  # the script: its arguments are its own
-                if a.startswith("--"):
-                    j += 1
-                    continue
-                m = _PY_MODULE_FLAG_RE.match(a)
-                if m and "c" not in a[1:a.index("m")]:     # -m pip, -mpip, -Im pip, -Impip
-                    if m.group(1):
-                        module, after = m.group(1), args[j + 1:]
-                    elif j + 1 < len(args):
-                        module, after = args[j + 1], args[j + 2:]
-                    break
-                flags = a[1:]
-                if "c" in flags:
-                    break                                  # -c CODE: read below
-                # -W ARG and -X ARG take a value, attached or as the next word
-                k = min((flags.index(x) for x in "WX" if x in flags), default=-1)
-                j += 2 if k >= 0 and k == len(flags) - 1 else 1
-            if module is not None and (module == "pip" or module.startswith("pip.")):
-                found = _pip(after)
-            elif module is not None and module.split(".")[0] in _PY_MANAGER_MODULES:
-                raise Refuse(f"`{module.split('.')[0]}` is not a package manager this gate covers")
-            elif any(_RAW_INSTALL_RE.search(a) for a in args[:j + 2]):  # up to -c CODE
+            kind, value, rest = _python_target(args)
+            if kind == "module" and (value == "pip" or value.startswith("pip.")):
+                found = _pip(rest)
+            elif kind == "module" and value.split(".")[0] in _PY_MANAGER_MODULES:
+                raise Refuse(f"`{value.split('.')[0]}` is not a package manager this gate covers")
+            elif kind == "script" and _is_pip_path(value):  # python .../site-packages/pip
+                found = _pip(rest)
+            elif kind == "code" and (_RAW_INSTALL_RE.search(value) or _RAW_INSTALL_RE.search(
+                    _unq(value)) or ("pip" in _unq(value) and re.search(
+                        r"install|download|wheel", _unq(value)))):
                 raise Refuse("an install inside a Python command line cannot be read; run "
                              "the install as a command of its own")
+            elif kind == "stdin":
+                reads_stdin = True
         elif base == "npm":
             found = _npm(args, now, cooldown_days)
         elif base == "npx":
@@ -595,22 +892,33 @@ def packages_of(cmd: str, now: float, cooldown_days: int = MIN_COOLDOWN_DAYS) ->
         elif base in _UNCOVERED:
             verbs = _UNCOVERED[base]
             bare = not [a for a in args if not a.startswith("-")]
-            if not verbs or any(a in verbs for a in args) or ("" in verbs and bare):
+            pacman = base == "pacman" and any(
+                a in ("--sync", "--upgrade") or (re.match(r"^-[A-Za-z]+$", a) and (
+                    "U" in a or ("S" in a and not (set(a[1:]) - {"S"}
+                                                   and set(a[1:]) - {"S"} <= set("silgp")))))
+                for a in args)
+            if not verbs or any(a in verbs for a in args) or ("" in verbs and bare) or pacman:
                 raise Refuse(f"`{base}` is not a package manager this gate covers (pip and "
                              "npm are); its installs cannot be verified")
         elif base in _SHELLS:
-            if any(_RAW_INSTALL_RE.search(a) for a in args) or _has_install_words(args):
-                raise Refuse(f"an install run through `{base}` cannot be read; run the "
-                             "install as a command of its own")
+            _check_shell(base, args, now, cooldown_days, _depth)
+            if base in _STDIN_SHELLS and _shell_reads_stdin(args):
+                reads_stdin = True
+        elif any(ch in words[0] for ch in "$*?[{") and any(a in _VERB_WORDS for a in args):
+            raise Refuse(f"the program `{safe_reason(words[0])[:40]}` is a name the shell "
+                         "expands, followed by an install word; run the manager by its name")
         elif base not in _TEXT_COMMANDS and _has_install_words(args):
-            raise Refuse(f"an install run through `{base[:40]}` cannot be read; run the "
-                         "install as a command of its own")
+            raise Refuse(f"an install run through `{safe_reason(base)[:40]}` cannot be read; "
+                         "run the install as a command of its own")
         if found:
             bad = [a for a in assigns if _INDEX_ENV_RE.match(a)]
             if bad:
                 raise Refuse(f"`{bad[0]}=` on the install changes where the manager fetches "
                              "from or what it runs; only the configured registry is checked")
             pkgs.extend(found)
+    if reads_stdin and raw_install:
+        raise Refuse("install text is given to a shell or to Python on its standard input; "
+                     "run the install as a command of its own")
     if pkgs and exported:
         raise Refuse(f"`{exported[0]}` is set in the same command as the install; it changes "
                      "where the manager fetches from or what it runs")
@@ -804,6 +1112,28 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _tls_context(pol: Policy) -> ssl.SSLContext:
+    """The certificates the lookups trust: OpenSSL's compiled-in bundle plus the policy's
+    CA_FILE. SSL_CERT_FILE and SSL_CERT_DIR are not read: the session's environment must
+    not choose them. (On Windows the system store is used, as Python does.)"""
+    if os.name == "nt":
+        ctx = ssl.create_default_context()
+    else:
+        paths = ssl.get_default_verify_paths()
+        cafile = paths.openssl_cafile if os.path.isfile(paths.openssl_cafile or "") else None
+        capath = paths.openssl_capath if os.path.isdir(paths.openssl_capath or "") else None
+        if cafile or capath:
+            ctx = ssl.create_default_context(cafile=cafile, capath=capath)
+        elif pol.ca_file:
+            return ssl.create_default_context(cafile=pol.ca_file)
+        else:
+            raise Refuse("no certificate bundle at OpenSSL's default path; set CA_FILE in "
+                         "the gate's policy")
+    if pol.ca_file:
+        ctx.load_verify_locations(cafile=pol.ca_file)
+    return ctx
+
+
 def _fetch(url: str, pol: Policy, deadline: float):
     """(status, parsed JSON or None). Raises Refuse when the registry cannot be asked."""
     remaining = deadline - time.monotonic()
@@ -812,10 +1142,7 @@ def _fetch(url: str, pol: Policy, deadline: float):
     handlers = [urllib.request.ProxyHandler(
         {"http": pol.proxy, "https": pol.proxy} if pol.proxy else {}), _NoRedirect()]
     if url.startswith("https://"):
-        ctx = ssl.create_default_context()
-        if pol.ca_file:
-            ctx.load_verify_locations(cafile=pol.ca_file)
-        handlers.append(urllib.request.HTTPSHandler(context=ctx))
+        handlers.append(urllib.request.HTTPSHandler(context=_tls_context(pol)))
     opener = urllib.request.build_opener(*handlers)
     req = urllib.request.Request(url, headers={"Accept": "application/json",
                                                "User-Agent": "governance-install-gate"})
@@ -957,7 +1284,7 @@ def _default_log() -> str:
         return str(Path.home() / ".claude" / "governance" / "logs" / "install-gate.log")
 
 
-_URL_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S*")
+_URL_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s`'\"]*")
 _CRED_RE = re.compile(r"[^\s`'\"/]*:[^\s`'\"@/]*@")
 
 

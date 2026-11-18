@@ -98,7 +98,21 @@ What the default tier does guarantee since the 2026-11-10 review fixes:
   checked with lstat and then opened by path; (i) policy files may be world-readable (they
   hold no secret; group and other write are refused); (j) when no root policy directory
   exists the user tier is used: install the root-owned directory where that matters (the
-  Bulletproof stack ships one).
+  Bulletproof stack ships one). Accepted after its second review round (2026-11-18; its
+  six HIGH findings are fixed and tested): (k) the guard reads the command the way bash
+  reads it (comments, `$'...'`, `$"..."`, here-documents, a descriptor number against a
+  redirection, zsh's `=NAME`) and reads text given to a shell again, up to three levels;
+  it does not model every bash or zsh expansion, and a form outside that reading falls
+  under (a); a double-quoted `$(...)` that itself holds double quotes is read as plain
+  double-quoted text; (l) a manager not in the guard's table (`_UNCOVERED`) is not seen
+  (`bun a` is unconfirmed and not listed); (m) fail-closed false positives: a command whose
+  quotes do not close and that names a manager word is refused although bash would not run
+  it, and so is install text in a comment of a command that pipes into a shell or holds a
+  substitution; (n) Python under a name other than `python*`, `pypy*`, `ipython*` or
+  `py*` is read only by the generic check (`-m pip` / `-mpip` followed by an install word);
+  (o) on Windows the lookups use Python's default context, whose loader reads
+  `SSL_CERT_FILE`; elsewhere only OpenSSL's compiled-in bundle and `CA_FILE` are trusted,
+  and with neither present every lookup is refused.
 - Known limitations of 0.3.7, accepted after the fix-confirmation review (2026-11-18):
   (a) on the user tier the web approver's config may be owned by the session's account,
   so the agent can choose the approvals directory and the approver uids there; a file

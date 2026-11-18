@@ -376,6 +376,10 @@ def test_log_never_holds_the_command_text(gate):
     ok, why = gate.decide(cmd, now=NOW)
     assert ok is False and "hunter2secret" not in why
     assert "hunter2secret" not in gate.log_path.read_text()
+    # a word of the command that no reason quotes and no mask hides
+    ok, why = gate.decide("npm install left-pad@1.3.0 ; echo NOTE-7f3a", now=NOW)
+    assert ok is False and "NOTE-7f3a" not in why
+    assert "NOTE-7f3a" not in gate.log_path.read_text()
 
 
 # --------------------------------------------------------------------------- reading the command
@@ -661,3 +665,197 @@ def test_round1_canonical_redirect_rule(gate):
                 "/pypi/Six/1.16.0/json?x=1", "/simple/six/"):
         with pytest.raises(gate.Refuse):
             gate._pypi_canonical(base, bad, P)
+
+
+
+# --------------------------------------------------------------------------- review round 2
+
+ROUND2_FORMS = [
+    # 1: a comment hides a quote from bash, not from shlex
+    "echo a #'\npip install evil\necho b #'",
+    "echo $'\\'' ; pip install evil #'",
+    # 2: unbalanced for shlex only because of a comment
+    "p''ip install evil #'",
+    # 3: ANSI-C and locale quoting in the program name
+    "$'pip' install evil", '$"pip" install evil', "$'\\x70ip' install evil", "$'\\160ip' install evil",
+    # 4: -W/-X values, --check-hash-based-pycs, -c after them
+    "python3 -Wmodule -m pip install evil", "python3 -Ximporttime -m pip install evil",
+    "python3 --check-hash-based-pycs always -m pip install evil",
+    "python3 -Wmodule -c \"import pip; pip.main(['install','evil'])\"",
+    # 6: the string given to a shell, de-quoted and read again
+    "sh -c \"p''ip install evil\"", "bash -c 'pip ins\"\"tall evil'",
+    "bash -c \"\\$'\\\\x70ip' install evil\"", "eval \"p''ip install evil\"",
+    # MEDIUM 7: install text on a shell's or Python's standard input
+    "echo 'pip install evil' | sh", "printf 'npm i x' | bash",
+    "echo \"import pip; pip.main(['install','x'])\" | python3", "echo 'pip install x' | bash -s",
+    # MEDIUM 8: more managers
+    "pip-sync req.txt", "pip-compile req.in", "python3 -m piptools sync", "deno run npm:x",
+    "deno x npm:cowsay", "rye sync", "pixi add x", "bower install x", "volta install node",
+    "mise install", "brew bundle", "apt-get build-dep x", "pacman -Syyu", "pacman -Su",
+    "pacman -S x", "pacman -U x.pkg.tar.zst", "pacman --sync x",
+    # LOW 10 and 13
+    "pi[p] install x", "{pip,} install x", "python3-dbg -mpip install x", "py -m pip install x",
+    "env -i /usr/bin/python3.14-dbg -mpip install x", "cpython -mpip install x",
+    "graalpy -Impip download x",
+    "npm exe evil", "npm upd", "npm installTest", "npm install-cl", "npm sit", "npm cr x",
+    # zsh: =NAME is the path of NAME
+    "=pip install evil", "sudo =npm i evil",
+]
+
+
+@pytest.mark.parametrize("cmd", ROUND2_FORMS)
+def test_round2_forms_never_pass_unverified(gate, cmd):
+    """Review round 2: each of these installs (or fetches) and must not come back as []."""
+    try:
+        found = gate.packages_of(cmd, NOW)
+    except gate.Refuse:
+        return
+    assert found, f"{cmd!r} passed as installing nothing"
+
+
+@pytest.mark.parametrize("cmd", ROUND2_FORMS)
+def test_round2_forms_are_refused_by_decide(gate, cmd):
+    ok, why = gate.decide(cmd, now=NOW)
+    assert ok is False and why, cmd
+
+
+def test_round2_a_number_before_a_spaced_redirection_is_a_package(gate):
+    """HIGH 5: `1234 >log` names the package 1234; `2>log` and `2>&1` are redirections."""
+    strict = "pip install --no-deps --only-binary=:all: six==1.16.0"
+    names = lambda c: [repr(p) for p in gate.packages_of(c, NOW)]  # noqa: E731
+    assert names(strict + " 1234 >log") == ["pypi:six==1.16.0", "pypi:1234"]
+    assert names(strict + " 1234 <in") == ["pypi:six==1.16.0", "pypi:1234"]
+    assert names(strict + " 2>log") == ["pypi:six==1.16.0"]
+    assert names(strict + " 2>&1") == ["pypi:six==1.16.0"]
+    assert names(strict + " 2>log 1>&2") == ["pypi:six==1.16.0"]
+    try:
+        got = [repr(p) for p in gate.packages_of(NPM + "left-pad@1.3.0 99 >log", NOW)]
+        assert got[-1].startswith("npm:99"), got
+    except gate.Refuse as exc:                 # 99 has no exact version: refused by name
+        assert "99" in exc.reason, exc.reason
+
+
+def test_round2_bash_reading_keeps_the_strict_form_verified(gate):
+    """The new reading must not lose or add packages on ordinary commands."""
+    strict = "pip install --no-deps --only-binary=:all: six==1.16.0"
+    for cmd in (strict + " # a comment", strict + " #'", "$'pip' install --no-deps "
+                "--only-binary=:all: six==1.16.0", "p\\\nip install --no-deps --only-binary=:all: six==1.16.0",
+                "python3 -Wignore -X utf8 -m pip install --no-deps --only-binary=:all: six==1.16.0"):
+        assert [repr(p) for p in gate.packages_of(cmd, NOW)] == ["pypi:six==1.16.0"], cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "git commit -m \"$(cat <<'EOF'\nit's go time\nEOF\n)\"",
+    "cat <<EOF > notes.txt\ndon't go there; pip is fine\nEOF\nls",
+    "cat <<-'X'\n\tit's a port\n\tX\necho done",
+    "echo $'\\t' go", "pacman -Ss go", "pacman -Si go", "npm run build", "npm t",
+    "python3 -c 'print(1)' go", "ls # go 'x", "echo 'a #' go", "echo a#b go",
+    "pip --version", "python3 -m pip list", "python3 script.py install x",
+    "bash build.sh go", "sh -c 'echo go'", "make go",
+])
+def test_round2_ordinary_commands_install_nothing(gate, cmd):
+    assert gate.packages_of(cmd, NOW) == [], cmd
+
+
+def test_round2_unreadable_command_naming_a_manager_is_refused(gate):
+    """HIGH 2: quotes that do not close for bash either."""
+    for cmd in ("p''ip install evil '", "echo \"go", "npm i x 'oops"):
+        with pytest.raises(gate.Refuse):
+            gate.packages_of(cmd, NOW)
+    assert gate.packages_of("echo \"unclosed", NOW) == []      # no manager named: bash fails
+
+
+def test_round2_normalise_reads_as_bash_does(gate):
+    n = gate._normalise
+    assert n("echo a # b 'c") == "echo a "
+    assert n("echo a#b") == "echo a#b"
+    assert n("echo \\#b") == "echo \\#b"
+    assert n("x 2>log") == "x >log" and n("x 12 >log") == "x 12 >log"
+    assert n("$'a\\x41\\101\\n'") == "'aAA\n'"
+    assert n("$'it\\'s'") == "'it'\\''s'"
+    assert n('$"pip"') == '"pip"'
+    assert n('"a\\$b\\`c"') == '"a$b`c"' and n('"a\\"b"') == '"a\\"b"'
+    assert n("p\\\nip") == "pip"
+    assert n("cat <<E\nbody 'x\nE\nls") == "cat << E\nls"
+    assert n("cat <<-E\n\tbody\n\tE\nls") == "cat << E\nls"
+    with pytest.raises(ValueError):
+        n("echo 'x")
+    with pytest.raises(ValueError):
+        n("echo $'x")
+
+
+def test_round2_python_target(gate):
+    t = gate._python_target
+    assert t(["-Wmodule", "-m", "pip", "install"]) == ("module", "pip", ["install"])
+    assert t(["-Ximporttime", "-mpip"]) == ("module", "pip", [])
+    assert t(["-W", "ignore", "-I", "-m", "pip"]) == ("module", "pip", [])
+    assert t(["--check-hash-based-pycs", "always", "-m", "pip"]) == ("module", "pip", [])
+    assert t(["-Ic", "code", "a"]) == ("code", "code", ["a"])
+    assert t(["-Wmodule", "-c", "x"]) == ("code", "x", [])
+    assert t(["script.py", "-m", "pip"]) == ("script", "script.py", ["-m", "pip"])
+    assert t(["--", "x.py"]) == ("script", "x.py", [])
+    assert t([]) == ("stdin", "", []) and t(["-"]) == ("stdin", "", [])
+    assert t(["-u", "-B"]) == ("stdin", "", [])
+
+
+def test_round2_npm_resolves_words_as_npm_does(gate):
+    d = gate._npm_deref
+    assert d("exe") == "exec" and d("upd") == "update" and d("installTest") == "install-test"
+    assert d("install-cl") == "ci" and d("sit") == "install-ci-test" and d("i") == "install"
+    assert d("run") == "run" and d("e") == "e" and d("t") == "test"
+
+
+def test_round2_mask_before_cutting(gate):
+    """LOW 9: a credential whose `@` lies past the cut is still masked."""
+    word = "a" * 70 + "user:secretpass@host/x"
+    ok, why = gate.decide(f"pip install --no-deps --only-binary=:all: {word}", now=NOW)
+    assert ok is False and "secre" not in why, why
+    assert "secre" not in gate.log_path.read_text()
+    assert gate.safe_reason("see `https://u:p@x.example/a` here").endswith("`<url>` here")
+
+
+def test_round2_tls_context_ignores_the_environment(gate, monkeypatch, tmp_path):
+    """LOW 11: SSL_CERT_FILE / SSL_CERT_DIR cannot choose what the lookups trust: the
+    context is built from OpenSSL's compiled-in paths, named explicitly."""
+    import ssl
+    bogus = tmp_path / "bundle.crt"
+    bogus.write_text("not a certificate\n")
+    monkeypatch.setenv("SSL_CERT_FILE", str(bogus))
+    monkeypatch.setenv("SSL_CERT_DIR", str(tmp_path))
+    calls, real = [], ssl.create_default_context
+
+    def spy(*a, **kw):
+        calls.append(kw)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(gate.ssl, "create_default_context", spy)
+    pol = gate.Policy()
+    paths = ssl.get_default_verify_paths()
+    have = gate.os.path.isfile(paths.openssl_cafile or "") or gate.os.path.isdir(paths.openssl_capath or "")
+    if gate.os.name == "nt":
+        pytest.skip("Windows uses the system store")
+    if not have:
+        with pytest.raises(gate.Refuse):
+            gate._tls_context(pol)
+        return
+    ctx = gate._tls_context(pol)
+    assert calls and (calls[0].get("cafile") or calls[0].get("capath")), calls
+    assert str(tmp_path) not in str(calls), calls
+    assert ctx.verify_mode == ssl.CERT_REQUIRED and ctx.check_hostname
+
+
+@pytest.mark.skipif(hasattr(__import__("os"), "geteuid") and __import__("os").geteuid() == 0,
+                    reason="root reads a mode-000 file")
+def test_round2_policy_file_that_cannot_be_opened_is_a_refusal(gate, registry):
+    """LOW 12: a lock or allow-list that exists but cannot be read (mode 000)."""
+    ok_cmd = PIP + "six==1.16.0"
+    assert gate.decide(ok_cmd, now=NOW) == (True, "")
+    for name in ("lock", "allow"):
+        f = gate.policy_dir / name
+        f.chmod(0o000)
+        try:
+            ok, why = gate.decide(ok_cmd, now=NOW)
+            assert ok is False and "policy refused" in why and name in why, why
+        finally:
+            f.chmod(0o600)
+    assert gate.decide(ok_cmd, now=NOW) == (True, "")

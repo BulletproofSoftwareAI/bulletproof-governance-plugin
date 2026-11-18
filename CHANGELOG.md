@@ -29,8 +29,15 @@ nothing changes for an install that does not arm it.
 - Arming it: add a PreToolUse hook with matcher `Bash` that runs
   `python3 -I <plugin>/guards/install_gate_guard.py`, and install the policy directory.
   The Bulletproof stack's workspace runs it through its root-owned guard launcher.
-- Tests: `tests/test_install_gate.py` (207), including the plan's six named behaviours.
-  Every one of 41 mutations of the guard fails the tests.
+- The command is read the way bash reads it before it is split (comments, `$'...'`,
+  `$"..."`, here-documents, a descriptor number against a redirection, zsh's `=NAME`);
+  the text given to a shell is read again (up to three levels); Python options are read one
+  by one; npm subcommands are resolved as npm resolves them (abbreviations, camelCase);
+  install text piped into a shell or Python is refused. Refusal reasons and log lines mask
+  URLs and credentials. The lookups do not read `SSL_CERT_FILE` / `SSL_CERT_DIR`.
+- Tests: `tests/test_install_gate.py` (360), including the plan's six named behaviours and
+  every form found by two review rounds. Every one of 64 mutations of the guard fails the
+  tests.
 
 
 A second approver backend for the approval gate, `web`, for installs where the approver
