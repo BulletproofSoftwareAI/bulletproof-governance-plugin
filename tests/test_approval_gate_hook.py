@@ -364,3 +364,57 @@ def test_hook_runs_as_a_real_subprocess_on_a_non_outbound_tool():
     )
     assert p.returncode == 0
     assert p.stdout.strip() == ""
+
+
+# ---------------------------------------------------------------------------
+# The watchdog: an evaluation that does not finish in time is a deny, never a kill.
+# ---------------------------------------------------------------------------
+def test_evaluation_that_never_finishes_is_denied_before_the_timeout(monkeypatch):
+    import threading
+    import time
+
+    mod = load_hook()
+    release = threading.Event()
+
+    def hang(*_a, **_k):
+        release.wait(60)
+        return {"decision": "allow", "sha256": "x", "reason": "late"}
+
+    monkeypatch.setattr(mod, "evaluate", hang)
+    monkeypatch.setattr(mod, "is_outbound", lambda *_a, **_k: True)
+    monkeypatch.setattr(mod, "EVALUATE_BUDGET_S", 0.5)
+
+    def fake_exit(code):
+        raise SystemExit(code)
+    monkeypatch.setattr(mod, "_hard_exit", fake_exit)
+    started = time.time()
+    code, out = drive(mod, {"tool_name": "Artifact", "tool_input": {"title": "x"}}, monkeypatch)
+    release.set()
+    assert code == 0 and decision_of(out) == "deny"
+    assert "TIMED OUT" in out["hookSpecificOutput"]["permissionDecisionReason"]
+    assert time.time() - started < 5
+
+
+def test_watchdog_budget_sits_between_the_web_wait_and_the_hook_timeout():
+    import importlib.util as iu
+    mod = load_hook()
+    spec = iu.spec_from_file_location("_wa_budget", HOOK.parent.parent / "guards" / "web_approval.py")
+    web = iu.module_from_spec(spec)
+    spec.loader.exec_module(web)
+    hooks = json.loads((HOOK.parent / "hooks.json").read_text())
+    timeouts = [h.get("timeout") for group in hooks["hooks"]["PreToolUse"] for h in group["hooks"]
+                if "approval_gate" in h.get("command", "")]
+    assert timeouts and all(t == web.HOOK_TIMEOUT for t in timeouts), timeouts
+    web_total = web.MAX_TOTAL + web.SECOND_APPROVER_BOUND + web.AUDIT_BOUND
+    assert web_total + 10 <= mod.EVALUATE_BUDGET_S <= web.HOOK_TIMEOUT - 20
+
+
+def test_an_exception_in_the_evaluation_thread_still_denies(monkeypatch):
+    mod = load_hook()
+
+    def boom(*_a, **_k):
+        raise RuntimeError("evaluation failed")
+    monkeypatch.setattr(mod, "evaluate", boom)
+    monkeypatch.setattr(mod, "is_outbound", lambda *_a, **_k: True)
+    with pytest.raises(RuntimeError):
+        drive(mod, {"tool_name": "Artifact", "tool_input": {"title": "x"}}, monkeypatch)

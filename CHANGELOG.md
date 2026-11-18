@@ -4,6 +4,69 @@ All notable changes to this plugin. Versions follow semver; the version source i
 `.claude-plugin/plugin.json` (mirrored in `plugin.json`, `.claude-plugin/marketplace.json`
 and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
+## 0.3.7 — 2026-11-18
+
+A second approver backend for the approval gate, `web`, for installs where the approver
+works in a local web page run by another account (the Bulletproof stack's home app).
+Off unless a config file selects it; without that file the gate behaves as in 0.3.6.
+Tests: `tests/test_web_approver.py`.
+
+### Added
+- **`web` approver backend (`guards/web_approval.py`).** On an enforced outbound call
+  the approval hook writes `<governance data dir>/approvals/requests/<id>.json` (`id`,
+  `created`, `tool`, `summary`, `requester`, `expires`) and polls
+  `approvals/decisions/<id>.json` until the request expires (default and maximum 480 s).
+  A missing or expired decision is a deny. A decision counts only from a file another
+  account owns (no permission bit for "other"), in a directory the requesting account
+  cannot write, bound to the request's id and to the SHA-256 of the request text; a
+  decision file owned by the requesting account is ignored and recorded. Request files
+  are 0600, or 0640 when their group is the configured approver group. Telegram stays an optional second approver:
+  the first decision wins (at the same check a web deny wins), and what each approver
+  said is written to `requests/<id>.result.json` and `requests/audit.jsonl`.
+- **The backend is selected by a file, never by the environment:**
+  `/usr/local/governance-lib/governance-approver.env` (root-owned, and then the only file
+  read) or `~/.claude/state/governance-approver.env`. The approvals directory is a key in
+  that file (`GOVERNANCE_WEB_APPROVAL_DIR`, required), never derived from an environment
+  variable. Keys and rules: docs/CONFIGURATION.md, "The `web` approver".
+- The approval hook returns a one-line `systemMessage` with the outcome of a web request.
+- The hook's self-protection also refuses a shell or editor write that names an
+  `approvals/decisions` path.
+
+### Security
+- **A FIFO named as the payload file no longer holds the approval hook.** The gate read
+  every file the tool input names with a plain `open()`. A FIFO there blocked the hook
+  until its timeout killed it, and a killed PreToolUse hook lets the call go on, so the
+  send went out unreviewed. A payload file is now read only when it is a regular file,
+  without blocking; anything else is an unreadable payload. Found while reviewing the web
+  approver; it affects 0.3.6 and earlier with either approver. Test:
+  `tests/test_approval_gates.py::test_fifo_as_payload_file_cannot_hold_the_hook`.
+- **A payload file that keeps growing no longer holds the approval hook.** The hash read
+  each named file until EOF, so a file another process kept extending was never finished,
+  and the hook was killed by its timeout (the call went on). The hash now reads the size
+  the file had at open, at most 64 MiB; a larger file, or one that grows or shrinks while
+  it is read, is an unreadable payload. Affects 0.3.6 and earlier. Test:
+  `tests/test_approval_gates.py::test_payload_file_is_hashed_by_its_size_never_until_eof`.
+- **Watchdog in the approval hook.** The evaluation runs in a thread; when it has not
+  finished in 570 s (`EVALUATE_BUDGET_S`, 30 s inside the 600 s hook timeout) the hook
+  answers deny, whatever step is still running. Tests:
+  `tests/test_approval_gate_hook.py::test_evaluation_that_never_finishes_is_denied_before_the_timeout`
+  and `test_watchdog_budget_sits_between_the_web_wait_and_the_hook_timeout`.
+
+### Changed
+- **`hooks/hooks.json`: the approval hook's timeout is 600 s (was 180 s).** The web
+  approver holds the hook for at most 550 s (a wait of at most 480 s per request); a hook
+  killed by its timeout lets the call go on, so the budget must be the larger number.
+  600 s is the value Claude Code documents as the default for command hooks. The
+  Telegram path is unchanged and still answers in one poll.
+- `tests/conftest.py` keeps the whole suite away from a web approver configured on the
+  host, as it already does for the Telegram approver.
+
+### Upgrade notes
+- Nothing changes until an approver config file exists. Not verified on a real second
+  account in this repository's CI (the suite runs as one user and simulates the other
+  account; `test_real_second_account` runs only as root); the Bulletproof stack's
+  container tests exercise it with two real accounts.
+
 ## 0.3.6 — 2026-11-14
 
 Fixes for the two Low findings assigned to this repository in the 2026-11-13 triage (rows

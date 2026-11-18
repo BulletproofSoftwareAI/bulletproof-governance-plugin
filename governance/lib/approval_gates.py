@@ -191,6 +191,30 @@ def normalize_hash(digest: str) -> str:
     return re.sub(r"[^0-9a-fA-F]", "", digest or "").lower()
 
 
+# The most a payload file may hold to be hashed. Above it the file is an unreadable
+# payload (a deny): hashing is bounded by size, never "until EOF" (see payload_digest).
+MAX_PAYLOAD_FILE_BYTES = 64 * 1024 * 1024
+
+
+def _open_regular(fp: str) -> int:
+    """A read descriptor for fp, only when it is a regular file. Never blocks.
+
+    The path comes from the tool input, which the agent writes. A FIFO there used to
+    block this hook's plain open() for ever; the hook was then killed by its timeout, and
+    a killed PreToolUse hook lets the call go on, so the unreviewed send went out. A FIFO,
+    a device or a socket now raises OSError, which every caller treats as an unreadable
+    payload (it can never share a hash with real content)."""
+    import stat  # noqa: PLC0415
+    fd = os.open(fp, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError("not a regular file")
+    except OSError:
+        os.close(fd)
+        raise
+    return fd
+
+
 def collect_text(tool_input: dict, depth: int = 0) -> str:
     """Every string in the payload, plus the contents of any file being sent."""
     parts: list[str] = []
@@ -213,7 +237,7 @@ def collect_text(tool_input: dict, depth: int = 0) -> str:
     # the scan's memory; the hash has no such bound.
     for fp in referenced_files(tool_input):
         try:
-            with open(fp, encoding="utf-8", errors="replace") as fh:
+            with os.fdopen(_open_regular(fp), encoding="utf-8", errors="replace") as fh:
                 parts.append(fh.read(2_000_000))
         except OSError:
             # Cannot read what we are about to send -> cannot approve it.
@@ -275,9 +299,23 @@ def payload_digest(tool_input: dict) -> str:
         h.update(b"\x00file\x00" + fp.encode("utf-8", "surrogatepass") + b"\x00")
         try:
             inner = hashlib.sha256()
-            with open(fp, "rb") as fh:
-                for chunk in iter(lambda: fh.read(1 << 20), b""):
+            with os.fdopen(_open_regular(fp), "rb") as fh:
+                # Bounded by the size at open, never "until EOF": a file another process
+                # keeps extending never reaches EOF, the hook was killed by its timeout,
+                # and a killed hook lets the call go on. A file above the cap, one that
+                # shrinks while it is read, or one that is longer than it was at open, is
+                # an unreadable payload.
+                left = os.fstat(fh.fileno()).st_size
+                if left > MAX_PAYLOAD_FILE_BYTES:
+                    raise OSError("payload file too large")
+                while left > 0:
+                    chunk = fh.read(min(1 << 20, left))
+                    if not chunk:
+                        raise OSError("payload file shrank while it was read")
                     inner.update(chunk)
+                    left -= len(chunk)
+                if fh.read(1):
+                    raise OSError("payload file grew while it was read")
             h.update(b"\x00sha256\x00" + inner.digest())
         except OSError:
             # Cannot read what we are about to send -> cannot approve it.
@@ -304,8 +342,8 @@ def payload_preview(tool_name: str, tool_input: dict, limit: int = 420) -> str:
             bits.append(f"{k}={flat[:90]}{'…' if len(flat) > 90 else ''}")
     for fp in referenced_files(tool_input):
         try:
-            size = os.path.getsize(fp)
-            with open(fp, encoding="utf-8", errors="replace") as fh:
+            with os.fdopen(_open_regular(fp), encoding="utf-8", errors="replace") as fh:
+                size = os.fstat(fh.fileno()).st_size
                 head = " ".join(fh.read(160).split())
             bits.append(f"file {os.path.basename(fp)} ({size} bytes): {head[:120]}")
         except OSError:
@@ -377,6 +415,22 @@ def read_receipt(digest: str) -> dict | None:
         return None
 
 
+def _telegram_check(digest: str, wait: int = 0) -> tuple[bool, str, bool]:
+    """(approved, reason, configured). `configured` is False when there is no Telegram
+    channel at all (module unavailable or no bot config), True when one was asked."""
+    try:
+        tg = _load_telegram()
+    except Exception as exc:  # noqa: BLE001
+        return False, f"approval channel unavailable ({type(exc).__name__}); failing closed", False
+    try:
+        ok, why = tg.verify_live(digest, wait=wait)
+        return ok, why, True
+    except getattr(tg, "NotConfigured", ()) as exc:
+        return False, f"approval channel not configured: {exc}", False
+    except Exception as exc:  # noqa: BLE001
+        return False, f"approval check failed ({type(exc).__name__}); failing closed", True
+
+
 def is_approved(digest: str, wait: int = 0) -> tuple[bool, str]:
     """Ask Telegram. Returns (approved, reason).
 
@@ -392,16 +446,106 @@ def is_approved(digest: str, wait: int = 0) -> tuple[bool, str]:
     FAILS CLOSED on every failure mode -- no channel, unreachable, not yet
     approved -- because the alternative is transmitting unreviewed content.
     """
+    ok, why, _configured = _telegram_check(digest, wait)
+    return ok, why
+
+
+def _web_approver_path() -> Path:
+    """guards/web_approval.py, by the same rule as _approver_path: the installed copy only
+    from a root-owned directory, else the bundled one. Never chosen by the environment."""
+    installed = _SHARED_SURFACE / "web_approval.py"
+    if SHARED_SURFACE_TRUSTED and installed.is_file():
+        return installed
+    return _BUNDLED_GUARDS / "web_approval.py"
+
+
+def _load_web():
+    import importlib.util  # noqa: PLC0415
+    spec = importlib.util.spec_from_file_location("_gov_web_approval", _web_approver_path())
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _web_backend():
+    """(module, config) when the `web` approver is selected by its config file, else None.
+
+    Raises when a config file exists but is refused: the caller denies (fail closed).
+    A web module that cannot be loaded at all leaves the gate on its Telegram path, which
+    denies unless Telegram itself approves."""
     try:
-        tg = _load_telegram()
-    except Exception as exc:  # noqa: BLE001
-        return False, f"approval channel unavailable ({type(exc).__name__}); failing closed"
+        web = _load_web()
+    except Exception:  # noqa: BLE001
+        return None
     try:
-        return tg.verify_live(digest, wait=wait)
-    except getattr(tg, "NotConfigured", ()) as exc:
-        return False, f"approval channel not configured: {exc}"
-    except Exception as exc:  # noqa: BLE001
-        return False, f"approval check failed ({type(exc).__name__}); failing closed"
+        return web, web.load_config()
+    except web.NotConfigured:
+        return None
+
+
+def _bounded_telegram_check(digest: str, bound: float) -> tuple[bool, str, bool]:
+    """_telegram_check off the main thread, waited for `bound` seconds. A check that has
+    not answered (a name lookup, or a state file that blocks) is left behind and counts as
+    "not approved"; the channel is still treated as configured."""
+    import threading  # noqa: PLC0415
+    box = {}
+
+    def run():
+        box["answer"] = _telegram_check(digest)
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(bound)
+    return box.get("answer", (False, "approval check did not answer in time", True))
+
+
+def _web_round(web, cfg, tool_name: str, tool_input: dict, digest: str,
+               telegram_configured: bool, started: float) -> dict:
+    """One request to the web approver, with Telegram as the optional second approver.
+    Blocks until the first decision or the request's expiry. Returns evaluate()'s dict.
+
+    `started` is the monotonic time at which evaluate() began: the wait is cut so that the
+    whole hook ends inside its timeout (guards/web_approval.py, HOOK_TIMEOUT). The request
+    to the operator's phone and every Telegram check run off the main thread, bounded."""
+    preview = payload_preview(tool_name, tool_input)
+    second = before = None
+    if telegram_configured:
+        second = lambda: _telegram_check(digest)[:2]  # noqa: E731
+        before = lambda: _load_telegram().ensure_requested(digest, preview)  # noqa: E731
+    out = web.request_and_wait(cfg, digest, tool_name, preview, second=second,
+                               started=started, before_second=before)
+    rid = out.get("id") or "(none)"
+    if out.get("approved") is True:
+        try:
+            record_approval(digest, "APPROVE", operator=f"{out.get('winner')}:{out.get('by')}",
+                            note=f"web approval request {rid}")          # audit trail only
+        except Exception:  # noqa: BLE001
+            pass
+        return {"decision": "allow", "sha256": digest,
+                "reason": f"operator-approved content {digest[:16]} — {out.get('reason')}",
+                "notice": f"Governance: approval request {rid[:8]} released ({out.get('reason')})."}
+    return {
+        "decision": "deny",
+        "sha256": digest,
+        "notice": f"Governance: approval request {rid[:8]} not released ({out.get('reason')}).",
+        "reason": (
+            "EXTERNAL COMMUNICATION GATE — operator approval required.\n\n"
+            f"Tool:            {tool_name}\n"
+            f"Content SHA-256: {display_hash(digest)}\n"
+            f"Request:         {rid}\n"
+            f"Gate check:      {out.get('reason')}\n\n"
+            "The request was put in front of the operator in the web home (the "
+            "\"Needs you\" list) and was not approved.\n\n"
+            "WHAT TO DO NOW:\n"
+            "  1. Show the operator the EXACT content that would be sent, and the hash above.\n"
+            "  2. STOP. Release is the operator's action, taken in the web home. You do not\n"
+            "     perform it, and you do not instruct yourself in how to.\n"
+            "  3. Retry the send UNCHANGED only when the operator asks for it. Each attempt\n"
+            "     is a new request; an earlier decision is never reused.\n\n"
+            "Do not write a file, set a variable or run a command to clear this gate. A\n"
+            "decision counts only when another account wrote it; a decision file you can\n"
+            "write is ignored and recorded. Report the block instead."
+        ),
+    }
 
 
 def classify_third_party(text: str) -> str | None:
@@ -416,6 +560,7 @@ def evaluate(tool_name: str, tool_input: dict, gated_skill: bool = False) -> dic
     Fails CLOSED: any internal error becomes a deny, because the alternative is
     transmitting unreviewed content.
     """
+    started = time.monotonic()
     try:
         if not is_outbound(tool_name, tool_input):
             return {"decision": "allow", "reason": "not an outbound transmission",
@@ -452,7 +597,22 @@ def evaluate(tool_name: str, tool_input: dict, gated_skill: bool = False) -> dic
                     ),
                 }
 
-        approved, why = is_approved(digest)
+        # The `web` approver, when its config file selects it (guards/web_approval.py).
+        # Consulted FIRST: a config that exists but is refused raises here and becomes the
+        # deny below, whatever Telegram would say. With the web approver on, the hook may
+        # wait for minutes, so nothing may block without a bound: the Telegram check runs
+        # off the main thread (see web_approval.py, HOOK_TIMEOUT).
+        backend = _web_backend()
+        if backend is not None:
+            approved, why, tg_configured = _bounded_telegram_check(
+                digest, backend[0].SECOND_APPROVER_BOUND)
+            if approved:
+                return {"decision": "allow", "sha256": digest,
+                        "reason": f"operator-approved content {digest[:16]} — {why}"}
+            return _web_round(backend[0], backend[1], tool_name, tool_input, digest,
+                              tg_configured, started)
+
+        approved, why, tg_configured = _telegram_check(digest)
         if approved:
             return {"decision": "allow", "sha256": digest,
                     "reason": f"operator-approved content {digest[:16]} — {why}"}

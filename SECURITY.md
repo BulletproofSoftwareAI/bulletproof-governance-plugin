@@ -54,6 +54,66 @@ What the default tier does guarantee since the 2026-11-10 review fixes:
 - Code and config under `~/.claude/scripts/governance` and
   `/usr/local/governance-lib` are used only when root-owned.
 - When the approval gate cannot run, outbound tool calls are denied.
+- The `web` approver (0.3.7) is selected by a config file only, and accepts a decision
+  only from a file another account owns, in a directory the requesting account cannot
+  write, bound to the request's id and text (docs/CONFIGURATION.md, "The `web`
+  approver"). Not checked: ACLs on that directory. The approver config file follows the
+  Telegram config's rule (owner, no group or other write bit; a root-owned 0644 file is
+  accepted): it holds no secret. Known limitations of this backend, accepted after its
+  second review round (2026-11-18): the user-tier config path can be moved with
+  `GOVERNANCE_APPROVER_ENV`, as the Telegram config's can, so a project `env` block can
+  switch the user tier between the two approvers (it cannot produce an approval; install
+  the root-owned file to remove the choice); and a Telegram tap that arrives in the last
+  seconds of a web request can be consumed by a check the hook no longer waits for, so the
+  operator has to approve again (it fails closed).
+- A killed hook lets the call go on, so no step of the approval gate may block without a
+  bound. Since 0.3.7 a file named by the tool input is read only when it is a regular file
+  (a FIFO there used to hold the hook until its timeout), and with the web approver on,
+  every Telegram call and every write under `requests/` is bounded. Still unbounded on a
+  Telegram-only install: the Telegram approver's own state files under `~/.claude/state`
+  (`guards/telegram_approval.py` reads them with a plain open), which the session's
+  account can replace. Since 0.3.7 the hook also has a watchdog
+  (`hooks/approval_gate_hook.py`, `EVALUATE_BUDGET_S` 570 s): an evaluation that has not
+  finished by then, whatever step it is in, is answered with a deny before the 600 s
+  timeout, so an unbounded step costs the operator a retry, not the gate. A payload file
+  is hashed up to the size it had at open (at most 64 MiB); a larger file, or one that
+  grows or shrinks while it is read, is an unreadable payload (a deny).
+- Known limitations of 0.3.7, accepted after the fix-confirmation review (2026-11-18):
+  (a) on the user tier the web approver's config may be owned by the session's account,
+  so the agent can choose the approvals directory and the approver uids there; a file
+  system that reports a foreign owner it does not enforce (a user-mounted FUSE file
+  system) would then pass the ownership checks. Install the root-owned config
+  (`/usr/local/governance-lib/governance-approver.env`) where that matters; the Bulletproof
+  stack does. (b) In web mode the Telegram checks run in threads that are abandoned when
+  the hook answers; one stopped in the middle of writing the Telegram approver's offset or
+  `.used` file can leave it truncated (non-atomic `write_text`), which widens a window
+  that already existed when the hook was killed. (c) Two tests cannot fail on the check
+  they name (`test_decisions_directory_open_never_blocks` and the `{id}.result.json` case
+  of the requests-directory FIFO test): an `lstat` and a random temp name catch the FIFO
+  first. The O_NONBLOCK they name stays in the code.
+- Known limitations of 0.3.7, accepted after the second fix-confirmation review
+  (2026-11-18, `review-5.1-web-c4-fixcheck`; no HIGH found):
+  (d) MEDIUM, predates 0.3.7 (`hooks/approval_gate_run.sh`, `hooks/approval_gate_hook.py`):
+  the watchdog bounds the hook's own work, but the session's account can signal the hook
+  from outside. A loop of `SIGSTOP` on the Python child, or `SIGKILL` on the bash launcher,
+  holds the hook until its 600 s timeout, and a killed hook lets the call go on. (SIGINT,
+  SIGTERM or SIGKILL on the Python child already end in a deny.) It cannot be closed
+  inside the hook: the hook runs as the account it gates. Where it matters, run the
+  decision outside that account; in the Bulletproof stack the approval decision is
+  another account's file, but the hook process itself is still the session's.
+  (e) LOW (`hooks/approval_gate_hook.py`): the watchdog's `join` cannot return while the
+  evaluation thread holds the interpreter lock inside one long C call; the candidate is
+  the third-party regex over up to 2,000,000 characters per named file on a gated skill.
+  No way was found to make it span the budget. (f) LOW (`tests/test_approval_gate_hook.py`):
+  `test_an_exception_in_the_evaluation_thread_still_denies` checks that the exception
+  leaves `main()`, not the deny the `__main__` handler prints (that handler is covered by
+  the crash tests at the top of the file). (g) LOW (`governance/lib/approval_gates.py`,
+  `record_approval` and `_record_observation`): the approval receipt and the observation
+  log are opened with a plain open in directories the session's account can write. A FIFO
+  there makes the watchdog deny at 570 s; it fails closed, but the web audit can already
+  say "approved" for a call that was then denied, and an observed-only call (git push,
+  WebFetch) stalls. (h) LOW (`governance/lib/approval_gates.py`): a payload file above
+  64 MiB is always unreadable, so it cannot be approved (documented in the changelog).
 
 To take the approver's identity and the gate code out of the session's reach, install
 them root-owned ([docs/HARDENED-MODE.md](docs/HARDENED-MODE.md)). Reports that depend on

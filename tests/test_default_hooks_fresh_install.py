@@ -77,8 +77,11 @@ def test_hook_timeouts_are_seconds():
     pre_tool_check fails open anyway, so it gets 10 s. The approval gate must NOT be cut
     short: a hook killed by its timeout emits nothing, and nothing means allow, so a short
     budget would turn a slow Telegram round trip into an unreviewed outbound send. Its
-    worst case is about 127 s (getUpdates 5 s, then two request attempts of up to two
-    30 s sendMessage calls each, 1.5 s apart), so it gets 180 s."""
+    worst case on the Telegram path is about 127 s (getUpdates 5 s, then two request
+    attempts of up to two 30 s sendMessage calls each, 1.5 s apart). Since 0.3.7 the web
+    approver may hold the hook for up to 550 s in all (guards/web_approval.py, MAX_TOTAL;
+    tests/test_web_approver.py pins the relation), so it gets 600 s: the value Claude Code
+    documents as the default for command hooks, and the largest this test accepts."""
     cfg = json.loads((ROOT / "hooks" / "hooks.json").read_text())
     budgets = {("approval" if "approval_gate_hook.py" in h["command"] else "check"): h.get("timeout")
                for grp in cfg["hooks"]["PreToolUse"] for h in grp["hooks"]}
