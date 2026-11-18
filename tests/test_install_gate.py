@@ -416,7 +416,7 @@ def test_installs_that_are_read(gate, cmd, expected):
     "python3 tool.py -m pip install six", "npm pack", "npm cache verify", "uv venv .venv", "make test",
     "awk '{print $1}' requirements.txt", "node build.js", "export PIP_INDEX_URL=https://example.com/simple",
     "grep -rn 'pip install' docs/", "cat README.md | grep 'npm install'",
-    "cargo build", "go test ./...", "uv --version", "brew list", "apt list --installed",
+    "uv --version", "brew list", "apt list --installed",
     "yarn test", "pnpm run lint", "bundle exec rake", "poetry run pytest", "gem list",
     "docker compose up -d", "git add pipeline.py", "make install-hooks",
 ])
@@ -608,3 +608,56 @@ def test_guard_is_listed_as_opt_in_and_not_armed_by_the_plugin():
     hooks = (ROOT / "hooks" / "hooks.json").read_text()
     assert "install_gate_guard" not in hooks, "arming it on every install of the plugin would refuse installs with no policy"
     assert "install_gate_guard.py" in (ROOT / "guards" / "README.md").read_text()
+
+
+
+# --------------------------------------------------------------------------- review round 1
+
+@pytest.mark.parametrize("cmd", [
+    "p''ip install six", '"pi"p install six', "p\\ip install six", "n\\pm i left-pad",
+    "python3 -m p''ip install six",
+    "env -S 'pip install six'", 'env -S"npm i left-pad"', "env --split-string='pip install six'",
+    "python3 -X utf8 -m pip install six", "python3 -Wignore -m pip install six",
+    "python3 -W ignore -m pip install six", "python3 -X dev -I -m pip install six",
+    "pip-3 install six", "pip-3.12 install six",
+    "python3 /usr/lib/python3.14/site-packages/pip install six",
+    "python3 /usr/lib/python3/site-packages/pip/__main__.py install six",
+    "go run example.com/x@v1.2.3", "go mod download", "go build ./...", "cargo build",
+    "cargo fetch", "yarn", "bundle",
+])
+def test_round1_forms_never_pass_unverified(gate, cmd):
+    """Review round 1: each of these installs (or fetches) and must not come back as []."""
+    try:
+        found = gate.packages_of(cmd, NOW)
+    except gate.Refuse:
+        return
+    assert found, f"{cmd!r} passed as installing nothing"
+
+
+def test_round1_quoted_strict_form_is_still_verified(gate):
+    pkgs = gate.packages_of("p''ip install --no-deps --only-binary=:all: six==1.16.0", NOW)
+    assert [f"{p.eco}:{p.name}=={p.version}" for p in pkgs] == ["pypi:six==1.16.0"]
+    pkgs = gate.packages_of("env -S 'pip install --no-deps --only-binary=:all: six==1.16.0'", NOW)
+    assert [p.name for p in pkgs] == ["six"]
+    pkgs = gate.packages_of("python3 -X utf8 -m pip install --no-deps --only-binary=:all: six==1.16.0", NOW)
+    assert [p.name for p in pkgs] == ["six"]
+
+
+def test_round1_no_credential_in_a_reason_or_the_log(gate):
+    for cmd in ("pip install -ihttps://u:s3cret@idx.example/simple six",
+                "pip install --no-deps --only-binary=:all: https://u:s3cret@idx.example/six.whl"):
+        ok, why = gate.decide(cmd, now=NOW)
+        assert ok is False and "s3cret" not in why, why
+    assert "s3cret" not in gate.log_path.read_text()
+
+
+
+def test_round1_canonical_redirect_rule(gate):
+    P = gate.Package("pypi", "six", "1.16.0")
+    base = "https://pypi.org/pypi/six/1.16.0/json"
+    assert gate._pypi_canonical(base, "/pypi/Six/1.16.0/json", P) == "https://pypi.org/pypi/Six/1.16.0/json"
+    for bad in ("/pypi/other/1.16.0/json", "/pypi/Six/1.17.0/json", "/pypi/Six/json",
+                "https://evil.example/pypi/Six/1.16.0/json", "http://pypi.org/pypi/Six/1.16.0/json",
+                "/pypi/Six/1.16.0/json?x=1", "/simple/six/"):
+        with pytest.raises(gate.Refuse):
+            gate._pypi_canonical(base, bad, P)

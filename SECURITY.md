@@ -91,6 +91,14 @@ What the default tier does guarantee since the 2026-11-10 review fixes:
   written by the session's own account: an audit trail, not evidence; a log path that is not
   a regular file is skipped without blocking; (e) a command that merely mentions an install
   inside a substitution or here-document can be refused although it installs nothing.
+  Accepted after its first review round (2026-11-18): (f) the 15 s budget is checked
+  before each lookup; one slow lookup is bounded by the per-request timeout (8 s per socket
+  operation), and under the Bulletproof launcher a guard past 20 s is a refusal; (g) an npm
+  subcommand abbreviation this table does not list is not refused; (h) `CA_FILE` is
+  checked with lstat and then opened by path; (i) policy files may be world-readable (they
+  hold no secret; group and other write are refused); (j) when no root policy directory
+  exists the user tier is used: install the root-owned directory where that matters (the
+  Bulletproof stack ships one).
 - Known limitations of 0.3.7, accepted after the fix-confirmation review (2026-11-18):
   (a) on the user tier the web approver's config may be owned by the session's account,
   so the agent can choose the approvals directory and the approver uids there; a file

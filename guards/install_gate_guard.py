@@ -105,7 +105,7 @@ MAX_PACKAGES = 12
 # --------------------------------------------------------------------------- the command
 
 _PY_RE = re.compile(r"^(?:python|pypy)[0-9.]*$")
-_PIP_RE = re.compile(r"^pip[0-9.]*$")
+_PIP_RE = re.compile(r"^pip-?[0-9.]*$")
 _ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _PY_MODULE_FLAG_RE = re.compile(r"^-[A-Za-z]*m(.*)$")
 _PY_MANAGER_MODULES = ("easy_install", "pipx", "uv", "poetry", "pdm", "pipenv", "conda", "hatch")
@@ -118,7 +118,7 @@ _WRAPPERS = {"sudo", "doas", "env", "command", "exec", "builtin", "nohup", "time
 _WRAPPER_VALUE_OPTS = {
     "sudo": {"-u", "-g", "-C", "-h", "-p", "-r", "-t", "-U", "-D", "-R", "-T"},
     "doas": {"-u", "-C"},
-    "env": {"-u", "-C", "-S"},
+    "env": {"-u", "-C"},
     "nice": {"-n"},
     "ionice": {"-c", "-n", "-p"},
     "stdbuf": {"-i", "-o", "-e"},
@@ -140,7 +140,8 @@ _UNCOVERED = {
     "pipenv": ("install", "sync", "update"), "hatch": ("run", "env"),
     "conda": ("install", "create", "update", "upgrade"), "mamba": ("install", "create", "update"),
     "micromamba": ("install", "create", "update"), "easy_install": (),
-    "yarn": ("add", "install", "up", "upgrade", "dlx", "create", "global"),
+    # "" = the bare command, which installs the project's whole tree
+    "yarn": ("", "add", "install", "up", "upgrade", "dlx", "create", "global"),
     "pnpm": ("add", "install", "i", "up", "update", "dlx", "create", "import"), "pnpx": (),
     "bun": ("add", "install", "i", "x", "create", "update"), "bunx": (),
     "deno": ("install", "add", "cache"), "corepack": ("install", "prepare", "use", "up"),
@@ -151,8 +152,10 @@ _UNCOVERED = {
     "pacman": ("-S", "-Sy", "-Syu", "-U"), "brew": ("install", "upgrade", "reinstall", "tap"),
     "port": ("install", "upgrade"), "snap": ("install", "refresh"), "flatpak": ("install", "update"),
     "nix-env": ("-i", "-iA", "--install"), "gem": ("install", "update"),
-    "bundle": ("install", "update", "add"), "bundler": ("install", "update", "add"),
-    "cargo": ("install", "add", "update", "binstall"), "go": ("install", "get"),
+    "bundle": ("", "install", "update", "add"), "bundler": ("", "install", "update", "add"),
+    "cargo": ("install", "add", "update", "binstall", "build", "run", "fetch", "test", "check",
+              "bench", "doc", "vendor", "generate-lockfile"),
+    "go": ("install", "get", "run", "build", "test", "mod", "generate", "work", "vet", "list"),
     "composer": ("require", "install", "update", "create-project", "global"),
     "nuget": ("install", "restore"), "dotnet": ("add", "restore", "tool"),
     "cpan": (), "cpanm": (), "luarocks": ("install",), "opam": ("install", "upgrade"),
@@ -305,17 +308,41 @@ def _strip_wrappers(words: list) -> tuple:
         if base in _WRAPPERS:
             i += 1
             value_opts = _WRAPPER_VALUE_OPTS.get(base, set())
+            split = None
             while i < len(words) and (words[i].startswith("-") or _ASSIGN_RE.match(words[i])):
-                if _ASSIGN_RE.match(words[i]):
-                    assigns.append(words[i].split("=", 1)[0])
+                o = words[i]
+                if _ASSIGN_RE.match(o):
+                    assigns.append(o.split("=", 1)[0])
                     i += 1
-                elif words[i] in value_opts:
+                elif base == "env" and (o in ("-S", "--split-string") or o.startswith("-S")
+                                        or o.startswith("--split-string=")):
+                    # env -S STRING splits STRING into the command and its arguments.
+                    if o in ("-S", "--split-string"):
+                        split, i = (words[i + 1] if i + 1 < len(words) else ""), i + 2
+                    else:
+                        split, i = (o.split("=", 1)[1] if o.startswith("--") else o[2:]), i + 1
+                    break
+                elif o in value_opts:
                     i += 2
                 else:
                     i += 1
+            if split is not None:
+                try:
+                    inner = shlex.split(split)
+                except ValueError:
+                    raise Refuse("the command given to `env -S` could not be read") from None
+                words, i = inner + words[i:], 0
             continue
         break
     return words[i:], assigns
+
+
+def _is_pip_path(text: str) -> bool:
+    """A path that runs pip itself: .../pip, .../pip/, .../pip/__main__.py, .../pip-3.12."""
+    t = text.rstrip("/")
+    if t.endswith("/__main__.py"):
+        t = t[: -len("/__main__.py")]
+    return "/" in t and bool(_PIP_RE.match(os.path.basename(t)))
 
 
 def _has_install_words(words: list) -> bool:
@@ -494,10 +521,13 @@ def _npm(args: list, now: float, cooldown_days: int) -> list:
 
 def packages_of(cmd: str, now: float, cooldown_days: int = MIN_COOLDOWN_DAYS) -> list:
     """Every package the command would install, or Refuse. [] when it installs nothing."""
-    if not _PREFILTER_RE.search(cmd):
+    # p''ip, "pi"p and p\\ip are pip to the shell: the cheap tests read the text the way the
+    # shell will, with quotes and backslashes removed, as well as the text as written.
+    unquoted = re.sub(r"[\"'\\]", "", cmd)
+    if not (_PREFILTER_RE.search(cmd) or _PREFILTER_RE.search(unquoted)):
         return []
     hidden = "$(" in cmd or "`" in cmd or "<(" in cmd or ">(" in cmd or "<<" in cmd
-    if hidden and _RAW_INSTALL_RE.search(cmd):
+    if hidden and (_RAW_INSTALL_RE.search(cmd) or _RAW_INSTALL_RE.search(unquoted)):
         raise Refuse("an install inside a command substitution or a here-document cannot be "
                      "read; run the install as a command of its own")
     try:
@@ -520,26 +550,38 @@ def packages_of(cmd: str, now: float, cooldown_days: int = MIN_COOLDOWN_DAYS) ->
         if _PIP_RE.match(base):
             found = _pip(args)
         elif _PY_RE.match(base):
-            module, after = None, []
-            for j, a in enumerate(args):
-                if not a.startswith("-") or a in ("-", "--"):
+            module, after, j = None, [], 0
+            while j < len(args):
+                a = args[j]
+                if a == "--":
+                    if j + 1 < len(args) and _is_pip_path(args[j + 1]):
+                        module, after = "pip", args[j + 2:]
+                    break
+                if not a.startswith("-") or a == "-":
+                    if _is_pip_path(a):                    # python .../site-packages/pip
+                        module, after = "pip", args[j + 1:]
                     break                                  # the script: its arguments are its own
                 if a.startswith("--"):
+                    j += 1
                     continue
                 m = _PY_MODULE_FLAG_RE.match(a)
-                if m:                                      # -m pip, -mpip, -Im pip, -Impip
+                if m and "c" not in a[1:a.index("m")]:     # -m pip, -mpip, -Im pip, -Impip
                     if m.group(1):
                         module, after = m.group(1), args[j + 1:]
                     elif j + 1 < len(args):
                         module, after = args[j + 1], args[j + 2:]
                     break
-                if a[1:2] in ("c", "W", "X") or "c" in a[1:]:
-                    break                                  # -c CODE (read below), -W ARG, -X ARG
+                flags = a[1:]
+                if "c" in flags:
+                    break                                  # -c CODE: read below
+                # -W ARG and -X ARG take a value, attached or as the next word
+                k = min((flags.index(x) for x in "WX" if x in flags), default=-1)
+                j += 2 if k >= 0 and k == len(flags) - 1 else 1
             if module is not None and (module == "pip" or module.startswith("pip.")):
                 found = _pip(after)
             elif module is not None and module.split(".")[0] in _PY_MANAGER_MODULES:
                 raise Refuse(f"`{module.split('.')[0]}` is not a package manager this gate covers")
-            elif any(_RAW_INSTALL_RE.search(a) for a in args):
+            elif any(_RAW_INSTALL_RE.search(a) for a in args[:j + 2]):  # up to -c CODE
                 raise Refuse("an install inside a Python command line cannot be read; run "
                              "the install as a command of its own")
         elif base == "npm":
@@ -552,7 +594,8 @@ def packages_of(cmd: str, now: float, cooldown_days: int = MIN_COOLDOWN_DAYS) ->
                              "only what is already installed")
         elif base in _UNCOVERED:
             verbs = _UNCOVERED[base]
-            if not verbs or any(a in verbs for a in args):
+            bare = not [a for a in args if not a.startswith("-")]
+            if not verbs or any(a in verbs for a in args) or ("" in verbs and bare):
                 raise Refuse(f"`{base}` is not a package manager this gate covers (pip and "
                              "npm are); its installs cannot be verified")
         elif base in _SHELLS:
@@ -738,6 +781,24 @@ def load_policy() -> Policy:
 
 # --------------------------------------------------------------------------- the registries
 
+_REDIRECTS = (301, 302, 303, 307, 308)
+_PYPI_PATH_RE = re.compile(r"^/pypi/([^/]+)/(?:([^/]+)/)?json/?$")
+
+
+def _pypi_canonical(url: str, location: str, p: "Package") -> str:
+    """The one redirect a PyPI lookup follows: to the same scheme and host, to the JSON of
+    the same package by its normalised name (PyPI answers /pypi/django/json with a 301 to
+    /pypi/Django/json) and the same version. Refuse otherwise."""
+    here = urllib.parse.urlsplit(url)
+    there = urllib.parse.urlsplit(urllib.parse.urljoin(url, location))
+    m = _PYPI_PATH_RE.match(there.path)
+    if (there.scheme, there.netloc) != (here.scheme, here.netloc) or not m or there.query \
+            or norm_pypi(urllib.parse.unquote(m.group(1))) != p.name \
+            or (urllib.parse.unquote(m.group(2) or "") or None) != (p.version or None):
+        raise Refuse(f"the registry redirected the lookup of {p.name} elsewhere", p)
+    return urllib.parse.urlunsplit((there.scheme, there.netloc, there.path, "", ""))
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *_a, **_k):   # a 3xx answer is a failure, never followed
         return None
@@ -767,6 +828,8 @@ def _fetch(url: str, pol: Policy, deadline: float):
     except urllib.error.HTTPError as exc:
         if exc.code in (404, 410):
             return exc.code, None
+        if exc.code in _REDIRECTS:                 # not followed here: the caller decides
+            return exc.code, {"location": str(exc.headers.get("Location", ""))[:500]}
         raise Refuse(f"the registry answered HTTP {exc.code}")
     except Refuse:
         raise
@@ -805,6 +868,10 @@ def _pypi_published(p: Package, pol: Policy, deadline: float) -> float:
     else:
         url = f"{pol.pypi}/pypi/{quoted}/json"
     status, doc = _fetch(url, pol, deadline)
+    if status in _REDIRECTS:
+        status, doc = _fetch(_pypi_canonical(url, doc.get("location", ""), p), pol, deadline)
+        if status in _REDIRECTS:
+            raise Refuse(f"the registry redirected the lookup of {p.name} twice", p)
     if status != 200:
         raise Refuse(f"{p!r} does not exist in the registry (HTTP {status})", p, miss=True)
     info = doc.get("info") if isinstance(doc.get("info"), dict) else {}
@@ -890,11 +957,21 @@ def _default_log() -> str:
         return str(Path.home() / ".claude" / "governance" / "logs" / "install-gate.log")
 
 
+_URL_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S*")
+_CRED_RE = re.compile(r"[^\s`'\"/]*:[^\s`'\"@/]*@")
+
+
+def safe_reason(reason: str) -> str:
+    """A refusal reason with every URL and every user:password@ part masked: reasons can
+    quote a word of the command, and the command can carry a credential."""
+    return _CRED_RE.sub("<credential>@", _URL_RE.sub("<url>", str(reason)))[:300]
+
+
 def log_event(pol, event: str, package, reason: str) -> bool:
     """One JSON line. Never holds the command text (it can carry a credential)."""
     path = (pol.log if pol is not None and pol.log else "") or _default_log()
     rec = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "event": event,
-           "reason": reason[:300]}
+           "reason": safe_reason(reason)}
     if package is not None:
         rec.update(ecosystem=package.eco, name=package.name, version=package.version)
     try:
@@ -939,7 +1016,7 @@ def decide(cmd: str, now=None) -> tuple:
             except Refuse:
                 pol = None
         logged = log_event(pol, "registry-miss" if exc.miss else "refused", exc.package, exc.reason)
-        return False, exc.reason + ("" if logged else " (the refusal could not be logged)")
+        return False, safe_reason(exc.reason) + ("" if logged else " (the refusal could not be logged)")
 
 
 def _deny(reason: str) -> None:
