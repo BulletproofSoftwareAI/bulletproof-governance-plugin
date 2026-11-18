@@ -59,7 +59,20 @@ What the default tier does guarantee since the 2026-11-10 review fixes:
   write, bound to the request's id and text (docs/CONFIGURATION.md, "The `web`
   approver"). Not checked: ACLs on that directory. The approver config file follows the
   Telegram config's rule (owner, no group or other write bit; a root-owned 0644 file is
-  accepted): it holds no secret.
+  accepted): it holds no secret. Known limitations of this backend, accepted after its
+  second review round (2026-11-18): the user-tier config path can be moved with
+  `GOVERNANCE_APPROVER_ENV`, as the Telegram config's can, so a project `env` block can
+  switch the user tier between the two approvers (it cannot produce an approval; install
+  the root-owned file to remove the choice); and a Telegram tap that arrives in the last
+  seconds of a web request can be consumed by a check the hook no longer waits for, so the
+  operator has to approve again (it fails closed).
+- A killed hook lets the call go on, so no step of the approval gate may block without a
+  bound. Since 0.3.7 a file named by the tool input is read only when it is a regular file
+  (a FIFO there used to hold the hook until its timeout), and with the web approver on,
+  every Telegram call and every write under `requests/` is bounded. Still unbounded on a
+  Telegram-only install: the Telegram approver's own state files under `~/.claude/state`
+  (`guards/telegram_approval.py` reads them with a plain open), which the session's
+  account can replace.
 
 To take the approver's identity and the gate code out of the session's reach, install
 them root-owned ([docs/HARDENED-MODE.md](docs/HARDENED-MODE.md)). Reports that depend on

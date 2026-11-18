@@ -206,7 +206,8 @@ It is off unless a config file selects it.
   it must be root-owned; otherwise `~/.claude/state/governance-approver.env`
   (`GOVERNANCE_APPROVER_ENV` moves it), under the same ownership rule as the Telegram
   config. No file: the backend is off and the gate behaves as before. A file that exists
-  but is refused, or holds a bad value, closes the gate.
+  but is refused, or holds a bad value, closes the gate (it is read before Telegram is
+  asked, so not even a Telegram approval passes).
 
   | Key | Meaning | Default |
   |---|---|---|

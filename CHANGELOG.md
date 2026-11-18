@@ -32,6 +32,15 @@ Tests: `tests/test_web_approver.py`.
 - The hook's self-protection also refuses a shell or editor write that names an
   `approvals/decisions` path.
 
+### Security
+- **A FIFO named as the payload file no longer holds the approval hook.** The gate read
+  every file the tool input names with a plain `open()`. A FIFO there blocked the hook
+  until its timeout killed it, and a killed PreToolUse hook lets the call go on, so the
+  send went out unreviewed. A payload file is now read only when it is a regular file,
+  without blocking; anything else is an unreadable payload. Found while reviewing the web
+  approver; it affects 0.3.6 and earlier with either approver. Test:
+  `tests/test_approval_gates.py::test_fifo_as_payload_file_cannot_hold_the_hook`.
+
 ### Changed
 - **`hooks/hooks.json`: the approval hook's timeout is 600 s (was 180 s).** The web
   approver holds the hook for at most 550 s (a wait of at most 480 s per request); a hook

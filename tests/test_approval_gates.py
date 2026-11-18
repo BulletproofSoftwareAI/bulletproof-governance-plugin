@@ -187,6 +187,27 @@ def test_unreadable_payload_cannot_be_approved_by_accident(tmp_path):
     assert r["decision"] == "deny"
 
 
+def test_fifo_as_payload_file_cannot_hold_the_hook(tmp_path):
+    """The tool input names the file, and the agent writes the tool input. A FIFO used to
+    block the hook's open() until its timeout killed it, and a killed hook lets the call
+    go on: the send went out unreviewed. It is now an unreadable payload, read at once."""
+    import os
+    import threading
+    fifo = tmp_path / "report.html"
+    os.mkfifo(fifo)
+    box = {}
+    worker = threading.Thread(
+        target=lambda: box.update(r=ag.evaluate("Artifact", {"file_path": str(fifo)})), daemon=True)
+    worker.start()
+    worker.join(10)
+    assert not worker.is_alive(), "the gate blocked on a FIFO"
+    assert box["r"]["decision"] == "deny"
+    assert "UNREADABLE" in ag.payload_preview("Artifact", {"file_path": str(fifo)})
+    regular = tmp_path / "real.html"
+    regular.write_text("x")
+    assert box["r"]["sha256"] != ag.payload_digest({"file_path": str(regular)})
+
+
 # --- data classification gate ----------------------------------------------
 
 def test_third_party_data_is_a_hard_stop_in_a_gated_skill():

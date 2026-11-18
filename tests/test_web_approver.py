@@ -459,7 +459,7 @@ def test_wait_never_exceeds_the_hook_budget(web, cfg):
               if "approval_gate_hook.py" in h["command"]][0]
     assert budget == web.HOOK_TIMEOUT == 600
     assert web.MAX_WAIT <= web.MAX_TOTAL
-    assert web.MAX_TOTAL + web.SECOND_APPROVER_BOUND + 30 <= budget
+    assert web.MAX_TOTAL + web.SECOND_APPROVER_BOUND + web.AUDIT_BOUND + 30 <= budget
 
 
 def test_clock_set_back_does_not_stretch_the_wait(web, cfg):
@@ -489,13 +489,67 @@ def test_second_approver_that_hangs_cannot_hold_the_hook(web, cfg, monkeypatch):
     assert time.time() - started < 6, "the wait ended on its own deadline"
 
 
-def test_request_to_the_second_approver_runs_before_its_first_check(web, cfg):
-    order = []
-    out = run(web, web.Config(cfg.base, wait=30), Clock(),
-              second=lambda: (order.append("check") or False, "pending"),
-              before_second=lambda: order.append("request"))
+def test_request_to_the_second_approver_runs_before_its_first_check(web, cfg, monkeypatch):
+    """No check starts while the request to the phone is still on its way."""
+    monkeypatch.setattr(web, "POLL_SECONDS", 0.02)
+    monkeypatch.setattr(web, "SECOND_APPROVER_BOUND", 0.5)   # a check starts only with this much left
+    release = threading.Event()
+    checks = []
+
+    def slow_request():
+        release.wait(20)
+
+    def let_go():
+        time.sleep(0.6)
+        assert checks == [], "a check ran before the request had been sent"
+        release.set()
+    threading.Thread(target=let_go, daemon=True).start()
+    out = web.request_and_wait(web.Config(cfg.base, wait=3), DIGEST, GMAIL, "s",
+                               second=lambda: (checks.append(1) or False, "pending"),
+                               before_second=slow_request)
+    assert out["approved"] is False and release.is_set()
+    assert checks, "checks start once the request is out"
+
+
+@pytest.mark.parametrize("name", ["audit.jsonl", "{id}.result.json"])
+def test_fifo_planted_in_the_requests_directory_cannot_hold_the_hook(web, cfg, name):
+    """requests/ is the requester's. A FIFO where the hook writes would block a plain open
+    for ever; the hook would be killed by its timeout, and a killed hook lets the call go
+    on. The outcome is still a deny, and it comes back on time."""
+    cfg.requests.mkdir(parents=True)
+    if "{id}" not in name:
+        os.mkfifo(cfg.requests / name)
+    clock = Clock()
+
+    def plant(_clock):
+        doc, _ = the_request(cfg)
+        target = cfg.requests / name.format(id=doc["id"])
+        if not target.exists():
+            os.mkfifo(target)
+    if "{id}" in name:
+        clock.on_sleep.append(plant)
+    started = time.time()
+    out = run(web, web.Config(cfg.base, wait=6), clock)
+    assert out["approved"] is False and out["winner"] == "none"
+    assert time.time() - started < 5, "nothing blocked"
+
+
+def test_audit_write_that_stalls_is_left_behind(web, cfg, monkeypatch):
+    monkeypatch.setattr(web, "AUDIT_BOUND", 0.3)
+    monkeypatch.setattr(web, "_write_audit", lambda *_a: time.sleep(30))
+    started = time.time()
+    out = run(web, web.Config(cfg.base, wait=4), Clock())
     assert out["approved"] is False
-    assert order[0] == "request" and "check" in order
+    assert time.time() - started < 5
+
+
+def test_decisions_directory_open_never_blocks(web, cfg):
+    assert web.open_decisions_dir(cfg)[1] is None
+    cfg.decisions.rmdir()
+    os.mkfifo(cfg.decisions)
+    started = time.time()
+    fd, why = web.open_decisions_dir(cfg)
+    assert fd is None and "is not a directory" in why and time.time() - started < 2
 
 
 def test_can_write_reads_owner_group_and_other(web):
@@ -783,6 +837,39 @@ def test_refused_config_fails_closed(monkeypatch, tmp_path):
     monkeypatch.setattr(ag, "_load_web", lambda: mod)
     r = ag.evaluate(GMAIL, {"body": "x"})
     assert r["decision"] == "deny" and "FAILED CLOSED" in r["reason"]
+
+
+def test_refused_config_denies_even_when_telegram_would_approve(monkeypatch, tmp_path):
+    mod = load_web()
+
+    def refuse():
+        raise mod.ConfigRefused("approver config refused: test")
+    monkeypatch.setattr(mod, "load_config", refuse)
+    monkeypatch.setattr(ag, "_web_backend", REAL_WEB_BACKEND)
+    monkeypatch.setattr(ag, "_load_web", lambda: mod)
+    monkeypatch.setattr(ag, "_load_telegram", lambda: _Tg(configured=True, approved=True))
+    r = ag.evaluate(GMAIL, {"body": "x"})
+    assert r["decision"] == "deny" and "FAILED CLOSED" in r["reason"]
+
+
+def test_telegram_check_that_hangs_cannot_hold_the_web_gate(monkeypatch, tmp_path):
+    """With the web approver on, the first Telegram check is bounded too."""
+    class Hanging(_Tg):
+        def verify_live(self, digest, wait=0):
+            time.sleep(60)
+    mod, _c, _tg = _gate(monkeypatch, tmp_path, wait=1, tg=Hanging())
+    monkeypatch.setattr(mod, "SECOND_APPROVER_BOUND", 0.3)
+    started = time.time()
+    r = ag.evaluate(GMAIL, {"body": "x"})
+    assert r["decision"] == "deny" and time.time() - started < 6
+
+
+def test_telegram_approval_still_allows_at_once_in_web_mode(monkeypatch, tmp_path):
+    _mod, c, _tg = _gate(monkeypatch, tmp_path, wait=5, tg=_Tg(configured=True, approved=True))
+    started = time.time()
+    r = ag.evaluate(GMAIL, {"body": "x"})
+    assert r["decision"] == "allow" and "Telegram" in r["reason"] and time.time() - started < 3
+    assert not c.requests.exists(), "no web request is shown for content already approved"
 
 
 def test_the_suite_never_reaches_a_web_approver_configured_on_the_host():

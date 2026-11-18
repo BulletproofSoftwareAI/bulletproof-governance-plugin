@@ -98,7 +98,11 @@ _DECISION_READ_CAP = 64 * 1024
 # on the monotonic clock from the moment the gate started on the call:
 #   MAX_TOTAL                  540 s  the wait ends here whatever the request's expiry says
 #   + SECOND_APPROVER_BOUND     10 s  a second-approver check still in flight at the end
-#   = 550 s, 50 s inside the timeout. tests/test_web_approver.py pins the relation.
+#   + AUDIT_BOUND                5 s  the audit record
+#   = 555 s, 45 s inside the timeout. tests/test_web_approver.py pins the relation.
+# Nothing on the way may block without a bound: every file under requests/ and decisions/
+# is opened O_NONBLOCK and must be a regular file (or directory), and the second approver
+# and the audit write run off the main thread.
 HOOK_TIMEOUT = 600
 MAX_TOTAL = 540.0
 MAX_WAIT = 480
@@ -108,6 +112,8 @@ SECOND_APPROVER_EVERY = 5.0
 # One second-approver check may take this long; a check that has not answered by then is
 # left behind (its thread is a daemon) and counts as "no decision".
 SECOND_APPROVER_BOUND = 10.0
+# The audit record is written off the main thread and waited for this long.
+AUDIT_BOUND = 5.0
 
 DECISIONS = ("approve", "deny")
 
@@ -306,7 +312,7 @@ def open_decisions_dir(cfg: Config) -> tuple:
     if not stat.S_ISDIR(st.st_mode):
         return None, f"{d} is not a directory"
     try:
-        fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError as exc:
         return None, f"{d} cannot be opened ({type(exc).__name__})"
     why = _dir_stat_problem(os.fstat(fd), d, cfg, uid, gids)
@@ -328,8 +334,14 @@ def _write_private(cfg: Config, path: Path, data: bytes, flags: int) -> None:
     """Write a request-side file: 0600, or 0640 when its group is the configured
     approver group (on BSD and macOS a new file takes its directory's group, which may
     be a group every local user is in)."""
-    fd = os.open(str(path), flags | os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    # requests/ is writable by the requester, so anything may be waiting at this name. A
+    # FIFO planted there would block a plain open for ever, the hook would be killed by
+    # its timeout, and a killed hook lets the call go on. O_NONBLOCK makes that open fail
+    # (ENXIO) instead, and anything that is not a regular file is refused.
+    fd = os.open(str(path), flags | os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"{path.name} is not a regular file")
         os.write(fd, data)
         shared = cfg.approver_gid is not None and os.fstat(fd).st_gid == cfg.approver_gid
         os.fchmod(fd, 0o640 if shared else 0o600)
@@ -416,11 +428,19 @@ def read_decision(cfg: Config, rid: str, request_sha256: str) -> tuple:
 
 
 def _append_audit(cfg: Config, rid: str, record: dict) -> None:
-    """Best effort: an audit write that fails must never change the decision."""
+    """Best effort, and bounded: an audit write that fails or stalls must never change the
+    decision or hold the hook. The write runs off the main thread for at most AUDIT_BOUND
+    seconds (a file system that stops answering is left behind with its daemon thread)."""
+    worker = threading.Thread(target=_write_audit, args=(cfg, rid, record), daemon=True)
+    worker.start()
+    worker.join(AUDIT_BOUND)
+
+
+def _write_audit(cfg: Config, rid: str, record: dict) -> None:
     try:
         data = json.dumps(record, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
-        tmp = cfg.requests / f".{rid}.result.tmp"
-        _write_private(cfg, tmp, data.encode("utf-8"), os.O_TRUNC)
+        tmp = cfg.requests / f".{rid}.{secrets.token_hex(8)}.result.tmp"
+        _write_private(cfg, tmp, data.encode("utf-8"), os.O_EXCL)
         os.replace(str(tmp), str(cfg.requests / f"{rid}.result.json"))
     except OSError:
         pass
