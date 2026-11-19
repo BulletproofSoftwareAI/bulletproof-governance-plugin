@@ -127,6 +127,7 @@ _PIP_RE = re.compile(r"^pip-?[0-9.]*$")
 _ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _PY_MODULE_FLAG_RE = re.compile(r"^-[A-Za-z]*m(.*)$")
 _PY_MANAGER_MODULES = ("easy_install", "pipx", "uv", "poetry", "pdm", "pipenv", "conda", "hatch",
+                       "build", "tox", "nox", "pre_commit",
                        "piptools", "rye", "pixi")
 _EXPORTERS = {"export", "declare", "typeset", "readonly", "local", "setenv", "set"}
 _WRAPPERS = {"sudo", "doas", "env", "command", "exec", "builtin", "nohup", "time", "nice",
@@ -153,15 +154,17 @@ _TEXT_COMMANDS = {"echo", "printf", "grep", "egrep", "fgrep", "cat",
 # Managers this guard does not cover: (the words after the program that make it an install).
 # An empty tuple means every use fetches and runs or installs a package.
 _UNCOVERED = {
-    "uv": ("pip", "add", "sync", "tool", "run", "install"),
+    "uv": ("pip", "add", "sync", "tool", "run", "install", "build"),
     "uvx": (), "pipx": ("install", "run", "inject", "upgrade", "upgrade-all", "reinstall"),
     "poetry": ("add", "install", "update", "sync"), "pdm": ("add", "install", "update", "sync"),
     "pipenv": ("install", "sync", "update"), "hatch": ("run", "env"),
+    "tox": (), "nox": (), "pre-commit": ("install", "run", "autoupdate", "install-hooks"),
     "conda": ("install", "create", "update", "upgrade"), "mamba": ("install", "create", "update"),
     "micromamba": ("install", "create", "update"), "easy_install": (),
     # "" = the bare command, which installs the project's whole tree
     "yarn": ("", "add", "install", "up", "upgrade", "dlx", "create", "global"),
-    "pnpm": ("add", "install", "i", "up", "update", "dlx", "create", "import"), "pnpx": (),
+    "pnpm": ("add", "install", "i", "it", "up", "update", "dlx", "create", "import", "fetch",
+             "deploy"), "pnpx": (),
     "bun": ("add", "install", "i", "x", "create", "update"), "bunx": (),
     "deno": ("install", "add", "cache", "run", "x", "compile", "test", "bench", "serve", "eval",
              "repl", "outdated", "upgrade", "jupyter"),
@@ -343,8 +346,8 @@ _MANAGER_WORDS = sorted(set(_UNCOVERED) | {"pip", "npm", "npx"}, key=len, revers
 # Deliberately loose: "pip" anywhere (python -mpip has no word boundary before it) and any
 # module name attached to a Python -m flag.
 _PREFILTER_RE = re.compile(
-    r"pip|-[A-Za-z]*m[A-Za-z_]|(?<![A-Za-z0-9_-])(?:"
-    + "|".join(re.escape(w) for w in _MANAGER_WORDS) + r")(?![A-Za-z0-9_-])")
+    r"pip|-[A-Za-z]*m[ \t]*[A-Za-z_]|(?<![A-Za-z0-9_-])(?:"
+    + "|".join(re.escape(w) for w in _MANAGER_WORDS) + r")(?![A-Za-z0-9_-])", re.I)
 # An install phrase anywhere in a text (inside quotes, a substitution, a here-document).
 _RAW_INSTALL_RE = re.compile(
     r"(?<![A-Za-z0-9_-])(?:(?:pip[0-9.]*|npm)\b[^\n;|&]{0,200}?(?<![A-Za-z0-9_-])"
@@ -650,7 +653,7 @@ def _is_pip_path(text: str) -> bool:
     t = text.rstrip("/")
     if t.endswith("/__main__.py"):
         t = t[: -len("/__main__.py")]
-    return "/" in t and bool(_PIP_RE.match(os.path.basename(t)))
+    return bool(_PIP_RE.match(os.path.basename(t).lower()))   # also python3 pip
 
 
 _PY_MODPIP_RE = re.compile(r"^-[A-Za-z]*mpip(?:\.\S*)?$")
@@ -820,6 +823,9 @@ def _npm(args: list, now: float, cooldown_days: int) -> list:
     if i >= len(args):
         return []
     sub, rest = _npm_deref(args[i]), args[i + 1:]
+    if sub in ("uninstall", "prune", "rebuild", "dedupe") and not NPM_INSTALLS:
+        raise Refuse(f"`npm {sub}` rebuilds the project tree from package.json; npm is "
+                     "refused in this release (pip only)")
     if sub in _NPM_INSTALL and not NPM_INSTALLS:
         raise Refuse("npm installs are refused in this release (pip only): npm reads the "
                      "project's package.json, whose tarball, git and file: dependencies this "
@@ -1020,6 +1026,8 @@ _CONSTRUCTS_SQ = [(re.compile(r"\$\{"), "a parameter expansion"),
                   (re.compile(r"<\(|>\("), "a process substitution"),
                   (re.compile(r"\$'|\$\""), "ANSI-C or locale quoting")]
 _CONSTRUCTS_BARE = [(re.compile(r"\\"), "a backslash escape"),
+                    (re.compile(r"\$"), "a parameter expansion"),
+                    (re.compile(r"[*?\[\]{}]"), "a glob or brace expansion (quote it)"),
                     (re.compile(r"(?<![\w-])(?:eval|source)(?![\w-])|(?:^|[;&|(]\s*)\.\s"),
                      "eval or source")]
 _MIDWORD_QUOTE = re.compile(r"[A-Za-z0-9_](?:''|\"\")|(?:''|\"\")[A-Za-z0-9_]|[A-Za-z0-9_]['\"][A-Za-z0-9_]")
@@ -1099,7 +1107,7 @@ def packages_of(cmd: str, now: float, cooldown_days: int = MIN_COOLDOWN_DAYS,
             continue
         if len(words[0]) > 1 and words[0].startswith("="):
             words = [words[0][1:]] + words[1:]            # zsh: =pip is the path of pip
-        base = os.path.basename(words[0])
+        base = os.path.basename(words[0]).lower()     # APFS: PIP3 runs pip3
         args = words[1:]
         found = None
         if base in _EXPORTERS:

@@ -398,7 +398,7 @@ def test_log_never_holds_the_command_text(gate):
     ("pip3 install --only-binary :all: --no-deps -q Requests_Toolbelt==1.0.0", ["pypi:requests-toolbelt==1.0.0"]),
     ("python3 -m pip install --no-deps --only-binary=:all: six", ["pypi:six"]),
     ("/usr/bin/python3.14 -I -m pip install --no-deps --only-binary=:all: six==1.16.0", ["pypi:six==1.16.0"]),
-    ("cd /work && " + PIP + "six==1.16.0 requests[socks]==2.32.5", ["pypi:six==1.16.0", "pypi:requests==2.32.5"]),
+    ("cd /work && " + PIP + "six==1.16.0 'requests[socks]==2.32.5'", ["pypi:six==1.16.0", "pypi:requests==2.32.5"]),
     ("sudo -u bp " + PIP + "six==1.16.0", ["pypi:six==1.16.0"]),
     ("python3 -mpip install --no-deps --only-binary=:all: six==1.16.0", ["pypi:six==1.16.0"]),
     ("python3 -Im pip install --no-deps --only-binary=:all: six==1.16.0", ["pypi:six==1.16.0"]),
@@ -1015,3 +1015,29 @@ def test_ruling_unread_constructs_next_to_a_manager_are_refused(gate, cmd):
 ])
 def test_ruling_constructs_without_a_manager_still_pass(gate, cmd):
     assert gate.packages_of(cmd, NOW) == [], cmd
+
+
+
+@pytest.mark.parametrize("cmd", [
+    "pip install --no-deps --only-binary=:all: six==1.16.0 {a,b}",
+    "pip install --no-deps --only-binary=:all: six==1.16.0 --target $X",
+    "pip install --no-deps --only-binary=:all: six[a]==1.16.0", "pip install *",
+    "python3 pip install --no-deps --only-binary=:all: evil==1.0",
+    "python3 pip/__main__.py install --no-deps --only-binary=:all: evil==1.0",
+    "PIP3 install --no-deps --only-binary=:all: evil==1.0", "NPM install evil",
+    "npm uninstall x", "npm rm x", "npm prune", "tox", "python -m build", "pre-commit run",
+    "pnpm fetch", "uv build",
+])
+def test_c7_forms_are_refused(gate, monkeypatch, cmd):
+    """Refused, or (pip under another spelling) read as pip and verified: never []."""
+    monkeypatch.setattr(gate, "NPM_INSTALLS", False)
+    try:
+        found = gate.packages_of(cmd, NOW)
+    except gate.Refuse:
+        return
+    assert found, cmd
+
+
+def test_c7_quoted_extras_are_plain(gate):
+    pkgs = gate.packages_of("pip install --no-deps --only-binary=:all: 'six[a]==1.16.0'", NOW)
+    assert [p.name for p in pkgs] == ["six"]
