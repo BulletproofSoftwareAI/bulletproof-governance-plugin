@@ -6,15 +6,17 @@ through guards/redact-secrets.py. From 0.3.4 to 0.3.8 the rewrite was
 unexpected token `;'", exit 2), so every rewritten command failed to run under bash, the
 shell of the Bash tool in the Bulletproof workspace. Nothing leaked; nothing ran either.
 
-Each test here takes the command the guard itself emits and runs it under /bin/bash, bash
-invoked as sh (POSIX mode), and zsh where one is installed, then checks three things: the
-command ran (its marker line is in the output), its exit code is the original one, and the
-key-shaped value in the file it printed came back redacted. One command ends in a
-"# comment", which is why the rewrite keeps a newline before "}".
+Each test here takes the command the guard itself emits and runs it under /bin/bash (also
+with -u and with -o pipefail), bash invoked as sh (POSIX mode), and zsh where one is
+installed (also with -u and with -o ksharrays). It then checks three things: the command ran
+(its marker line is in the output), its exit code is the original one, and the key-shaped
+value in the file it printed came back redacted. One command ends in a "# comment", which is
+why the rewrite keeps a newline before "}".
 
-The mutant tests run the same check on the two earlier shapes and require it to FAIL: the
-0.3.8 shape under bash, and the shape without zsh's pipestatus under zsh (it exits 0 for a
-command that exited 3).
+The four mutant tests run the same check on three earlier shapes and require it to FAIL:
+the 0.3.8 shape under bash and under bash as sh, the shape without zsh's pipestatus under
+zsh (it exits 0 for a command that exited 3), and zsh's pipestatus[1] under KSH_ARRAYS (the
+redactor's code).
 
 A POSIX sh (dash, busybox ash) is not supported (SECURITY.md): Claude Code's Bash tool runs
 bash or zsh. The dash test records what happens there, when dash or busybox is installed:
