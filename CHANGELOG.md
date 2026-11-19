@@ -37,9 +37,10 @@ nothing changes for an install that does not arm it.
   as a comment; any program named like a shell (rbash, mksh, tcsh ...) is read as one, and
   npm by its file (`npm-cli.js`). `--before` with a time needs an explicit UTC offset. Refusal reasons and log lines mask
   URLs and credentials. The lookups do not read `SSL_CERT_FILE` / `SSL_CERT_DIR`.
-- Tests: `tests/test_install_gate.py` (448), including the plan's six named behaviours and
-  every form found by two review rounds and two fix-confirmation reviews. Every one of 80
-  mutations of the guard fails the tests.
+- Tests: `tests/test_install_gate.py` (484), including the plan's six named behaviours and
+  every form found by two review rounds and three fix-confirmation reviews. Every one of 80
+  mutations of the guard (at the second fix confirmation) fails the tests; the third
+  confirmation's fixes are covered by tests.
 
 
 A second approver backend for the approval gate, `web`, for installs where the approver

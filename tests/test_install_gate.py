@@ -727,6 +727,15 @@ ROUND2_FORMS = [
     "corepack yarn add evil", "yarn exec npm i x",
     # programs that run a command they are given
     "man -P 'npx evilpkg' ls", "rg --pre='npx evilpkg' x", "rg --pre 'pip install x' y",
+    # third fix confirmation: the backstop as wide as the tables
+    "echo $(npm ins --before=2026-01-01 evil@1.0.0)", "x=$(cargo build)", "echo `pnpm i x`",
+    "python3 -c \"import os; os.system('npm isnt evil')\"", "echo 'npm ci' | sh",
+    "python3 -c \"import os; os.system('yarn')\"",
+    # brace expansion puts the install in the command word
+    "{pip,install,evil}", "{npx,evilpkg}", "{npm,i,evil@1.0.0}",
+    # an unknown program with an argument that holds an install
+    "watchexec -- npm i evil", "entr sh -c 'pip install evil'",
+    "ag --pager 'npx evilpkg' x",
     "git -c core.pager='npx evilpkg' log", "git -c alias.z='!npm i evil' z",
 ]
 
@@ -940,3 +949,22 @@ def test_c4_ca_file_is_read_through_one_descriptor(gate, tmp_path):
         with pytest.raises(gate.Refuse):
             gate._ca_text(str(bad))
     assert gate._ca_text(str(target)) == "x"
+
+
+
+@pytest.mark.parametrize("cmd", [
+    "git status", "git log --oneline -3", "ls -la go", "make test", "cd go && ls",
+    "docker ps", "python3 tools/x.py --go", "git commit -m \"it's go time\"",
+    "echo $(date) go", "foo 'it is fine'",
+    "git commit -m 'document npm install and pip install'",
+])
+def test_c5_ordinary_commands_still_pass(gate, cmd):
+    assert gate.packages_of(cmd, NOW) == [], cmd
+
+
+def test_c5_backstop_covers_every_npm_fetching_word(gate):
+    rx = gate._table_raw_re()
+    for w in ("in", "ins", "inst", "isnt", "it", "cit", "ic", "clean-install", "up", "ln",
+              "link", "exe", "installTest"[:7]):
+        assert rx.search(f"npm {w} x"), w
+    assert not rx.search("npm run build") and not rx.search("npm test")

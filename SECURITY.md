@@ -125,7 +125,19 @@ What the default tier does guarantee since the 2026-11-10 review fixes:
   again as commands and refused when it reads as an install, so prose in a here-document
   that reads as a manager command (`cargo build`, `npm i x` at the start of a line) is
   refused although it installs nothing; (s) policy files may carry other-read bits, as (i)
-  says: the stated rule refuses group and other write.
+  says: the stated rule refuses group and other write. After the third fix-confirmation
+  review (2026-11-18/19, `review-4.9-install-gate-c5`; HIGH 1 and 2 and LOW 4 and 6 fixed;
+  the backstop phrase list is now built from the guard's own tables): (t) a program in none
+  of the guard's tables that runs ONE of its arguments as a command (`foo 'pip install x'`,
+  `nodemon -x 'npx x'`) is not seen. The guard reads an unknown program's arguments as a
+  command only from the first argument that names a shell, Python or a manager
+  (`entr sh -c ...`, `watchexec -- npm i x`). Reading every argument would refuse
+  `git commit -m 'document pip install'`, which the plan requires to pass; this is (a).
+  Decided autonomously on 2026-11-19, pending Marc's review. (u) with PROXY set, Python's
+  `ProxyHandler` still consults `no_proxy` / `NO_PROXY` (and the macOS proxy exceptions)
+  for the bypass list, so a lookup can go around the proxy (TLS still checks the host); a
+  versionless allow-list name that ends like an archive (`foo.zip`) could match a local
+  file pip installs (unconfirmed under `--only-binary=:all:`).
 - Known limitations of 0.3.7, accepted after the fix-confirmation review (2026-11-18):
   (a) on the user tier the web approver's config may be owned by the session's account,
   so the agent can choose the approvals directory and the approver uids there; a file

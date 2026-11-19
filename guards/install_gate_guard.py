@@ -65,8 +65,10 @@ LIMITS, STATED PLAINLY
   - A shell cannot be decided statically. An install hidden behind a variable, an alias,
     a script file or an encoded string is not seen. The guard reads the command text; it
     refuses the forms it recognises as installs and cannot read (a wrapper, `bash -c`,
-    a substitution). Where installs must be impossible rather than refused, the boundary
-    is the network: let the machine reach only the registries, through a proxy.
+    a substitution). A program it does not know that runs one of its arguments as a
+    command (`foo 'pip install x'`) is not seen. Where installs must be impossible rather
+    than refused, the boundary is the network: let the machine reach only the registries,
+    through a proxy.
   - The session's own pip or npm configuration (pip.conf, .npmrc, exported variables) can
     name another index. The guard refuses an index named ON THE COMMAND; it cannot see
     the rest. Its own lookups always go to the configured registry.
@@ -102,7 +104,10 @@ import urllib.request
 from pathlib import Path
 
 ROOT_POLICY_DIRS = ("/usr/local/governance-lib/install-gate", "/opt/bp/etc/install-gate")
-USER_POLICY_DIR = Path.home() / ".claude" / "state" / "install-gate"
+try:
+    USER_POLICY_DIR = Path.home() / ".claude" / "state" / "install-gate"
+except (RuntimeError, KeyError, OSError):      # no HOME and no passwd entry: no user tier
+    USER_POLICY_DIR = Path("/nonexistent/.claude/state/install-gate")
 MIN_COOLDOWN_DAYS = 14
 DEFAULT_PYPI = "https://pypi.org"
 DEFAULT_NPM = "https://registry.npmjs.org"
@@ -139,7 +144,7 @@ _SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish", "eval", "xargs", "su", "w
            "awk", "gawk", "mawk", "perl", "ruby", "node", "nodejs", "php", "lua", "tclsh",
            "osascript", "make", "trap"}
 # Commands whose arguments are text, not a command to run.
-_TEXT_COMMANDS = {"echo", "printf", "grep", "egrep", "fgrep", "ag", "cat",
+_TEXT_COMMANDS = {"echo", "printf", "grep", "egrep", "fgrep", "cat",
                   "which", "type", "whereis", "ls", "true", ":", "apropos", "whatis", "help"}
 
 # Managers this guard does not cover: (the words after the program that make it an install).
@@ -323,6 +328,42 @@ _RAW_INSTALL_RE = re.compile(
     + r")\b[^\n;|&]{0,200}?(?<![A-Za-z0-9_-])"
     r"(?:install|add|sync|get|require|upgrade|update|dlx|create)(?![A-Za-z0-9_-]))")
 _OPERATORS = {";", "&&", "||", "|", "&", "|&", "(", ")", ";;", "\n"}
+
+
+_TABLE_RAW = []
+# Where a command can start inside a text: the start, a line, ; & | ( ` $( and a quote.
+_CMD_POS = r"(?:^|(?<=[\n;&|(`'\"]))[ \t]*(?:(?:sudo|env|command|exec|nohup|time)[ \t]+)*"
+
+
+def _table_raw_re():
+    """An install phrase as the guard's own tables define one: npm and npx with every word
+    npm resolves to a fetching command (aliases and abbreviations included), pip and
+    `-m pip`, and each manager of _UNCOVERED in command position with one of its verbs (or
+    alone, where the bare command installs). Built once, on first use."""
+    if not _TABLE_RAW:
+        npm_words = {n[:k] for n in _NPM_NAMES for k in range(1, len(n) + 1)
+                     if _npm_fetches(n[:k])}
+        alt = lambda ws: "|".join(sorted(map(re.escape, ws), key=len, reverse=True))  # noqa: E731
+        parts = [
+            r"(?<![\w-])(?:npm|npm-cli\.js)(?![\w.-])[^\n;|&]{0,200}?(?<![\w-])(?:%s)(?![\w-])"
+            % alt(npm_words),
+            r"(?<![\w-])(?:npx|npx-cli\.js)(?![\w.-])",
+            r"(?<![\w-])pip-?[0-9.]*(?![\w.-])[^\n;|&]{0,200}?(?<![\w-])(?:install|download|wheel)(?![\w-])",
+            r"(?<![\w])-[A-Za-z]*m[ \t]*pip(?![\w-])",
+        ]
+        for mgr, verbs in sorted(_UNCOVERED.items()):
+            vs = [v for v in verbs if v]
+            if not vs or "" in verbs:
+                parts.append(_CMD_POS + r"(?:\S*/)?%s(?![\w.-])" % re.escape(mgr))
+            if vs:
+                parts.append(_CMD_POS + r"(?:\S*/)?%s(?![\w.-])[^\n;|&]{0,200}?(?<![\w-])(?:%s)(?![\w-])"
+                             % (re.escape(mgr), alt(vs)))
+        _TABLE_RAW.append(re.compile("|".join(parts), re.M))
+    return _TABLE_RAW[0]
+
+
+def _raw_install(text: str):
+    return _RAW_INSTALL_RE.search(text) or _table_raw_re().search(text)
 
 
 class Refuse(Exception):
@@ -849,12 +890,10 @@ def _shell_reads_stdin(args: list) -> bool:
 
 
 def _dropped_installs(d: str, now: float, cooldown_days: int, depth: int) -> bool:
-    if _RAW_INSTALL_RE.search(d) or _RAW_INSTALL_RE.search(_unq(d)):
+    if _raw_install(d) or _raw_install(_unq(d)):
         return True
-    if not (_PREFILTER_RE.search(d) or _PREFILTER_RE.search(_unq(d))):
-        return False
     if depth >= _MAX_DEPTH:
-        return True
+        return any(_PREFILTER_RE.search(v) for v in [d, _unq(d)] + _ansi_views(d))
     try:
         _normalise(d)
         parts = [d]
@@ -878,7 +917,8 @@ def _readable(line: str) -> bool:
 
 
 # Programs that run a command given as an option's value: (options).
-_OPTION_RUNNERS = {"man": ("-P", "--pager"), "rg": ("--pre",), "git": ("-c",)}
+_OPTION_RUNNERS = {"man": ("-P", "--pager"), "rg": ("--pre",), "ag": ("--pager",),
+                   "git": ("-c",)}
 
 
 def _option_values(args: list, opts: tuple) -> list:
@@ -892,24 +932,40 @@ def _option_values(args: list, opts: tuple) -> list:
     return out
 
 
+def _runs_programs(word: str) -> bool:
+    b = os.path.basename(word)
+    return bool(b in _SHELLS or b in _STDIN_SHELLS or _SHELL_NAME_RE.match(b) or _PY_RE.match(b)
+                or _PIP_RE.match(b) or b in _NPM_PROGRAMS or b in _NPX_PROGRAMS
+                or b in _UNCOVERED)
+
+
+def _check_unknown(base: str, args: list, now: float, cooldown_days: int, depth: int) -> None:
+    """A program in none of the tables. What it does with its arguments is not known (a
+    script, a watcher): a manager word followed by an install word is refused, and from the
+    first argument that names a shell, Python or a manager on, the arguments are read as a
+    command (`entr sh -c '...'`, `watchexec -- npm i x`). One argument holding a whole
+    install for a program that runs it is not seen: SECURITY.md (a)."""
+    if _has_install_words(args):
+        raise Refuse(f"an install run through `{base}` cannot be read; run the install as a "
+                     "command of its own")
+    for k, a in enumerate(args):
+        if _runs_programs(a):
+            if _dropped_installs(shlex.join(args[k:]), now, cooldown_days, depth):
+                raise Refuse(f"an install run through `{base}` cannot be read; run the "
+                             "install as a command of its own")
+            return
+
+
 def _check_shell(base: str, args: list, now: float, cooldown_days: int, depth: int) -> None:
     """A shell (or any program that runs its arguments as commands): its arguments are read
     as written, with the quotes taken out, and each one again as a command of its own."""
     plain = [_unq(a) for a in args]
-    if (any(_RAW_INSTALL_RE.search(a) for a in args + plain) or _has_install_words(args)
+    if (any(_raw_install(a) for a in args + plain) or _has_install_words(args)
             or _has_install_words(plain)):
         raise Refuse(f"an install run through `{base}` cannot be read; run the install as a "
                      "command of its own")
     for a in args:
-        if depth >= _MAX_DEPTH:
-            if _PREFILTER_RE.search(a) or _PREFILTER_RE.search(_unq(a)):
-                raise Refuse(f"commands nested more than {_MAX_DEPTH} deep name a package manager")
-            continue
-        try:
-            inner = packages_of(a, now, cooldown_days, depth + 1)
-        except Refuse:
-            inner = True
-        if inner:
+        if _dropped_installs(a, now, cooldown_days, depth):
             raise Refuse(f"an install run through `{base}` cannot be read; run the install as "
                          "a command of its own")
 
@@ -931,7 +987,7 @@ def packages_of(cmd: str, now: float, cooldown_days: int = MIN_COOLDOWN_DAYS,
     if text is None:
         raise Refuse("the command could not be read (unbalanced quotes) and names a "
                      "package manager")
-    raw_install = any(_RAW_INSTALL_RE.search(v) for v in views)
+    raw_install = any(_raw_install(v) for v in views)
     hidden = "$(" in cmd or "`" in cmd or "<(" in cmd or ">(" in cmd or "<<" in cmd
     if hidden and raw_install:
         raise Refuse("an install inside a command substitution or a here-document cannot be "
@@ -976,7 +1032,7 @@ def packages_of(cmd: str, now: float, cooldown_days: int = MIN_COOLDOWN_DAYS,
                 raise Refuse(f"`{value.split('.')[0]}` is not a package manager this gate covers")
             elif kind == "script" and _is_pip_path(value):  # python .../site-packages/pip
                 found = _pip(rest)
-            elif kind == "code" and (_RAW_INSTALL_RE.search(value) or _RAW_INSTALL_RE.search(
+            elif kind == "code" and (_raw_install(value) or _raw_install(
                     _unq(value)) or ("pip" in _unq(value) and re.search(
                         r"install|download|wheel", _unq(value)))):
                 raise Refuse("an install inside a Python command line cannot be read; run "
@@ -1007,7 +1063,11 @@ def packages_of(cmd: str, now: float, cooldown_days: int = MIN_COOLDOWN_DAYS,
             _check_shell(base, args, now, cooldown_days, _depth)
             if (base in _STDIN_SHELLS or _SHELL_NAME_RE.match(base)) and _shell_reads_stdin(args):
                 reads_stdin = True
-        elif any(ch in words[0] for ch in "$*?[{") and any(a in _VERB_WORDS for a in args):
+        elif any(ch in words[0] for ch in "$*?[{") and (
+                any(a in _VERB_WORDS for a in args)
+                or any(_PREFILTER_RE.search(v) for v in (
+                    words[0], _GLOB_RE.sub("", _unq(words[0])).replace(",", " ")))
+                or _raw_install(" ".join(words))):
             raise Refuse(f"the program `{safe_reason(words[0])[:40]}` is a name the shell "
                          "expands, followed by an install word; run the manager by its name")
         elif base in _OPTION_RUNNERS:
@@ -1016,12 +1076,10 @@ def packages_of(cmd: str, now: float, cooldown_days: int = MIN_COOLDOWN_DAYS,
                       for v in _option_values(args, _OPTION_RUNNERS[base])]
             if values:
                 _check_shell(base, values, now, cooldown_days, _depth)
-            if base == "git" and _has_install_words(args):
-                raise Refuse("an install run through `git` cannot be read; run the install "
-                             "as a command of its own")
-        elif base not in _TEXT_COMMANDS and _has_install_words(args):
-            raise Refuse(f"an install run through `{safe_reason(base)[:40]}` cannot be read; "
-                         "run the install as a command of its own")
+            if base == "git":
+                _check_unknown("git", args, now, cooldown_days, _depth)
+        elif base not in _TEXT_COMMANDS:
+            _check_unknown(safe_reason(base)[:40], args, now, cooldown_days, _depth)
         if found:
             bad = [a for a in assigns if _INDEX_ENV_RE.match(a)]
             if bad:
