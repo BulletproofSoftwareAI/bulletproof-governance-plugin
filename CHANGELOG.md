@@ -4,6 +4,53 @@ All notable changes to this plugin. Versions follow semver; the version source i
 `.claude-plugin/plugin.json` (mirrored in `plugin.json`, `.claude-plugin/marketplace.json`
 and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
+## 0.3.10 — 2026-11-20
+
+### Fixed
+- **A command can no longer step out of the secret-output guard's redaction.** From 0.3.4
+  to 0.3.9, `guards/secret_output_guard.py` spliced the command's text into the shell code
+  of its rewrite, `{ cmd\n} 2>&1 | python3 redact-secrets.py ; ...`. A command with a line of
+  its own that is just `}` closed the group early, so whatever came after that line ran
+  outside the pipe. `true\n} ; cat .env ; {\ntrue` printed the file unredacted. The
+  installer's lane 4 review found it, and the coordinator reproduced it under bash. The
+  command is now one single-quoted word (`shlex.quote`), run by `eval` inside the group. A
+  stray `}` is a syntax error inside eval: bash reports it after running the lines before
+  it, zsh before running anything. The exit is non-zero (1 in bash 3.2 and zsh, 2 in
+  bash 5), and the error goes through the redactor.
+- **The redactor is no longer found through the session's PATH.** The rewrite called
+  `python3` by name, so a `python3` of the session's own, put first on PATH, could replace
+  the redactor with a pass-through. It now runs the guard's own interpreter (`sys.executable`)
+  by absolute path, in isolated mode (`-I`), so `PYTHONPATH` cannot shadow a module the
+  redactor imports either. If `sys.executable` is empty or not absolute (an
+  embedded or frozen interpreter), the guard now leaves a command it would wrap alone, as
+  it does when the redactor is missing. 0.3.9 wrapped it with `python3` there. A command
+  that cannot be wrapped (heredoc, background, nohup) is still denied in that case, as in
+  0.3.9. The deny message names the same interpreter and `-I` for the hand-written form,
+  in place of `python3` (or `python3` when there is no absolute path).
+
+The rewrite is now `{ eval '<cmd>'\n} 2>&1 | '<python>' -I '<redactor>' ; exit
+"${PIPESTATUS[0]:-${pipestatus[-2]}}"`. It still keeps the command's exit code under bash,
+bash run as sh and zsh. The guard still protects against accidents, not a determined session
+(SECURITY.md).
+
+### Tests
+- `tests/test_secret_wrapper_shells.py`:
+  - two brace-escape commands must not print the fixture key under any shell of the matrix,
+    and must exit non-zero. In bash the line before the `}` must run, so the rewrite is
+    shown to run. A mutant requires the 0.3.9 shape to print the key under bash;
+  - three new matrix commands carry single quotes (at the start, at the end, and spliced
+    mid-word);
+  - a bash on PATH that is not `/bin/bash` (on a Mac, Homebrew's bash 5) joins the matrix;
+  - a quote escape, single quotes around a `}` line, must print no key and run as one
+    echo. A mutant with naive `'%s'` quoting must leak it under bash;
+  - the eight-command matrix runs again with a pass-through `python3` first on PATH and a
+    pass-through `glob` on `PYTHONPATH`, and each command must still come back redacted with
+    its exit code;
+  - three mutants require the key to come through: the 0.3.9 shape, the 0.3.10 shape with
+    only the interpreter swapped back to `python3`, and the 0.3.10 shape without `-I`;
+  - without an absolute interpreter path, the guard still denies a secret-touching heredoc
+    and leaves `cat .env` alone. With one, the deny names it with `-I`.
+
 ## 0.3.9 — 2026-11-20
 
 ### Fixed

@@ -27,17 +27,30 @@ is worse than the leak it prevents.
 import json
 import os
 import re
+import shlex
 import sys
 
 # The redactor ships beside this guard (bundled guards/ dir, or the installed governance dir).
 REDACTOR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "redact-secrets.py")
+# The interpreter that runs this guard, by its absolute path, runs the redactor too: never a
+# "python3" looked up on the session's PATH, which the session can put its own program on.
+PYTHON = sys.executable if os.path.isabs(sys.executable or "") else ""
 
 # Transparent redaction: the command, its stdout and stderr through the redactor, and the
 # command's own exit code kept. Every piece is chosen for the shells Claude Code's Bash tool
 # runs in (bash, bash as sh, zsh); tests/test_secret_wrapper_shells.py runs it under each:
-#   - the newline ends a trailing "# comment", which would otherwise swallow the "}";
-#   - "}" follows the newline directly. A line that starts with ";" is a syntax error in
-#     bash ("{ cmd\n; }" was 0.3.4-0.3.8's shape: every rewritten command failed to run);
+#   - the command is ONE single-quoted word (shlex.quote), run by eval inside the group. Its
+#     text is never part of the template's shell code, so a line of its own that is just "}"
+#     cannot close the group and run what follows outside the pipe (0.3.4-0.3.9 spliced the
+#     text in: "true\n} ; cat <file> ; {\ntrue" printed the file unredacted). A "}" that
+#     does not belong to the command is a syntax error inside eval (exit 1 in bash 3.2 and
+#     zsh, 2 in bash 5), and that error goes through the redactor too. eval runs in the
+#     group's own shell, bash or zsh alike;
+#   - the redactor runs as "<this interpreter> -I <redactor>", both quoted: -I ignores
+#     PYTHONPATH and the other PYTHON* variables and the user's site-packages, so the
+#     session cannot shadow a module the redactor imports (it imports only the stdlib);
+#   - "}" follows a newline. A line that starts with ";" is a syntax error in bash
+#     ("{ cmd\n; }" was 0.3.4-0.3.8's shape: every rewritten command failed to run);
 #   - bash keeps the pipeline's codes in PIPESTATUS, zsh in pipestatus; each shell leaves
 #     the other's unset, so the first one set is the command's code. zsh's is read as [-2]
 #     (second from the end), which is the command's code whether or not KSH_ARRAYS makes
@@ -46,14 +59,15 @@ REDACTOR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "redact-secr
 # only when it is one of them, else looks for zsh, then bash). A POSIX sh (dash, busybox ash)
 # is NOT: it runs the command and the redactor, then fails at the exit with "Bad
 # substitution" (exit 2), after the redacted output; nothing leaks (SECURITY.md).
-# It guards against accidents, not a determined session: a command that closes the group
-# itself ("...; }; cat <file>; { true") leaves its middle out of the pipe, as every shape did.
-WRAP_TEMPLATE = '{ %s\n} 2>&1 | python3 %s ; exit "${PIPESTATUS[0]:-${pipestatus[-2]}}"'
+# It guards against accidents, not a determined session. Since 0.3.10 a command can no
+# longer close the group or swap the redactor's interpreter, but it can still copy a secret
+# to a file this guard does not recognise and print that file in a later command.
+WRAP_TEMPLATE = '{ eval %s\n} 2>&1 | %s -I %s ; exit "${PIPESTATUS[0]:-${pipestatus[-2]}}"'
 
 
 def wrap(cmd):
     """The command as it runs: output through the redactor, the exit code kept."""
-    return WRAP_TEMPLATE % (cmd, REDACTOR)
+    return WRAP_TEMPLATE % (shlex.quote(cmd), shlex.quote(PYTHON), shlex.quote(REDACTOR))
 
 # Commands whose output has a real chance of containing a secret.
 RISKY = [
@@ -135,7 +149,7 @@ Re-run it in one of these forms:
   1. Without the heredoc/background construct, so it can be auto-redacted; or
   2. Piped through the redactor yourself:
 
-       {{ <your command> ; }} 2>&1 | python3 {redactor}
+       {{ <your command> ; }} 2>&1 | {python} -I {redactor}
 
   3. Emitting only a hash, length, or count — never the value:
 
@@ -208,14 +222,21 @@ def main():
     if not os.path.exists(REDACTOR):
         sys.exit(0)
 
-    # Cannot be wrapped safely -> block with instructions.
+    # Cannot be wrapped safely -> block with instructions. This needs no interpreter of ours,
+    # so it is decided before the PYTHON check below (0.3.9 denied these the same way).
     if any(p.search(cmd) for p in UNSAFE_TO_WRAP):
         emit({"hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
             "permissionDecisionReason": DENY_TEMPLATE.format(
-                pattern=hit.pattern[:90], redactor=REDACTOR),
+                pattern=hit.pattern[:90],
+                python=shlex.quote(PYTHON) if PYTHON else "python3",
+                redactor=shlex.quote(REDACTOR)),
         }})
+
+    # No absolute path to run the redactor with -> leave the command alone (fails open).
+    if not PYTHON:
+        sys.exit(0)
 
     wrapped = wrap(cmd)
     emit({

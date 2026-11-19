@@ -244,6 +244,18 @@ What the default tier does guarantee since the 2026-11-10 review fixes:
   `tests/test_secret_wrapper_shells.py` records this for dash when dash is installed. From
   0.3.4 to 0.3.8 the rewrite did not run at all under bash: a line that starts with `;`
   is a bash syntax error. It failed closed; nothing leaked, and nothing ran.
+  Since 0.3.10 the command is one quoted word run by `eval` inside the group. A command can
+  no longer close the group and print outside the pipe, as `true\n} ; cat .env ; {\ntrue`
+  did through 0.3.9. The redactor runs under the guard's own interpreter, by absolute path,
+  with `-I`, so a `python3` or a module the session puts on PATH or PYTHONPATH cannot replace
+  it. **The guard still protects against accidents, not a determined session.** A session
+  can copy a secret into a file whose name matches none of the guard's patterns and print
+  it in a later command. Within one command it can write around the pipe through a file
+  descriptor: `exec >/dev/tty`, `/proc/$PPID/fd/1` on Linux, or an inherited descriptor
+  above 2. A shell function in its shell snapshot can replace a builtin the rewrite calls,
+  in zsh and in bash's default mode. One named `eval` still prints into the pipe. One named
+  `exit` runs after the pipe, so what it prints is not redacted. It can
+  also edit the guard itself on an install it owns.
 
 To take the approver's identity and the gate code out of the session's reach, install
 them root-owned ([docs/HARDENED-MODE.md](docs/HARDENED-MODE.md)). Reports that depend on
