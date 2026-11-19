@@ -13,10 +13,23 @@ installed (also with -u and with -o ksharrays). It then checks three things: the
 value in the file it printed came back redacted. One command ends in a "# comment", which is
 why the rewrite keeps a newline before "}".
 
-The four mutant tests run the same check on three earlier shapes and require it to FAIL:
-the 0.3.8 shape under bash and under bash as sh, the shape without zsh's pipestatus under
-zsh (it exits 0 for a command that exited 3), and zsh's pipestatus[1] under KSH_ARRAYS (the
+A second bash joins when one is on PATH and is not /bin/bash (on a Mac, Homebrew's bash 5).
+
+Four mutant tests run the same check on earlier shapes and require it to FAIL: the 0.3.8
+shape under bash and under bash as sh, the shape without zsh's pipestatus under zsh (it
+exits 0 for a command that exited 3), and zsh's pipestatus[1] under KSH_ARRAYS (the
 redactor's code).
+
+0.3.10 (the command quoted as one word and run by eval; the redactor run by the guard's own
+interpreter, by absolute path, with -I):
+- brace escapes, commands with a line of their own that is just "}", print no key under any
+  shell. A quote escape, a command that carries single quotes around such a line, prints no
+  key either. Mutants require the 0.3.9 shape, and a naive '%s' quoting, to leak them;
+- the matrix runs again with a pass-through "python3" first on PATH and a pass-through
+  "glob" on PYTHONPATH. Mutants require a leak for the 0.3.9 shape, for the 0.3.10 shape
+  with python3 by name, and for the 0.3.10 shape without -I;
+- a guard without an absolute interpreter path still denies what cannot be wrapped, and
+  leaves the rest alone.
 
 A POSIX sh (dash, busybox ash) is not supported (SECURITY.md): Claude Code's Bash tool runs
 bash or zsh. The dash test records what happens there, when dash or busybox is installed:
@@ -192,6 +205,63 @@ def test_a_command_cannot_close_the_group_and_print_outside_the_pipe(tmp_path, c
         if label.startswith("bash"):
             assert MARKER in out and "syntax error" in out, (label, rc, out[-300:])
     assert not leaks, leaks
+
+
+# Single quotes around a "}" line: a quoting that does not escape the command's own quotes
+# ("'%s'" % cmd) ends the word at the first one, and the "}" closes the group.
+QUOTE_ESCAPE = f"echo {MARKER}'\n}} ; cat .env ; {{\n'"
+
+
+def test_a_quote_cannot_end_the_word_and_close_the_group(tmp_path):
+    """shlex.quote keeps the whole text one word: eval reads it as echo with a quoted,
+    multi-line argument, so the "cat .env" in it is text, never run."""
+    wrapped = _guard_rewrite(QUOTE_ESCAPE)
+    work = _workdir(tmp_path)
+    for label, argv in _shells(tmp_path):
+        rc, out = _run(argv, wrapped, work)
+        assert FAKE_KEY not in out, (label, rc, out[-300:])
+        assert MARKER in out and rc == 0, (label, rc, out[-300:])
+
+
+def test_mutant_naive_quoting_lets_the_quote_escape_print_the_key(tmp_path):
+    mod = _guard_module()
+    work = _workdir(tmp_path)
+    wrapped = mod.WRAP_TEMPLATE % ("'%s'" % QUOTE_ESCAPE, shlex.quote(mod.PYTHON),
+                                   shlex.quote(mod.REDACTOR))
+    rc, out = _run(["/bin/bash", "-c"], wrapped, work)
+    assert FAKE_KEY in out, (rc, out[-300:])
+
+
+def _guard_main(monkeypatch, capsys, cmd, python):
+    """Run the guard's main() in this process with PYTHON set to PYTHON: (exit code, JSON
+    answer or None)."""
+    mod = _guard_module()
+    monkeypatch.setattr(mod, "PYTHON", python)
+    monkeypatch.setattr(sys, "stdin", __import__("io").StringIO(
+        json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}})))
+    with pytest.raises(SystemExit) as stop:
+        mod.main()
+    out = capsys.readouterr().out.strip()
+    return stop.value.code, (json.loads(out) if out else None)
+
+
+def test_without_an_absolute_interpreter_unwrappable_commands_are_still_denied(
+        monkeypatch, capsys):
+    """0.3.9 denied a secret-touching heredoc whatever the interpreter; so does 0.3.10."""
+    code, answer = _guard_main(monkeypatch, capsys, "cat <<EOF > .env\nAWS_KEY_ID=x\nEOF", "")
+    assert code == 0 and answer["hookSpecificOutput"]["permissionDecision"] == "deny", answer
+    assert "2>&1 | python3 " in answer["hookSpecificOutput"]["permissionDecisionReason"]
+
+
+def test_without_an_absolute_interpreter_other_commands_are_left_alone(monkeypatch, capsys):
+    code, answer = _guard_main(monkeypatch, capsys, "cat .env", "")
+    assert code == 0 and answer is None
+
+
+def test_with_the_interpreter_the_deny_names_it_and_isolated_mode(monkeypatch, capsys):
+    code, answer = _guard_main(monkeypatch, capsys, "cat .env &", sys.executable)
+    reason = answer["hookSpecificOutput"]["permissionDecisionReason"]
+    assert f"2>&1 | {shlex.quote(sys.executable)} -I " in reason, reason
 
 
 @pytest.mark.parametrize("cmd", ESCAPES)

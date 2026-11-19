@@ -252,8 +252,9 @@ What the default tier does guarantee since the 2026-11-10 review fixes:
   can copy a secret into a file whose name matches none of the guard's patterns and print
   it in a later command. Within one command it can write around the pipe through a file
   descriptor: `exec >/dev/tty`, `/proc/$PPID/fd/1` on Linux, or an inherited descriptor
-  above 2. A shell function named `eval` or `exit` in its shell snapshot replaces the
-  builtin in bash's default mode, though what it prints still goes into the pipe. It can
+  above 2. A shell function in its shell snapshot can replace a builtin the rewrite calls,
+  in zsh and in bash's default mode. One named `eval` still prints into the pipe. One named
+  `exit` runs after the pipe, so what it prints is not redacted. It can
   also edit the guard itself on an install it owns.
 
 To take the approver's identity and the gate code out of the session's reach, install

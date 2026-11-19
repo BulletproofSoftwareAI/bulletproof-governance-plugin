@@ -219,18 +219,24 @@ def main():
     if not any(p.search(cmd) for p in EMITTERS):
         sys.exit(0)
 
-    if not PYTHON or not os.path.exists(REDACTOR):
+    if not os.path.exists(REDACTOR):
         sys.exit(0)
 
-    # Cannot be wrapped safely -> block with instructions.
+    # Cannot be wrapped safely -> block with instructions. This needs no interpreter of ours,
+    # so it is decided before the PYTHON check below (0.3.9 denied these the same way).
     if any(p.search(cmd) for p in UNSAFE_TO_WRAP):
         emit({"hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
             "permissionDecisionReason": DENY_TEMPLATE.format(
-                pattern=hit.pattern[:90], python=shlex.quote(PYTHON),
+                pattern=hit.pattern[:90],
+                python=shlex.quote(PYTHON) if PYTHON else "python3",
                 redactor=shlex.quote(REDACTOR)),
         }})
+
+    # No absolute path to run the redactor with -> leave the command alone (fails open).
+    if not PYTHON:
+        sys.exit(0)
 
     wrapped = wrap(cmd)
     emit({
