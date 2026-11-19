@@ -2025,11 +2025,13 @@ def _stable(reason: str) -> str:
     return re.sub(r"\b\d+(?:\.\d+)? days ago", "recently", safe_reason(reason))
 
 
-def _ask_summary(reason: str, cmd: str) -> str:
+def _ask_summary(reason: str, cmd: str, where: str = "", session: str = "") -> str:
     """What the approver reads. The command is shown byte for byte, last: nothing in it is
     masked or cut (a command that cannot be shown so is refused before this)."""
     return ("INSTALL GATE: this command needs your approval.\n"
             f"Why: {_stable(reason)}\n"
+            f"Directory: {where or '(not given)'}\n"
+            f"Session: {session or '(not given)'}\n"
             "An approval lets this exact command text run, as often as it is run, until "
             "the request expires; the files it reads (a requirements file, package.json) "
             "may change in that time.\n"
@@ -2109,7 +2111,7 @@ def _matching_requests(wa, cfg, digest: str, summary: str, now: float) -> list:
 
 
 def ask_approver(cmd: str, reason: str, now: float, pol=None, event: str = "refused",
-                 package=None) -> tuple:
+                 package=None, where: str = "", session: str = "") -> tuple:
     """(allowed, reason) for a command the gate does not pass on its own. One log line per
     call: `event` (refused, registry-miss) when it ends in a refusal, else the approver's
     outcome (approval-requested, approval-pending, approved, approver-denied)."""
@@ -2122,17 +2124,25 @@ def ask_approver(cmd: str, reason: str, now: float, pol=None, event: str = "refu
                else f"the approver cannot be used ({name})")
         log_event(pol, event, package, f"{reason}; {why}")
         return False, f"{reason}. {why[0].upper()}{why[1:]}, so the command is refused."
-    summary = _ask_summary(reason, cmd)
+    where = where if isinstance(where, str) else ""
+    session = session if isinstance(session, str) else ""
+    summary = _ask_summary(reason, cmd, where, session)
+    if len(where) > 512 or len(session) > 128:
+        log_event(pol, event, package, f"{reason}; directory or session too long")
+        return False, f"{reason}. Its directory or session id is too long to show the approver."
     if len(cmd) > _ASK_MAX or len(summary) > _SUMMARY_MAX:
         log_event(pol, event, package, f"{reason}; too long for the approver")
         return False, (f"{reason}. The command is too long to show the approver whole "
                        f"({len(cmd)} characters, at most {_ASK_MAX}); split it.")
-    hidden = _unshowable(cmd)
+    hidden = _unshowable(cmd) or _unshowable(where) or _unshowable(session)
     if hidden:
         log_event(pol, event, package, f"{reason}; not shown to the approver")
         return False, (f"{reason}. It cannot go to the approver because {hidden}, so the "
                        "command is refused.")
-    digest = hashlib.sha256(b"install-gate\0" + cmd.encode("utf-8", "surrogateescape")).hexdigest()
+    # The approval is for these bytes, run from this directory in this session.
+    digest = hashlib.sha256(b"\0".join(
+        [b"install-gate-v2"] + [x.encode("utf-8", "surrogateescape")
+                                for x in (session, where, cmd)])).hexdigest()
     try:
         matches = _matching_requests(wa, cfg, digest, summary, now)
         states = []
@@ -2185,7 +2195,7 @@ def ask_approver(cmd: str, reason: str, now: float, pol=None, event: str = "refu
                    f"{minutes} minutes.")
 
 
-def decide(cmd: str, now=None) -> tuple:
+def decide(cmd: str, now=None, where: str = "", session: str = "") -> tuple:
     """(allowed, reason). The exact pip form is checked against the registry; any other
     command that mentions an install-capable tool, or that cannot be read plainly, goes
     to the approver."""
@@ -2200,7 +2210,8 @@ def decide(cmd: str, now=None) -> tuple:
                 verify(p, pol, now, deadline)
         except Refuse as exc:
             return ask_approver(cmd, safe_reason(exc.reason), now, pol,
-                                "registry-miss" if exc.miss else "refused", exc.package)
+                                "registry-miss" if exc.miss else "refused", exc.package,
+                                where, session)
         for p in exact:
             log_event(pol, "allowed", p, "verified")
         return True, ""
@@ -2231,7 +2242,7 @@ def decide(cmd: str, now=None) -> tuple:
         pol = load_policy()
     except Refuse:
         pol = None
-    return ask_approver(cmd, reason, now, pol)
+    return ask_approver(cmd, reason, now, pol, where=where, session=session)
 
 
 def _deny(reason: str) -> None:
@@ -2261,7 +2272,8 @@ def main() -> None:
     cmd = tool_input.get("command") if isinstance(tool_input, dict) else None
     if not isinstance(cmd, str) or not cmd:
         return
-    allowed, reason = decide(cmd)
+    allowed, reason = decide(cmd, where=payload.get("cwd") or "",
+                             session=payload.get("session_id") or "")
     if not allowed:
         _deny(reason)
 

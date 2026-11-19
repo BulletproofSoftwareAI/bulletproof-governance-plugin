@@ -1384,3 +1384,34 @@ def test_c9_a_refused_decision_ends_the_request(gate, approver):
 def test_c9_more_python_and_npm_front_ends_are_mentions(gate, cmd):
     assert gate.mentions_tool(cmd), cmd
     assert gate.decide(cmd, now=NOW)[0] is False
+
+
+
+def test_c9_an_approval_binds_the_directory_and_the_session(gate, approver):
+    cmd = "npm test"
+    ok, why = gate.decide(cmd, now=NOW, where="/work/a", session="s1")
+    assert ok is False and "sent to the approver" in why
+    [req] = _requests(approver)
+    summary = json.loads(req.read_text())["summary"]
+    assert "Directory: /work/a" in summary and "Session: s1" in summary
+    _decide_on(approver, req)
+    assert gate.decide(cmd, now=NOW + 5, where="/work/a", session="s1") == (True, "")
+    assert gate.decide(cmd, now=NOW + 5, where="/work/b", session="s1")[0] is False
+    assert gate.decide(cmd, now=NOW + 5, where="/work/a", session="s2")[0] is False
+
+
+def test_c9_the_hook_passes_the_directory_and_the_session(gate, approver, monkeypatch):
+    payload = {"tool_name": "Bash", "tool_input": {"command": "npm test"},
+               "cwd": "/work/a", "session_id": "s1"}
+    out = _run_main(gate, payload, monkeypatch)
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    [req] = _requests(approver)
+    _decide_on(approver, req)
+    assert _run_main(gate, payload, monkeypatch) is None, "approved: the hook prints nothing"
+    other = dict(payload, cwd="/work/b")
+    assert _run_main(gate, other, monkeypatch)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_c9_a_directory_that_cannot_be_shown_is_refused(gate, approver):
+    ok, why = gate.decide("npm test", now=NOW, where="/work/\u202ea")
+    assert ok is False and "cannot go to the approver" in why and not _requests(approver)

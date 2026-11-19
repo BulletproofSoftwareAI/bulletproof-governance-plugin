@@ -99,7 +99,8 @@ What the default tier does guarantee since the 2026-11-10 review fixes:
   0.3.7 web approver; (3) the guard has 20 s under the launcher and a person needs longer,
   so the guard writes the request and refuses, saying so; once a person approves it in the
   home app, the IDENTICAL command passes until the request expires (at most 8 minutes, and
-  for as many runs as are made in that time). The approval is bound to the command by the
+  for as many runs as are made in that time). The approval is bound to the command, the
+  working directory and the session it was asked from (all three shown to the approver) by the
   request's `content_sha256` and to the exact request text the guard would write: a request
   file rewritten by the session (to show the approver a harmless summary, or a later
   expiry) no longer matches the approver's signature and does not count. No approver
