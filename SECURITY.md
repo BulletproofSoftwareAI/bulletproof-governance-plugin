@@ -139,9 +139,8 @@ What the default tier does guarantee since the 2026-11-10 review fixes:
   command only from the first argument that names a shell, Python or a manager
   (`entr sh -c ...`, `watchexec -- npm i x`). Reading every argument would refuse
   `git commit -m 'document pip install'`, which the plan requires to pass; this is (a).
-  Decided autonomously on 2026-11-19, pending Marc's review. (u) with PROXY set, Python's
-  `ProxyHandler` still consults `no_proxy` / `NO_PROXY` (and the macOS proxy exceptions)
-  for the bypass list, so a lookup can go around the proxy (TLS still checks the host); a
+  Decided autonomously on 2026-11-19, pending Marc's review. (u) (the `no_proxy` bypass of
+  the configured PROXY is fixed: the guard's own proxy handler ignores it); a
   versionless allow-list name that ends like an archive (`foo.zip`) could match a local
   file pip installs (unconfirmed under `--only-binary=:all:`).
 - Known limitations of 0.3.7, accepted after the fix-confirmation review (2026-11-18):

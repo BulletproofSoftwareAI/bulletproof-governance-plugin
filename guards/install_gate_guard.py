@@ -1320,6 +1320,17 @@ def _pypi_canonical(url: str, location: str, p: "Package") -> str:
     return urllib.parse.urlunsplit((there.scheme, there.netloc, there.path, "", ""))
 
 
+class _FixedProxy(urllib.request.ProxyHandler):
+    """The configured PROXY for every lookup. The stock handler skips its proxy for any host
+    in no_proxy / NO_PROXY (and the macOS exceptions): the environment would choose the
+    route. PROXY never carries credentials (load_policy refuses them)."""
+
+    def proxy_open(self, req, proxy, type):  # noqa: A002 - the stdlib's signature
+        proxy_type, _user, _password, hostport = urllib.request._parse_proxy(proxy)
+        req.set_proxy(urllib.parse.unquote(hostport), proxy_type or req.type)
+        return None
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *_a, **_k):   # a 3xx answer is a failure, never followed
         return None
@@ -1372,8 +1383,8 @@ def _fetch(url: str, pol: Policy, deadline: float):
     remaining = deadline - time.monotonic()
     if remaining <= 0.5:
         raise Refuse("the registry could not be asked in time")
-    handlers = [urllib.request.ProxyHandler(
-        {"http": pol.proxy, "https": pol.proxy} if pol.proxy else {}), _NoRedirect()]
+    handlers = [_FixedProxy({"http": pol.proxy, "https": pol.proxy}) if pol.proxy
+                else urllib.request.ProxyHandler({}), _NoRedirect()]
     if url.startswith("https://"):
         handlers.append(urllib.request.HTTPSHandler(context=_tls_context(pol)))
     opener = urllib.request.build_opener(*handlers)

@@ -346,7 +346,13 @@ def test_lookups_ignore_the_environments_proxy_and_index(gate, registry, monkeyp
     assert "/pypi/six/1.16.0/json" in registry.hits and "/left-pad" in registry.hits
 
 
-def test_configured_proxy_is_the_only_route(gate, registry):
+@pytest.mark.parametrize("no_proxy", [None, "127.0.0.1,localhost,*"])
+def test_configured_proxy_is_the_only_route(gate, registry, monkeypatch, no_proxy):
+    for k in ("no_proxy", "NO_PROXY"):
+        if no_proxy is None:
+            monkeypatch.delenv(k, raising=False)
+        else:
+            monkeypatch.setenv(k, no_proxy)          # CI runners set it; it must not matter
     (gate.policy_dir / "config").write_text(
         (gate.policy_dir / "config").read_text() + "PROXY=http://127.0.0.1:9\n")
     before = list(registry.hits)
