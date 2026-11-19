@@ -78,7 +78,15 @@ What the default tier does guarantee since the 2026-11-10 review fixes:
   timeout, so an unbounded step costs the operator a retry, not the gate. A payload file
   is hashed up to the size it had at open (at most 64 MiB); a larger file, or one that
   grows or shrinks while it is read, is an unreadable payload (a deny).
-- The install gate (`guards/install_gate_guard.py`, since 0.3.8, opt-in). Known
+- The install gate (`guards/install_gate_guard.py`, since 0.3.8, opt-in). Operator ruling
+  for 0.3.8 (Marc, 2026-11-19, "Fail closed, pip only"): a command that names a package
+  manager may use only the plain grammar the guard reads; parameter expansion, arithmetic,
+  here-documents and here-strings, command and process substitution, eval and source,
+  ANSI-C and locale quoting, backslash escapes and quotes inside a word are refused next to
+  a manager (a false alarm, never a bypass; the egress proxy stays the second layer). npm
+  installs are refused entirely in this release (`NPM_INSTALLS = False`): npm reads the
+  project's package.json, whose tarball, git and `file:` dependencies the gate cannot hold
+  to its checks; the npm checks stay in the code and tests for a later release. Known
   limitations, also in its docstring: (a) a shell cannot be decided statically: an install
   hidden behind a variable, an alias, a script file or an encoded string is not seen (the
   guard refuses the forms it recognises and cannot read, such as `bash -c`, a wrapper or a

@@ -11,7 +11,9 @@ A new opt-in guard, the install gate (`guards/install_gate_guard.py`, PreToolUse
 nothing changes for an install that does not arm it.
 
 ### Added
-- **The install gate.** It refuses a `pip` or `npm` install unless every package the
+- **The install gate.** Fail closed, pip only (operator ruling for 0.3.8): npm installs are
+  refused entirely, and a command that names a manager may use only the plain grammar the
+  guard reads. It refuses a `pip` or `npm` install unless every package the
   command names exists in its registry, was published at least 14 days ago, and is in the
   gate's lock or on its allow-list. Every registry miss is logged. Anything it cannot
   verify is refused: no registry answer, no publication date, no policy, a form of the

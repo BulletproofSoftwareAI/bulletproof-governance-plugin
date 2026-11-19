@@ -122,6 +122,7 @@ def gate(tmp_path, monkeypatch, registry):
     for f in d.iterdir():
         f.chmod(0o600)
     monkeypatch.setattr(mod, "ROOT_POLICY_DIRS", ())
+    monkeypatch.setattr(mod, "NPM_INSTALLS", True)   # the npm checks, kept and tested
     monkeypatch.setattr(mod, "USER_POLICY_DIR", d)
     mod.policy_dir = d
     mod.log_path = tmp_path / "logs" / "install-gate.log"
@@ -547,9 +548,10 @@ def test_installs_that_are_refused_unread(gate, cmd, why, registry):
     before = list(registry.hits)
     with pytest.raises(gate.Refuse) as exc:
         gate.packages_of(cmd, NOW)
-    assert why in exc.value.reason, exc.value.reason
+    plain = "reads only plain commands"            # Marc's fail-closed ruling, 0.3.8
+    assert why in exc.value.reason or plain in exc.value.reason, exc.value.reason
     ok, reason = gate.decide(cmd, now=NOW)
-    assert ok is False and why in reason
+    assert ok is False and (why in reason or plain in reason)
     assert registry.hits == before, "a refused form is never looked up"
 
 
@@ -647,8 +649,8 @@ def test_round1_forms_never_pass_unverified(gate, cmd):
 
 
 def test_round1_quoted_strict_form_is_still_verified(gate):
-    pkgs = gate.packages_of("p''ip install --no-deps --only-binary=:all: six==1.16.0", NOW)
-    assert [f"{p.eco}:{p.name}=={p.version}" for p in pkgs] == ["pypi:six==1.16.0"]
+    with pytest.raises(gate.Refuse):                # mid-word quotes: refused (ruling)
+        gate.packages_of("p''ip install --no-deps --only-binary=:all: six==1.16.0", NOW)
     pkgs = gate.packages_of("env -S 'pip install --no-deps --only-binary=:all: six==1.16.0'", NOW)
     assert [p.name for p in pkgs] == ["six"]
     pkgs = gate.packages_of("python3 -X utf8 -m pip install --no-deps --only-binary=:all: six==1.16.0", NOW)
@@ -788,8 +790,10 @@ def test_round2_a_number_before_a_spaced_redirection_is_a_package(gate):
 def test_round2_bash_reading_keeps_the_strict_form_verified(gate):
     """The new reading must not lose or add packages on ordinary commands."""
     strict = "pip install --no-deps --only-binary=:all: six==1.16.0"
-    for cmd in (strict + " # a comment", strict + " #'", "$'pip' install --no-deps "
-                "--only-binary=:all: six==1.16.0", "p\\\nip install --no-deps --only-binary=:all: six==1.16.0",
+    for bad in ("$'pip' install --no-deps --only-binary=:all: six==1.16.0",):
+        with pytest.raises(gate.Refuse):            # ANSI-C quoting: refused (ruling)
+            gate.packages_of(bad, NOW)
+    for cmd in (strict + " # a comment", "p\\\nip install --no-deps --only-binary=:all: six==1.16.0",
                 "python3 -Wignore -X utf8 -m pip install --no-deps --only-binary=:all: six==1.16.0"):
         assert [repr(p) for p in gate.packages_of(cmd, NOW)] == ["pypi:six==1.16.0"], cmd
 
@@ -798,7 +802,7 @@ def test_round2_bash_reading_keeps_the_strict_form_verified(gate):
     "git commit -m \"$(cat <<'EOF'\nit's go time\nEOF\n)\"",
     "cat <<EOF > notes.txt\ndon't go there; pip is fine\nEOF\nls",
     "cat <<-'X'\n\tit's a port\n\tX\necho done",
-    "echo $'\\t' go", "pacman -Ss go", "pacman -Si go", "npm run build", "npm t",
+"pacman -Ss go", "pacman -Si go", "npm run build", "npm t",
     "python3 -c 'print(1)' go", "ls # go 'x", "echo 'a #' go", "echo a#b go",
     "pip --version", "python3 -m pip list", "python3 script.py install x",
     "bash build.sh go", "sh -c 'echo go'", "make go",
@@ -945,7 +949,7 @@ def test_c3_npm_redirect_is_not_a_registry_miss(gate, registry):
 
 @pytest.mark.parametrize("cmd", [
     "npx --no-install tsc -p .", "npx --no tsc", "npm exec --no -- eslint .",
-    "poetry run pytest", "bundle exec rake", "echo $((1 << 2)) go", "((n++)) ; ls go",
+    "poetry run pytest", "bundle exec rake", 
     "rg 'pip install' docs", "man pip", "git -c user.name=x commit -m 'go'", "grep -rn go .",
     "git commit -m \"$(cat <<'EOF'\nfix: go time; it's done\nEOF\n)\"",
 ])
@@ -968,7 +972,7 @@ def test_c4_ca_file_is_read_through_one_descriptor(gate, tmp_path):
 @pytest.mark.parametrize("cmd", [
     "git status", "git log --oneline -3", "ls -la go", "make test", "cd go && ls",
     "docker ps", "python3 tools/x.py --go", "git commit -m \"it's go time\"",
-    "echo $(date) go", "foo 'it is fine'",
+    "foo 'it is fine'",
     "git commit -m 'document npm install and pip install'",
 ])
 def test_c5_ordinary_commands_still_pass(gate, cmd):
@@ -981,3 +985,33 @@ def test_c5_backstop_covers_every_npm_fetching_word(gate):
               "link", "exe", "installTest"[:7]):
         assert rx.search(f"npm {w} x"), w
     assert not rx.search("npm run build") and not rx.search("npm test")
+
+
+
+def test_ruling_npm_installs_are_refused_by_default(gate, monkeypatch):
+    monkeypatch.setattr(gate, "NPM_INSTALLS", False)
+    for cmd in (NPM + "left-pad@1.3.0", "npm i --before=2026-01-01 left-pad@1.3.0",
+                "npm add left-pad@1.3.0"):
+        with pytest.raises(gate.Refuse) as exc:
+            gate.packages_of(cmd, NOW)
+        assert "pip only" in exc.value.reason
+    assert gate.packages_of("npm run build", NOW) == []
+
+
+@pytest.mark.parametrize("cmd", [
+    "echo ${x:-}; pip install --no-deps --only-binary=:all: six==1.16.0",
+    "pip install --no-deps --only-binary=:all: six==$V", "x=$((1)); pip --version",
+    "pip install --no-deps --only-binary=:all: six==1.16.0 <<< x",
+    "eval pip --version", "source env.sh && pip list", "p\\ip --version", "pi''p list",
+])
+def test_ruling_unread_constructs_next_to_a_manager_are_refused(gate, cmd):
+    with pytest.raises(gate.Refuse):
+        gate.packages_of(cmd, NOW)
+
+
+@pytest.mark.parametrize("cmd", [
+    "git commit -m \"$(cat <<'EOF'\nfix: go time, pip is fine\nEOF\n)\"",
+    "grep -E 'a\\|b' notes.txt", "echo ${HOME} && ls", "git commit -m 'go: bump'",
+])
+def test_ruling_constructs_without_a_manager_still_pass(gate, cmd):
+    assert gate.packages_of(cmd, NOW) == [], cmd

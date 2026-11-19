@@ -110,6 +110,8 @@ try:
 except (RuntimeError, KeyError, OSError):      # no HOME and no passwd entry: no user tier
     USER_POLICY_DIR = Path("/nonexistent/.claude/state/install-gate")
 MIN_COOLDOWN_DAYS = 14
+# Marc's ruling for 0.3.8: no npm pass form in this release. The checks stay (and tested).
+NPM_INSTALLS = False
 DEFAULT_PYPI = "https://pypi.org"
 DEFAULT_NPM = "https://registry.npmjs.org"
 _FILE_CAP = 4 * 1024 * 1024
@@ -818,6 +820,10 @@ def _npm(args: list, now: float, cooldown_days: int) -> list:
     if i >= len(args):
         return []
     sub, rest = _npm_deref(args[i]), args[i + 1:]
+    if sub in _NPM_INSTALL and not NPM_INSTALLS:
+        raise Refuse("npm installs are refused in this release (pip only): npm reads the "
+                     "project's package.json, whose tarball, git and file: dependencies this "
+                     "gate cannot hold to its checks")
     if sub in _NPM_INSTALL:
         return _npm_install(rest, now, cooldown_days)
     if sub in ("exec", "x") and _runs_installed_only(rest, npx=False):
@@ -1005,6 +1011,45 @@ def _check_shell(base: str, args: list, now: float, cooldown_days: int, depth: i
                          "a command of its own")
 
 
+_SQ_RE = re.compile(r"'[^']+'")
+_DQ_RE = re.compile(r'"(?:[^"\\]|\\.)+"')
+_CONSTRUCTS_SQ = [(re.compile(r"\$\{"), "a parameter expansion"),
+                  (re.compile(r"\$\(\(|\(\("), "arithmetic"),
+                  (re.compile(r"<<"), "a here-document or here-string"),
+                  (re.compile(r"\$\(|`"), "a command substitution"),
+                  (re.compile(r"<\(|>\("), "a process substitution"),
+                  (re.compile(r"\$'|\$\""), "ANSI-C or locale quoting")]
+_CONSTRUCTS_BARE = [(re.compile(r"\\"), "a backslash escape"),
+                    (re.compile(r"(?<![\w-])(?:eval|source)(?![\w-])|(?:^|[;&|(]\s*)\.\s"),
+                     "eval or source")]
+_MIDWORD_QUOTE = re.compile(r"[A-Za-z0-9_](?:''|\"\")|(?:''|\"\")[A-Za-z0-9_]|[A-Za-z0-9_]['\"][A-Za-z0-9_]")
+
+
+def _unread_construct(cmd: str):
+    """The first construct outside the plain grammar (words, plain quotes around whole
+    words, ; && || | and simple redirections), or None."""
+    cmd = cmd.replace("\\\n", " ")                  # a line continuation is plain
+    if re.search(r"\$['\"]", cmd):                   # before quoted text is blanked
+        return "ANSI-C or locale quoting"
+    sq = _SQ_RE.sub(" ", cmd)
+    for rx, name in _CONSTRUCTS_SQ:
+        if rx.search(sq):
+            return name
+    bare = _DQ_RE.sub(" ", sq)
+    for rx, name in _CONSTRUCTS_BARE:
+        if rx.search(bare):
+            return name
+    if _MIDWORD_QUOTE.search(cmd):
+        return "quotes inside a word"
+    return None
+
+
+def _names_manager(text: str) -> bool:
+    """A manager word outside quoted text (here-document bodies are already left out)."""
+    bare = _DQ_RE.sub(" ", _SQ_RE.sub(" ", text))
+    return bool(_PREFILTER_RE.search(bare) or _PREFILTER_RE.search(_unq(bare)))
+
+
 def packages_of(cmd: str, now: float, cooldown_days: int = MIN_COOLDOWN_DAYS,
                 _depth: int = 0) -> list:
     """Every package the command would install, or Refuse. [] when it installs nothing."""
@@ -1023,6 +1068,13 @@ def packages_of(cmd: str, now: float, cooldown_days: int = MIN_COOLDOWN_DAYS,
         raise Refuse("the command could not be read (unbalanced quotes) and names a "
                      "package manager")
     raw_install = any(_raw_install(v) for v in views)
+    # Marc's ruling for 0.3.8 ("fail closed"): a command that names a package manager may
+    # use only the plain grammar this guard reads. Any other construct is refused.
+    construct = _unread_construct(cmd)
+    if construct and (raw_install or _names_manager(text) or any(
+            _PREFILTER_RE.search(v) for v in _ansi_views(cmd))):
+        raise Refuse(f"the command uses {construct} next to a package manager; this gate reads "
+                     "only plain commands: write the install as one")
     hidden = "$(" in cmd or "`" in cmd or "<(" in cmd or ">(" in cmd or "<<" in cmd
     if hidden and raw_install:
         raise Refuse("an install inside a command substitution or a here-document cannot be "
