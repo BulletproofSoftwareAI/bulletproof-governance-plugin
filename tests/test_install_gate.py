@@ -1041,3 +1041,38 @@ def test_c7_forms_are_refused(gate, monkeypatch, cmd):
 def test_c7_quoted_extras_are_plain(gate):
     pkgs = gate.packages_of("pip install --no-deps --only-binary=:all: 'six[a]==1.16.0'", NOW)
     assert [p.name for p in pkgs] == ["six"]
+
+
+
+@pytest.mark.parametrize("cmd", [
+    # wrapper options that take a value
+    "exec -a cat pip install --no-deps --only-binary=:all: evil==6.6",
+    "exec -a true npm install evil", "env --unset cat pip install evil==6.6",
+    "env --chdir true pip install evil==6.6", "env -iu cat pip install evil==6.6",
+    "/usr/bin/time -o cat pip install evil==6.6", "env -P cat pip install evil==6.6",
+    "sudo --user root pip install evil==6.6", "doas -a x pip install evil==6.6",
+    # a runner module's own options
+    "python3 -m cProfile -o x -m pip install --no-deps --only-binary=:all: evil==6.6",
+    "python3 -m pdb -c continue -m pip install --no-deps --only-binary=:all: evil==6.6",
+    "python3 -m cProfile -s time -m pip install evil==6.6",
+    # pip's and npm's own runner and entry files
+    "python3 /usr/local/lib/python3.14/site-packages/pip/__pip-runner__.py install evil==6.6",
+    "node /usr/local/lib/node_modules/npm/index.js install evil@1.0.0",
+    "node /usr/local/lib/node_modules/npm/lib/cli.js i evil@1.0.0",
+    # fetches the newest pip without a cooldown
+    "python3 -m venv --upgrade-deps .venv", "uv venv --seed .venv",
+])
+def test_c8_forms_are_refused_or_read(gate, cmd):
+    """Refused, or read as the install it is (the registry check then decides)."""
+    try:
+        assert gate.packages_of(cmd, NOW), cmd
+    except gate.Refuse:
+        pass
+
+
+@pytest.mark.parametrize("cmd", [
+    "python3 -m venv .venv", "exec -a myname ls", "env -u HOME ls -la",
+    "/usr/bin/time -o out.txt make test", "python3 -m cProfile -o prof.out tools/x.py",
+])
+def test_c8_ordinary_commands_still_pass(gate, cmd):
+    assert gate.packages_of(cmd, NOW) == [], cmd

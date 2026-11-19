@@ -136,9 +136,13 @@ _WRAPPERS = {"sudo", "doas", "env", "command", "exec", "builtin", "nohup", "time
              "if", "then", "elif", "else", "while", "until", "do", "{", "!"}
 # Wrapper options that take a value (the value is skipped with the option).
 _WRAPPER_VALUE_OPTS = {
-    "sudo": {"-u", "-g", "-C", "-h", "-p", "-r", "-t", "-U", "-D", "-R", "-T"},
-    "doas": {"-u", "-C"},
-    "env": {"-u", "-C"},
+    "sudo": {"-u", "-g", "-C", "-h", "-p", "-r", "-t", "-U", "-D", "-R", "-T", "--user",
+             "--group", "--close-from", "--host", "--prompt", "--role", "--type",
+             "--other-user", "--chdir", "--chroot", "--command-timeout", "--login-class"},
+    "doas": {"-u", "-C", "-a"},
+    "env": {"-u", "-C", "-P", "-a", "--unset", "--chdir", "--argv0"},
+    "exec": {"-a"},
+    "time": {"-o", "-f", "--output", "--format"},
     "nice": {"-n"},
     "ionice": {"-c", "-n", "-p"},
     "stdbuf": {"-i", "-o", "-e"},
@@ -629,8 +633,9 @@ def _strip_wrappers(words: list) -> tuple:
                     else:
                         split, i = (o.split("=", 1)[1] if o.startswith("--") else o[2:]), i + 1
                     break
-                elif o in value_opts:
-                    i += 2
+                elif o in value_opts or (
+                        re.match(r"^-[A-Za-z]{2,}$", o) and "-" + o[-1] in value_opts):
+                    i += 2                      # -u NAME, and a cluster ending in one: -iu NAME
                 else:
                     i += 1
             if split is not None:
@@ -651,6 +656,8 @@ def _is_pip_zipapp(text: str) -> bool:
 def _is_pip_path(text: str) -> bool:
     """A path that runs pip itself: .../pip, .../pip/, .../pip/__main__.py, .../pip-3.12."""
     t = text.rstrip("/")
+    if os.path.basename(t).lower() == "__pip-runner__.py":   # runpy.run_module("pip")
+        return True
     if t.endswith("/__main__.py"):
         t = t[: -len("/__main__.py")]
     return bool(_PIP_RE.match(os.path.basename(t).lower()))   # also python3 pip
@@ -672,7 +679,8 @@ def _has_install_words(words: list) -> bool:
         if _PY_RE.match(base) and "pip" in rest and any(
                 r in ("install", "download", "wheel") for r in rest):
             return True
-        if base in ("npm", "npm-cli.js") and any(_npm_fetches(r) for r in rest):
+        if (base in ("npm", "npm-cli.js") or "/npm/" in "/" + w.lower()) and any(
+                _npm_fetches(r) for r in rest):
             return True
         if (_PY_MODPIP_RE.match(w) or (_PY_MODFLAG_RE.match(w) and rest[:1] == ["pip"])) and any(
                 r in ("install", "download", "wheel") for r in rest):
@@ -1007,7 +1015,8 @@ def _check_shell(base: str, args: list, now: float, cooldown_days: int, depth: i
     """A shell (or any program that runs its arguments as commands): its arguments are read
     as written, with the quotes taken out, and each one again as a command of its own."""
     plain = [_unq(a) for a in args]
-    if (any(_raw_install(a) for a in args + plain) or _has_install_words(args)
+    if (any(_raw_install(a) for a in args + plain) or _raw_install(" ".join(args))
+            or _raw_install(" ".join(plain)) or _has_install_words(args)
             or _has_install_words(plain)):
         raise Refuse(f"an install run through `{base}` cannot be read; run the install as a "
                      "command of its own")
@@ -1102,9 +1111,14 @@ def packages_of(cmd: str, now: float, cooldown_days: int = MIN_COOLDOWN_DAYS,
         raise Refuse("the command could not be read and names a package manager") from None
     pkgs, exported, reads_stdin = [], [], False
     for words in segs:
+        before = len(words)
         words, assigns = _strip_wrappers(words)
         if not words:
             continue
+        if len(words) < before and os.path.basename(words[0]).lower() in _TEXT_COMMANDS and (
+                _has_install_words(words[1:]) or _raw_install(" ".join(words[1:]))):
+            raise Refuse("a wrapper option this gate does not know may have taken a value; "
+                         "run the install without the wrapper option")
         if len(words[0]) > 1 and words[0].startswith("="):
             words = [words[0][1:]] + words[1:]            # zsh: =pip is the path of pip
         base = os.path.basename(words[0]).lower()     # APFS: PIP3 runs pip3
@@ -1121,6 +1135,7 @@ def packages_of(cmd: str, now: float, cooldown_days: int = MIN_COOLDOWN_DAYS,
             found = _pip(args)
         elif _PY_RE.match(base):
             kind, value, rest = _python_target(args)
+            via_runner = kind == "module" and value in _PY_RUNNER_MODULES
             for _ in range(4):
                 if kind == "module" and value in _PY_RUNNER_MODULES:
                     kind, value, rest = _python_target(rest)
@@ -1128,6 +1143,10 @@ def packages_of(cmd: str, now: float, cooldown_days: int = MIN_COOLDOWN_DAYS,
                     break
             if kind == "module" and value in _PY_RUNNER_MODULES:
                 raise Refuse("Python runner modules nested too deep")
+            if kind == "module" and value == "venv" and any(
+                    a == "--upgrade-deps" for a in rest):
+                raise Refuse("`python -m venv --upgrade-deps` fetches the newest pip without "
+                             "a cooldown; create the venv without it")
             if kind == "module" and (value == "pip" or value.startswith("pip.")):
                 found = _pip(rest)
             elif kind == "module" and value.split(".")[0] in _PY_MANAGER_MODULES:
@@ -1141,6 +1160,14 @@ def packages_of(cmd: str, now: float, cooldown_days: int = MIN_COOLDOWN_DAYS,
                              "the install as a command of its own")
             elif kind == "stdin":
                 reads_stdin = True
+            # A plain script's arguments are its own (python3 tool.py -m pip install x is
+            # tool.py's business); a runner module's options are not Python's.
+            if found is None and (via_runner or kind != "script") and (
+                    _has_install_words(words[1:]) or _raw_install(
+                    " ".join(words[1:])) or _raw_install(" ".join(_unq(a) for a in words[1:]))):
+                raise Refuse("an install inside a Python command line cannot be read (a "
+                             "runner's own options, or pip run by a file); run `pip install` "
+                             "as a command of its own")
         elif base in _NPM_PROGRAMS:
             found = _npm(args, now, cooldown_days)
         elif base in _NPX_PROGRAMS:
@@ -1158,7 +1185,9 @@ def packages_of(cmd: str, now: float, cooldown_days: int = MIN_COOLDOWN_DAYS,
                     "U" in a or ("S" in a and not (set(a[1:]) - {"S"}
                                                    and set(a[1:]) - {"S"} <= set("silgp")))))
                 for a in args)
-            if not verbs or any(a in verbs for a in args) or ("" in verbs and bare) or pacman:
+            seed = base == "uv" and "venv" in args and "--seed" in args
+            if (not verbs or any(a in verbs for a in args) or ("" in verbs and bare) or pacman
+                    or seed):
                 raise Refuse(f"`{base}` is not a package manager this gate covers (pip and "
                              "npm are); its installs cannot be verified")
             _check_shell(base, args, now, cooldown_days, _depth)   # poetry run npx x
