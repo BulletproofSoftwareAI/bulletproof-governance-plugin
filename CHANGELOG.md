@@ -11,16 +11,22 @@ A new opt-in guard, the install gate (`guards/install_gate_guard.py`, PreToolUse
 nothing changes for an install that does not arm it.
 
 ### Added
-- **The install gate.** Fail closed, pip only (operator ruling for 0.3.8): npm installs are
-  refused entirely, and a command that names a manager may use only the plain grammar the
-  guard reads. It refuses a `pip` or `npm` install unless every package the
-  command names exists in its registry, was published at least 14 days ago, and is in the
-  gate's lock or on its allow-list. Every registry miss is logged. Anything it cannot
-  verify is refused: no registry answer, no publication date, no policy, a form of the
-  command it cannot read, a manager it does not cover. The only forms that can pass are
-  `pip install --no-deps --only-binary=:all: NAME==VERSION ...` and
-  `npm install --before=YYYY-MM-DD NAME@VERSION ...`. Once registered it fails closed:
-  with no policy directory every install is refused; an internal error exits 2.
+- **The install gate.** Allowlist, refusals to the approver (operator ruling 2 for 0.3.8,
+  2026-11-19). A command that mentions an install-capable tool anywhere passes on its own
+  only when it is exactly `pip install --no-deps --only-binary=:all: NAME==VERSION ...` and
+  every package exists in its registry, was published at least 14 days ago, and is in the
+  gate's lock or on its allow-list. Every other command that mentions a tool, and every
+  command the guard cannot read plainly (a computed program name, eval, a shell fed from a
+  pipe or a here-document, inline code that starts programs ...), goes to the 0.3.7 web
+  approver: the guard files the request and refuses; once a person approves it in the
+  home app, the identical command passes until the request expires (at most 8 minutes).
+  A request rewritten by the session no longer carries the approval. With no approver
+  configured, or one that cannot be used, such a command is refused. Every registry miss
+  and every approver outcome is logged. Known cost: false alarms (a commit message that
+  says "pip", `npm test`) cost the operator a click. npm installs never pass on their
+  own in this release; the npm checks stay in the code and tests for a later release.
+  Once registered it fails closed: with no policy directory the exact form is refused;
+  an internal error exits 2.
 - Its policy is a directory of root-owned files, never the environment:
   `/usr/local/governance-lib/install-gate` or `/opt/bp/etc/install-gate` (the first that
   exists, and it must be root-owned with no group or other write bit and no link), else
@@ -39,9 +45,9 @@ nothing changes for an install that does not arm it.
   as a comment; any program named like a shell (rbash, mksh, tcsh ...) is read as one, and
   npm by its file (`npm-cli.js`). `--before` with a time needs an explicit UTC offset. Refusal reasons and log lines mask
   URLs and credentials. The lookups do not read `SSL_CERT_FILE` / `SSL_CERT_DIR`.
-- Tests: `tests/test_install_gate.py` (555), including the plan's six named behaviours and
+- Tests: `tests/test_install_gate.py` (696), including the plan's six named behaviours,
   every form found by two review rounds, five fix-confirmation reviews and the two reviews
-  after the ruling. Every one of 80 mutations of the guard (at the second fix confirmation)
+  after the first ruling, and the allowlist and approver round trip of ruling 2. Every one of 80 mutations of the guard (at the second fix confirmation)
   fails the tests; the mutation run was not repeated after that, and each later fix is
   covered by a test of the form that was reported.
 

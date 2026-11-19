@@ -14,6 +14,16 @@ WHY
     registry answer, no publication date, no policy, a form of the command it cannot
     read, a manager it does not cover.
 
+THE DECISION (operator ruling 2 for 0.3.8, 2026-11-19: "Allowlist, refusals to approver")
+    A command that mentions an install-capable tool anywhere passes on its own only when it
+    is EXACTLY `pip install --no-deps --only-binary=:all: NAME==VERSION ...` and every
+    package passes the three checks above. Every other command that mentions one, and every
+    command this guard cannot read plainly, goes to the 0.3.7 web approver
+    (guards/web_approval.py, which must sit next to this file): the guard files the request
+    and refuses; after a person approves it in the home app the identical command passes
+    until the request expires. No approver: refused. See "the allowlist" below; the reader
+    described next is what decides "cannot be read plainly" and what the approver is told.
+
 OPT-IN, LIKE THE OTHER GUARDS
     Installing the plugin does not arm it (guards/README.md). Register it as a PreToolUse
     hook with matcher "Bash". Once registered it FAILS CLOSED, unlike its siblings: with
@@ -91,6 +101,7 @@ PreToolUse deny on stdout. An internal error when run as a script is exit 2 (blo
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -1653,32 +1664,544 @@ def log_event(pol, event: str, package, reason: str) -> bool:
         return False
 
 
+# --------------------------------------------------------------------------- the allowlist
+#
+# Marc's ruling 2 for 0.3.8 (2026-11-19, "Allowlist, refusals to approver"):
+#   (a) a command that MENTIONS an install-capable tool anywhere (any case, as a word or as
+#       a part of a path) passes without a person only when it is EXACTLY
+#           pip install --no-deps --only-binary=:all: NAME==VERSION [NAME==VERSION ...]
+#       (one command, nothing before or after it) and every package passes the registry
+#       check (exists, at least the cooldown old, in the lock or on the allow-list);
+#   (b) every other command that mentions one, and every command without a mention that
+#       this reader cannot read plainly, goes to the web approver of 0.3.7;
+#   (c) the guard has 20 s and a person needs longer, so the guard files the request and
+#       refuses; once a person approves it in the home app, the IDENTICAL command passes
+#       until the request expires (at most MAX_WAIT of web_approval, 8 minutes).
+# No approver configured, or one that cannot be used: the command is refused (fail closed).
+
+_EXACT_HEAD = ("pip", "install", "--no-deps", "--only-binary=:all:")
+_EXACT_CHARS_RE = re.compile(r"^[A-Za-z0-9._=:+ -]+$")
+_EXACT_REQ_RE = re.compile(
+    r"^([A-Za-z0-9](?:[A-Za-z0-9._-]{0,98}[A-Za-z0-9])?)"
+    r"==([A-Za-z0-9](?:[A-Za-z0-9.+_-]{0,62}[A-Za-z0-9])?)$")
+
+
+def exact_install(cmd: str):
+    """The packages when the whole command is exactly the allowed pip form, else None."""
+    if not isinstance(cmd, str) or not _EXACT_CHARS_RE.match(cmd):
+        return None
+    words = cmd.split()
+    if tuple(words[:4]) != _EXACT_HEAD or not 4 < len(words) <= 4 + MAX_PACKAGES:
+        return None
+    pkgs = []
+    for w in words[4:]:
+        m = _EXACT_REQ_RE.match(w)
+        if not m:
+            return None
+        pkgs.append(Package("pypi", norm_pypi(m.group(1)), m.group(2).lower()))
+    return pkgs
+
+
+# Install-capable tools, matched anywhere: a word or a part of a path, in any case. Names
+# that are also common English words (go, port, stack, mix, apt, snap, bundle ...) are
+# matched by the reader in command position with one of their verbs instead (packages_of).
+_TOOL_NAMES = (
+    "pipx", "ensurepip", "virtualenv", "uv", "uvx", "poetry", "pdm", "pipenv", "conda",
+    "mamba", "micromamba", "npm", "npx", "pnpm", "pnpx", "yarn", "yarnpkg", "bun", "bunx",
+    "corepack", "gem", "rubygems", "cargo", "easy_install", "hatch", "rye", "pixi", "deno",
+    "bower", "volta", "brew", "apt-get", "aptitude", "dnf", "yum", "zypper", "pacman",
+    "flatpak", "nix-env", "composer", "cpanm", "luarocks", "opam", "cabal", "vcpkg", "winget",
+    "tox", "nox", "pre-commit", "bundler", "piptools", "pip_tools", "pip-tools")
+_MENTION_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:pip[0-9.]*|"
+    + "|".join(re.escape(w) for w in sorted(_TOOL_NAMES, key=len, reverse=True))
+    + r")(?![A-Za-z0-9])"
+    r"|-[A-Za-z]*m[ \t]*(?:venv|ensurepip|pip[A-Za-z0-9_.]*|build|"
+    + "|".join(re.escape(w) for w in sorted(set(_TOOL_NAMES) | set(_PY_MANAGER_MODULES),
+                                            key=len, reverse=True))
+    + r")(?![A-Za-z0-9])"
+    r"|(?<![A-Za-z0-9])go[ \t]+(?:install|get|mod[ \t]+download)(?![A-Za-z0-9])", re.I)
+
+
+# The manager words the reader knows, as whole words: a command without a mention is read
+# by packages_of (go build, apt install, port install ... in command position) only then.
+_MANAGER_WORD_RE = re.compile(
+    r"(?<![A-Za-z0-9_-])(?:" + "|".join(re.escape(w) for w in _MANAGER_WORDS)
+    + r")(?![A-Za-z0-9_-])", re.I)
+
+
+def _views(cmd: str) -> list:
+    views = [cmd, _unq(cmd), _GLOB_RE.sub("", _unq(cmd))] + _ansi_views(cmd)
+    try:
+        text = _normalise(cmd)
+        views += [text, _unq(text)]
+    except ValueError:
+        pass
+    return views
+
+
+def mentions_tool(cmd: str):
+    """The install-capable tool the command mentions (in any of the shell's readings of
+    it: as written, with quotes and backslashes taken out, globs dropped, $'..' decoded,
+    normalised), or None."""
+    for v in _views(cmd):
+        m = _MENTION_RE.search(v)
+        if m:
+            return m.group(0)
+    return None
+
+
+# Part (c): what this reader does not read plainly, in a command that mentions no tool.
+_COMPUTED_CHARS = set("$`*?[]{}")
+_NOT_GLOBS = {"[", "[[", "]]", "]", "}", "{"}
+_INTERPRETERS = {"perl", "ruby", "node", "nodejs", "php", "lua", "tclsh", "osascript", "awk",
+                 "gawk", "mawk", "nawk", "rscript", "julia", "expect", "wish", "jshell", "irb"}
+# Inline program text that starts programs or builds code at run time.
+_SPAWN_RE = re.compile(
+    r"system|popen|spawn|subprocess|exec|eval|__import__|importlib|runpy|compile|getattr|"
+    r"b64decode|base64|codecs|marshal|pickle|child_process|Function\s*\(|`|\bqx\b|%x|Open3|"
+    r"\bpty\b|shell_exec|passthru|proc_open|do shell script|ctypes|cffi|\bopen\s*\(\s*['\"]\|",
+    re.I)
+_XARGS_VALUE = {"-I", "-L", "-l", "-n", "-P", "-s", "-d", "-E", "-e", "-a", "--arg-file",
+                "--delimiter", "--max-args", "--max-procs", "--max-lines", "--replace",
+                "--eof", "--max-chars", "--process-slot-var"}
+_STDIN_FILES_RE = re.compile(r"^(?:-|/dev/stdin|/dev/fd/\d+|/proc/self/fd/\d+|/dev/tty)$")
+
+
+def _pipeline_segments(text: str) -> list:
+    """(the operator before, the words, the redirection operators) per simple command, as
+    _segments reads them. A parenthesis keeps the operator before it (x | (sh) pipes)."""
+    t = text.replace("\r", "\n").replace("\n", " ; ")
+    lex = shlex.shlex(t, posix=True, punctuation_chars=";&|()<>")
+    lex.whitespace_split = True
+    lex.commenters = ""
+    out, cur, redirs, prev, skip = [], [], [], None, False
+    for tok in lex:
+        if tok in _OPERATORS or (tok and set(tok) <= set(";&|()")):
+            if cur or redirs:
+                out.append((prev, cur, redirs))
+            cur, redirs, skip = [], [], False
+            if tok not in ("(", ")"):
+                prev = tok
+        elif tok and set(tok) <= set("<>&") and ("<" in tok or ">" in tok):
+            redirs.append(tok)
+            skip = True
+        elif skip:
+            skip = False
+        else:
+            cur.append(tok)
+    if cur or redirs:
+        out.append((prev, cur, redirs))
+    return out
+
+
+def _lift(text: str) -> tuple:
+    """(the text with every $(..), `..`, <(..) and >(..) outside single quotes replaced by
+    the word $SUB, [the command text of each]). Raises ValueError when a quote or one of
+    them is not closed. $((..)) is arithmetic: its text stays, and a substitution inside it
+    is lifted like any other."""
+    out, inners, i, n, sq, dq = [], [], 0, len(text), False, False
+    while i < n:
+        c = text[i]
+        if sq:
+            out.append(c)
+            sq = c != "'"
+            i += 1
+            continue
+        if c == "\\" and i + 1 < n:
+            out.append(text[i:i + 2])
+            i += 2
+            continue
+        if c == "'" and not dq:
+            sq = True
+            out.append(c)
+            i += 1
+            continue
+        if c == '"':
+            dq = not dq
+            out.append(c)
+            i += 1
+            continue
+        if text.startswith("$((", i):
+            out.append("$((")
+            i += 3
+            continue
+        if text.startswith("$(", i) or (not dq and text.startswith(("<(", ">("), i)):
+            j, level, q = i + 2, 1, None
+            while j < n and level:
+                ch = text[j]
+                if q:
+                    if ch == q:
+                        q = None
+                    elif ch == "\\" and q == '"':
+                        j += 1
+                elif ch in "'\"":
+                    q = ch
+                elif ch == "\\":
+                    j += 1
+                elif ch == "(":
+                    level += 1
+                elif ch == ")":
+                    level -= 1
+                j += 1
+            if level:
+                raise ValueError("a substitution is not closed")
+            inners.append(text[i + 2:j - 1])
+            out.append("$SUB")
+            i = j
+            continue
+        if c == "`":
+            j = i + 1
+            while j < n and text[j] != "`":
+                j += 2 if text[j] == "\\" else 1
+            if j >= n:
+                raise ValueError("a substitution is not closed")
+            inners.append(text[i + 1:j])
+            out.append("$SUB")
+            i = j + 1
+            continue
+        out.append(c)
+        i += 1
+    if sq or dq:
+        raise ValueError("a quote is not closed")
+    return "".join(out), inners
+
+
+def _computed(word: str) -> bool:
+    return word not in _NOT_GLOBS and (not word or bool(set(word) & _COMPUTED_CHARS))
+
+
+def _runs_from_stdin(base: str, args: list) -> bool:
+    if _PY_RE.match(base):
+        kind, _v, _r = _python_target(args)
+        return kind == "stdin" or (kind == "script" and bool(_STDIN_FILES_RE.match(_v)))
+    if base in _STDIN_SHELLS or _SHELL_NAME_RE.match(base):
+        return _shell_reads_stdin(args) or any(_STDIN_FILES_RE.match(a) for a in args)
+    if base in _INTERPRETERS:
+        plain = [a for a in args if not a.startswith("-")]
+        return not plain or bool(_STDIN_FILES_RE.match(plain[0]))
+    return False
+
+
+def unplain(cmd: str, depth: int = 0):
+    """Why a command (that mentions no tool) cannot be read plainly, or None.
+
+    Refers to the approver: a program name the shell computes ($x, $(..), `..`, a glob or
+    brace in the program word), eval, source of a computed name or of standard input, a
+    shell or interpreter that reads its program from a pipe or a here-document, inline
+    program text (python -c, perl -e, node -e ...) that starts programs or builds code,
+    xargs / find -exec / parallel running a computed program, a shell, a wrapper or an
+    interpreter, and the same inside every command substitution, shell -c string and
+    comment."""
+    if depth > _MAX_DEPTH:
+        return "commands nested too deep to read"
+    dropped = []
+    try:
+        text, inners = _lift(_normalise(cmd, dropped))
+        segs = _pipeline_segments(text)
+    except ValueError:
+        return "the command could not be read (unbalanced quotes or substitutions)"
+    for t in inners:                                   # each substitution is a command
+        why = unplain(t, depth + 1)
+        if why:
+            return why
+    for d in dropped:
+        if d.startswith("#"):                          # a comment: bash may disagree
+            why = unplain(d[1:], depth + 1)
+            if why:
+                return why
+    for prev, words, redirs in segs:
+        try:
+            words, _assigns = _strip_wrappers(words)
+        except Refuse as exc:
+            return exc.reason
+        if not words:
+            continue
+        w0 = words[0]
+        if len(w0) > 1 and w0.startswith("="):
+            w0 = w0[1:]
+        if _computed(w0):
+            return "the program's name is computed by the shell"
+        base = os.path.basename(w0).lower()
+        args = words[1:]
+        if base == "eval":
+            return "`eval` runs text the shell builds"
+        if base in ("source", "."):
+            if not args or _computed(args[0]) or _STDIN_FILES_RE.match(args[0]) or "<" in redirs:
+                return "`source` of a computed name or of standard input"
+            continue
+        piped = prev in ("|", "|&")
+        fed = any(r.startswith("<<") for r in redirs)
+        if (piped or fed) and _runs_from_stdin(base, args):
+            return f"`{safe_reason(base)[:40]}` reads its program from a pipe or a here-document"
+        if _PY_RE.match(base):
+            kind, value, rest = _python_target(args)
+            if kind in ("code", "module") and _SPAWN_RE.search(" ".join([value] + rest)):
+                return "inline Python that starts programs or builds code at run time"
+            if kind == "script" and _computed(value):
+                return "the program's file name is computed by the shell"
+        elif base in _INTERPRETERS:
+            plain = [a for a in args if not a.startswith("-")]
+            inline = any(a in ("-e", "-E", "-c", "-r", "-p", "--eval", "--print") for a in args)
+            if (plain and not inline and base not in ("awk", "gawk", "mawk", "nawk")
+                    and _computed(plain[0])):
+                return "the program's file name is computed by the shell"
+            if _SPAWN_RE.search(" ".join(args)):
+                return f"inline `{base}` code that starts programs or builds code at run time"
+        elif base in _STDIN_SHELLS or _SHELL_NAME_RE.match(base) or base in (
+                "su", "script", "watch", "trap", "timeout", "ssh", "busybox", "flock", "chroot"):
+            for a in args:
+                if not a.startswith("-") and (" " in a or set(a) & set(";|&$`")):
+                    why = unplain(a, depth + 1)
+                    if why:
+                        return why
+            plain = [a for a in args if not a.startswith("-")]
+            if base in ("timeout", "flock", "chroot") and len(plain) > 1 and _computed(plain[1]):
+                return "the program's name is computed by the shell"
+        elif base == "xargs":
+            k, replace = 0, "{}"
+            while k < len(args) and args[k].startswith("-"):
+                a = args[k]
+                if a in _XARGS_VALUE:
+                    if a in ("-I", "--replace") and k + 1 < len(args):
+                        replace = args[k + 1]
+                    k += 2
+                    continue
+                if a.startswith("-I") and len(a) > 2:
+                    replace = a[2:]
+                k += 1
+            if k < len(args):
+                prog = os.path.basename(args[k]).lower()
+                if (_computed(args[k]) or replace in args[k] or prog in _WRAPPERS
+                        or prog in _STDIN_SHELLS or _SHELL_NAME_RE.match(prog) or prog == "eval"
+                        or _PY_RE.match(prog) or prog in _INTERPRETERS or prog == "xargs"):
+                    return "`xargs` runs a program it builds from its input, or a shell"
+        elif base == "parallel":
+            return "`parallel` runs commands it builds from its input"
+        elif base == "find":
+            for k, a in enumerate(args):
+                if a in ("-exec", "-execdir", "-ok", "-okdir") and k + 1 < len(args):
+                    prog = os.path.basename(args[k + 1]).lower()
+                    if _computed(args[k + 1]) or prog in _WRAPPERS or prog == "eval":
+                        return "`find -exec` runs a computed program"
+                    if prog in _STDIN_SHELLS or _SHELL_NAME_RE.match(prog):
+                        for s in args[k + 2:]:
+                            why = unplain(s, depth + 1)
+                            if why:
+                                return why
+    return None
+
+
+# --------------------------------------------------------------------------- the approver
+
+_WEB = []
+_ASK_MAX = 1600            # the approver sees the whole command; longer ones are refused
+_ASK_TOOL = "Bash (install gate)"
+_REQUEST_NAME_RE = re.compile(r"^[0-9a-f]{32}\.json$")
+_REQUEST_SCAN_CAP = 256
+_REQUEST_READ_CAP = 64 * 1024
+
+
+def _web():
+    """guards/web_approval.py from this guard's own directory (no sys.path)."""
+    if not _WEB:
+        import importlib.util  # noqa: PLC0415
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web_approval.py")
+        spec = importlib.util.spec_from_file_location("_install_gate_web_approval", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _WEB.append(mod)
+    return _WEB[0]
+
+
+def _approver_config():
+    return _web().load_config()
+
+
+def _stable(reason: str) -> str:
+    """The reason without the parts that change from one call to the next (an age)."""
+    return re.sub(r"\b\d+(?:\.\d+)? days ago", "recently", safe_reason(reason))
+
+
+def _ask_summary(reason: str, cmd: str) -> str:
+    shown = _CRED_RE.sub("<credential>@", cmd)
+    note = "\n(user:password@ parts are masked above)" if shown != cmd else ""
+    return ("INSTALL GATE: this command needs your approval.\n"
+            f"Why: {_stable(reason)}\n"
+            "Approve only if this exact command may run (it can install software):\n\n"
+            f"{shown}{note}")
+
+
+def _parse_iso(value):
+    try:
+        import calendar  # noqa: PLC0415
+        return float(calendar.timegm(time.strptime(str(value), "%Y-%m-%dT%H:%M:%SZ")))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _matching_requests(wa, cfg, digest: str, summary: str, now: float) -> list:
+    """[(id, sha256 of the bytes the gate would have written, expires)] for each live
+    request of THIS command by this account. The bytes are rebuilt from the command, not
+    read from the file: a request file rewritten to show the approver something else no
+    longer matches what the approver signed."""
+    uid, _gids = wa._ids()
+    found = []
+    try:
+        entries = sorted(os.listdir(str(cfg.requests)))[:_REQUEST_SCAN_CAP * 4]
+    except OSError:
+        return []
+    for name in [n for n in entries if _REQUEST_NAME_RE.match(n)][:_REQUEST_SCAN_CAP]:
+        try:
+            fd = os.open(os.path.join(str(cfg.requests), name),
+                         os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except OSError:
+            continue
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_size > _REQUEST_READ_CAP:
+                continue
+            raw = os.read(fd, _REQUEST_READ_CAP + 1)
+        except OSError:
+            continue
+        finally:
+            os.close(fd)
+        try:
+            doc = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            continue
+        if not isinstance(doc, dict) or doc.get("content_sha256") != digest:
+            continue
+        rid = name[:-5]
+        created, expires = _parse_iso(doc.get("created")), _parse_iso(doc.get("expires"))
+        if (doc.get("id") != rid or created is None or expires is None
+                or not created - 5 <= now < expires or expires - created > wa.MAX_WAIT + 1):
+            continue
+        rebuilt = {
+            "version": 1, "id": rid, "created": doc.get("created"),
+            "expires": doc.get("expires"), "tool": _ASK_TOOL[:200], "summary": summary[:2000],
+            "requester": wa._requester_name(uid), "requester_uid": uid,
+            "content_sha256": digest,
+        }
+        data = (json.dumps(rebuilt, indent=2, sort_keys=True, ensure_ascii=False)
+                + "\n").encode("utf-8")
+        found.append((rid, hashlib.sha256(data).hexdigest(), expires))
+    return found
+
+
+def ask_approver(cmd: str, reason: str, now: float, pol=None, event: str = "refused",
+                 package=None) -> tuple:
+    """(allowed, reason) for a command the gate does not pass on its own. One log line per
+    call: `event` (refused, registry-miss) when it ends in a refusal, else the approver's
+    outcome (approval-requested, approval-pending, approved, approver-denied)."""
+    try:
+        wa = _web()
+        cfg = _approver_config()
+    except Exception as exc:  # noqa: BLE001
+        name = type(exc).__name__
+        why = ("no approver is configured here" if name == "NotConfigured"
+               else f"the approver cannot be used ({name})")
+        log_event(pol, event, package, f"{reason}; {why}")
+        return False, f"{reason}. {why[0].upper()}{why[1:]}, so the command is refused."
+    if len(cmd) > _ASK_MAX:
+        log_event(pol, event, package, f"{reason}; too long for the approver")
+        return False, (f"{reason}. The command is too long to show the approver "
+                       f"({len(cmd)} characters, at most {_ASK_MAX}); split it.")
+    digest = hashlib.sha256(b"install-gate\0" + cmd.encode("utf-8", "surrogateescape")).hexdigest()
+    summary = _ask_summary(reason, cmd)
+    try:
+        matches = _matching_requests(wa, cfg, digest, summary, now)
+        states = []
+        for rid, sha, expires in matches:
+            decision, by, _problem = wa.read_decision(cfg, rid, sha)
+            states.append((decision, by, rid, expires))
+    except Exception as exc:  # noqa: BLE001
+        log_event(pol, event, package, f"{reason}; approver read failed ({type(exc).__name__})")
+        return False, f"{reason}. The approver's files could not be read, so the command is refused."
+    for decision, by, rid, _e in states:
+        if decision == "approve":
+            log_event(pol, "approved", package, f"approved in the home app by {by} (request {rid[:8]})")
+            try:
+                wa._append_audit(cfg, rid, {"id": rid, "content_sha256": digest,
+                                            "tool": _ASK_TOOL, "outcome": "used",
+                                            "by": by, "finished": wa._iso(now)})
+            except Exception:  # noqa: BLE001
+                pass
+            return True, ""
+    for decision, _by, rid, expires in states:
+        if decision is None:
+            until = time.strftime("%H:%M UTC", time.gmtime(expires))
+            log_event(pol, "approval-pending", package, f"{reason} (request {rid[:8]})")
+            return False, (f"{reason}. It is waiting for approval in the home app (request "
+                           f"{rid[:8]}, until {until}). After it is approved, run the "
+                           "identical command again.")
+    for decision, by, rid, _e in states:
+        if decision == "deny":
+            log_event(pol, "approver-denied", package, f"{reason}; denied by {by} (request {rid[:8]})")
+            return False, f"{reason}. The approver denied it ({by})."
+    why = wa.decisions_dir_problem(cfg)
+    if why:
+        log_event(pol, event, package, f"{reason}; approver unavailable")
+        return False, f"{reason}. The approver is unavailable ({why}), so the command is refused."
+    try:
+        rid, _sha, expires = wa.write_request(cfg, digest, _ASK_TOOL, summary, now)
+    except OSError as exc:
+        log_event(pol, event, package, f"{reason}; request not written ({type(exc).__name__})")
+        return False, f"{reason}. The approval request could not be written, so the command is refused."
+    minutes = max(1, int((expires - now) // 60))
+    log_event(pol, "approval-requested", package, f"{reason} (request {rid[:8]})")
+    return False, (f"{reason}. It was sent to the approver (request {rid[:8]}). After a person "
+                   "approves it in the home app, run the identical command again within "
+                   f"{minutes} minutes.")
+
+
 def decide(cmd: str, now=None) -> tuple:
-    """(allowed, reason). Reads the policy and asks the registries only for an install."""
+    """(allowed, reason). The exact pip form is checked against the registry; any other
+    command that mentions an install-capable tool, or that cannot be read plainly, goes
+    to the approver."""
     now = time.time() if now is None else now
     deadline = time.monotonic() + TOTAL_BUDGET
     pol = None
-    try:
-        # The command is read once with the smallest cooldown to learn whether it installs
-        # anything; the policy is loaded only then, and the command is read again with the
-        # policy's cooldown (which may be larger).
-        if not packages_of(cmd, now):
-            return True, ""
-        pol = load_policy()
-        pkgs = packages_of(cmd, now, pol.cooldown_days)
-        for p in pkgs:
-            verify(p, pol, now, deadline)
-        for p in pkgs:
+    exact = exact_install(cmd)
+    if exact is not None:
+        try:
+            pol = load_policy()
+            for p in exact:
+                verify(p, pol, now, deadline)
+        except Refuse as exc:
+            return ask_approver(cmd, safe_reason(exc.reason), now, pol,
+                                "registry-miss" if exc.miss else "refused", exc.package)
+        for p in exact:
             log_event(pol, "allowed", p, "verified")
         return True, ""
-    except Refuse as exc:
-        if pol is None:
+    tool = mentions_tool(cmd)
+    if tool:
+        detail = None
+        try:
+            packages_of(cmd, now)
+        except Refuse as exc:
+            detail = safe_reason(exc.reason)
+        reason = (f"the command mentions `{safe_reason(tool)[:40]}`, and only the exact form "
+                  "`pip install --no-deps --only-binary=:all: NAME==VERSION` passes without "
+                  "a person" + (f" (the reader also found: {detail})" if detail else ""))
+    else:
+        reason = None
+        if any(_MANAGER_WORD_RE.search(v) for v in _views(cmd)):
             try:
-                pol = load_policy()
-            except Refuse:
-                pol = None
-        logged = log_event(pol, "registry-miss" if exc.miss else "refused", exc.package, exc.reason)
-        return False, safe_reason(exc.reason) + ("" if logged else " (the refusal could not be logged)")
+                if packages_of(cmd, now):
+                    reason = "the command installs packages outside the exact pip form"
+            except Refuse as exc:
+                reason = safe_reason(exc.reason)
+        if reason is None:
+            reason = unplain(cmd)
+        if reason is None:
+            return True, ""
+        reason = f"this gate cannot read the command plainly: {safe_reason(reason)}"
+    try:
+        pol = load_policy()
+    except Refuse:
+        pol = None
+    return ask_approver(cmd, reason, now, pol)
 
 
 def _deny(reason: str) -> None:
@@ -1686,15 +2209,14 @@ def _deny(reason: str) -> None:
         "hookEventName": "PreToolUse",
         "permissionDecision": "deny",
         "permissionDecisionReason": (
-            "INSTALL GATE — this install was refused.\n\n"
+            "INSTALL GATE — this command did not pass on its own.\n\n"
             f"{reason}\n\n"
-            "The gate lets a package through only when it exists in its registry, is at "
-            "least 14 days old, and is in the gate's lock or on its allow-list. The forms "
-            "that can pass:\n"
-            "  pip install --no-deps --only-binary=:all: NAME==VERSION\n"
-            "  npm install --before=YYYY-MM-DD NAME@VERSION\n"
-            "Do not look for another way to install it. If the package is needed, tell the "
-            "operator its name and version; adding it to the allow-list is their action."
+            "The only form that passes without a person is, exactly:\n"
+            "  pip install --no-deps --only-binary=:all: NAME==VERSION [NAME==VERSION ...]\n"
+            "for packages that exist, are at least 14 days old and are in the gate's lock "
+            "or on its allow-list. Every other command that mentions an install tool, and "
+            "every command this gate cannot read plainly, goes to the operator's approver. "
+            "Do not look for another way to run it."
         ),
     }}))
 

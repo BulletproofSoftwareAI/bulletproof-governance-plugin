@@ -78,8 +78,40 @@ What the default tier does guarantee since the 2026-11-10 review fixes:
   timeout, so an unbounded step costs the operator a retry, not the gate. A payload file
   is hashed up to the size it had at open (at most 64 MiB); a larger file, or one that
   grows or shrinks while it is read, is an unreadable payload (a deny).
-- The install gate (`guards/install_gate_guard.py`, since 0.3.8, opt-in). Operator ruling
-  for 0.3.8 (Marc, 2026-11-19, "Fail closed, pip only"): a command that names a package
+- The install gate (`guards/install_gate_guard.py`, since 0.3.8, opt-in). Operator ruling 2
+  for 0.3.8 (Marc, 2026-11-19, "Allowlist, refusals to approver"), which replaces the
+  per-form reading below as the decision: (1) a command that MENTIONS an install-capable
+  tool anywhere (any case, as a word or a part of a path: pip, pipx, ensurepip, virtualenv,
+  `-m venv`, uv, poetry, pdm, conda, mamba, npm, npx, pnpm, yarn, bun, corepack, gem, cargo,
+  `go install` / `go get` and the others in `_TOOL_NAMES`, in every reading the guard has
+  of the command: as written, without quotes and backslashes, without globs, with `$'...'`
+  decoded) passes without a person only when the whole command is exactly
+  `pip install --no-deps --only-binary=:all: NAME==VERSION [NAME==VERSION ...]` (nothing
+  before or after it, no chaining, redirection, wrapper or quoting) and every package
+  passes the registry check; (2) every other command that mentions a tool, and every
+  command without a mention that the guard cannot read plainly (a program name the shell
+  computes: `$x`, `${..}`, `$(..)`, backticks, a glob or brace; `eval`; `source` of a
+  computed name or of standard input; a shell or interpreter reading its program from a
+  pipe, a here-document or a process substitution; inline Python, perl, ruby, node, php or
+  awk code that starts programs or builds code at run time; xargs, `find -exec` or
+  parallel running a computed program, a shell, a wrapper or an interpreter; the same
+  inside every substitution, `sh -c` string and comment; unbalanced quotes), goes to the
+  0.3.7 web approver; (3) the guard has 20 s under the launcher and a person needs longer,
+  so the guard writes the request and refuses, saying so; once a person approves it in the
+  home app, the IDENTICAL command passes until the request expires (at most 8 minutes, and
+  for as many runs as are made in that time). The approval is bound to the command by the
+  request's `content_sha256` and to the exact request text the guard would write: a request
+  file rewritten by the session (to show the approver a harmless summary, or a later
+  expiry) no longer matches the approver's signature and does not count. No approver
+  configured, or one that cannot be used: the command is refused. Known costs and limits of
+  ruling 2: (v) false alarms go to the approver: a commit message or a path that contains
+  "pip" or "npm", `pip list`, `npm test`, `python3 -m venv`, and every here-document fed to
+  a shell or to Python; (w) a script FILE the agent wrote is not read (`python3 tool.py`,
+  `bash x.sh` pass as before; this is (a)), and inline code that hides a program behind
+  constructs `_SPAWN_RE` does not list is not seen; (x) user:password@ parts are masked in
+  what the approver is shown, so the approver does not see a credential the command carries.
+  The earlier ruling, kept as the reader behind (2) (Marc, 2026-11-19, "Fail closed, pip
+  only"): a command that names a package
   manager may use only the plain grammar the guard reads; parameter expansion, arithmetic,
   here-documents and here-strings, command and process substitution, eval and source,
   ANSI-C and locale quoting, backslash escapes and quotes inside a word are refused next to
