@@ -108,8 +108,19 @@ What the default tier does guarantee since the 2026-11-10 review fixes:
   "pip" or "npm", `pip list`, `npm test`, `python3 -m venv`, and every here-document fed to
   a shell or to Python; (w) a script FILE the agent wrote is not read (`python3 tool.py`,
   `bash x.sh` pass as before; this is (a)), and inline code that hides a program behind
-  constructs `_SPAWN_RE` does not list is not seen; (x) user:password@ parts are masked in
-  what the approver is shown, so the approver does not see a credential the command carries.
+  constructs `_SPAWN_RE` does not list is not seen; (x) the approver is shown the command
+  byte for byte, whole, last in the request: a command that cannot be shown so (longer
+  than 1600 characters or than the request's 2000-character summary, holding a control,
+  formatting or bidi character, or carrying a `user:password@` part, which is never sent)
+  is refused, not routed (fix-confirmation review `review-4.9-install-gate-c9`, HIGH 1 and
+  2: a mask and a cut had let the approver see other text than what runs). Accepted after
+  c9: (y) an approval covers the command TEXT for as many runs as are made before the
+  request expires (at most 8 minutes); files the command reads (a requirements file,
+  package.json) can change in that time; the request says so; (z) the guard reads at most
+  256 request files (the first 1024 names in sorted order): a session that fills the
+  requests directory can keep a real approval from being found, which is a refusal, never
+  a pass; inline code that installs without any listed primitive (urllib plus zipfile into
+  site-packages) is (a) and (w).
   The earlier ruling, kept as the reader behind (2) (Marc, 2026-11-19, "Fail closed, pip
   only"): a command that names a package
   manager may use only the plain grammar the guard reads; parameter expansion, arithmetic,

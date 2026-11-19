@@ -45,9 +45,10 @@ nothing changes for an install that does not arm it.
   as a comment; any program named like a shell (rbash, mksh, tcsh ...) is read as one, and
   npm by its file (`npm-cli.js`). `--before` with a time needs an explicit UTC offset. Refusal reasons and log lines mask
   URLs and credentials. The lookups do not read `SSL_CERT_FILE` / `SSL_CERT_DIR`.
-- Tests: `tests/test_install_gate.py` (696), including the plan's six named behaviours,
+- Tests: `tests/test_install_gate.py` (714), including the plan's six named behaviours,
   every form found by two review rounds, five fix-confirmation reviews and the two reviews
-  after the first ruling, and the allowlist and approver round trip of ruling 2. Every one of 80 mutations of the guard (at the second fix confirmation)
+  after the first ruling, the allowlist and approver round trip of ruling 2 and the forms
+  its review (c9) found. Every one of 80 mutations of the guard (at the second fix confirmation)
   fails the tests; the mutation run was not repeated after that, and each later fix is
   covered by a test of the form that was reported.
 

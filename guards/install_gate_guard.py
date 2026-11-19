@@ -138,7 +138,7 @@ _PIP_RE = re.compile(r"^pip-?[0-9.]*$")
 _ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _PY_MODULE_FLAG_RE = re.compile(r"^-[A-Za-z]*m(.*)$")
 _PY_MANAGER_MODULES = ("easy_install", "pipx", "uv", "poetry", "pdm", "pipenv", "conda", "hatch",
-                       "build", "tox", "nox", "pre_commit",
+                       "build", "tox", "nox", "pre_commit", "flit", "maturin", "installer",
                        "piptools", "rye", "pixi")
 _EXPORTERS = {"export", "declare", "typeset", "readonly", "local", "setenv", "set"}
 _WRAPPERS = {"sudo", "doas", "env", "command", "exec", "builtin", "nohup", "time", "nice",
@@ -1711,7 +1711,8 @@ _TOOL_NAMES = (
     "corepack", "gem", "rubygems", "cargo", "easy_install", "hatch", "rye", "pixi", "deno",
     "bower", "volta", "brew", "apt-get", "aptitude", "dnf", "yum", "zypper", "pacman",
     "flatpak", "nix-env", "composer", "cpanm", "luarocks", "opam", "cabal", "vcpkg", "winget",
-    "tox", "nox", "pre-commit", "bundler", "piptools", "pip_tools", "pip-tools")
+    "tox", "nox", "pre-commit", "bundler", "piptools", "pip_tools", "pip-tools", "flit",
+    "maturin", "pyproject-build", "cnpm", "tnpm", "setup.py")
 _MENTION_RE = re.compile(
     r"(?<![A-Za-z0-9])(?:pip[0-9.]*|"
     + "|".join(re.escape(w) for w in sorted(_TOOL_NAMES, key=len, reverse=True))
@@ -1996,6 +1997,7 @@ def unplain(cmd: str, depth: int = 0):
 
 _WEB = []
 _ASK_MAX = 1600            # the approver sees the whole command; longer ones are refused
+_SUMMARY_MAX = 2000        # web_approval.write_request keeps this much of the summary
 _ASK_TOOL = "Bash (install gate)"
 _REQUEST_NAME_RE = re.compile(r"^[0-9a-f]{32}\.json$")
 _REQUEST_SCAN_CAP = 256
@@ -2024,12 +2026,29 @@ def _stable(reason: str) -> str:
 
 
 def _ask_summary(reason: str, cmd: str) -> str:
-    shown = _CRED_RE.sub("<credential>@", cmd)
-    note = "\n(user:password@ parts are masked above)" if shown != cmd else ""
+    """What the approver reads. The command is shown byte for byte, last: nothing in it is
+    masked or cut (a command that cannot be shown so is refused before this)."""
     return ("INSTALL GATE: this command needs your approval.\n"
             f"Why: {_stable(reason)}\n"
+            "An approval lets this exact command text run, as often as it is run, until "
+            "the request expires; the files it reads (a requirements file, package.json) "
+            "may change in that time.\n"
             "Approve only if this exact command may run (it can install software):\n\n"
-            f"{shown}{note}")
+            f"{cmd}")
+
+
+def _unshowable(cmd: str):
+    """Why the command cannot be shown to the approver exactly as it runs, or None."""
+    import unicodedata  # noqa: PLC0415
+    for ch in cmd:
+        if ch in "\n\t":
+            continue
+        if unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"):
+            return (f"it holds a control or formatting character (U+{ord(ch):04X}) that "
+                    "would not show as it runs")
+    if _CRED_RE.search(cmd):
+        return "it carries a user:password@ part, which is never shown to the approver"
+    return None
 
 
 def _parse_iso(value):
@@ -2103,17 +2122,26 @@ def ask_approver(cmd: str, reason: str, now: float, pol=None, event: str = "refu
                else f"the approver cannot be used ({name})")
         log_event(pol, event, package, f"{reason}; {why}")
         return False, f"{reason}. {why[0].upper()}{why[1:]}, so the command is refused."
-    if len(cmd) > _ASK_MAX:
-        log_event(pol, event, package, f"{reason}; too long for the approver")
-        return False, (f"{reason}. The command is too long to show the approver "
-                       f"({len(cmd)} characters, at most {_ASK_MAX}); split it.")
-    digest = hashlib.sha256(b"install-gate\0" + cmd.encode("utf-8", "surrogateescape")).hexdigest()
     summary = _ask_summary(reason, cmd)
+    if len(cmd) > _ASK_MAX or len(summary) > _SUMMARY_MAX:
+        log_event(pol, event, package, f"{reason}; too long for the approver")
+        return False, (f"{reason}. The command is too long to show the approver whole "
+                       f"({len(cmd)} characters, at most {_ASK_MAX}); split it.")
+    hidden = _unshowable(cmd)
+    if hidden:
+        log_event(pol, event, package, f"{reason}; not shown to the approver")
+        return False, (f"{reason}. It cannot go to the approver because {hidden}, so the "
+                       "command is refused.")
+    digest = hashlib.sha256(b"install-gate\0" + cmd.encode("utf-8", "surrogateescape")).hexdigest()
     try:
         matches = _matching_requests(wa, cfg, digest, summary, now)
         states = []
+        refused = []
         for rid, sha, expires in matches:
-            decision, by, _problem = wa.read_decision(cfg, rid, sha)
+            decision, by, problem = wa.read_decision(cfg, rid, sha)
+            if decision is None and problem:
+                refused.append(problem)            # a decision is there and does not count:
+                continue                           # that request is over; ask again
             states.append((decision, by, rid, expires))
     except Exception as exc:  # noqa: BLE001
         log_event(pol, event, package, f"{reason}; approver read failed ({type(exc).__name__})")
@@ -2149,8 +2177,10 @@ def ask_approver(cmd: str, reason: str, now: float, pol=None, event: str = "refu
         log_event(pol, event, package, f"{reason}; request not written ({type(exc).__name__})")
         return False, f"{reason}. The approval request could not be written, so the command is refused."
     minutes = max(1, int((expires - now) // 60))
-    log_event(pol, "approval-requested", package, f"{reason} (request {rid[:8]})")
-    return False, (f"{reason}. It was sent to the approver (request {rid[:8]}). After a person "
+    log_event(pol, "approval-requested", package, f"{reason} (request {rid[:8]})"
+              + (f"; an earlier decision did not count: {refused[0]}" if refused else ""))
+    again = (f" An earlier decision did not count ({refused[0]})." if refused else "")
+    return False, (f"{reason}.{again} It was sent to the approver (request {rid[:8]}). After a person "
                    "approves it in the home app, run the identical command again within "
                    f"{minutes} minutes.")
 

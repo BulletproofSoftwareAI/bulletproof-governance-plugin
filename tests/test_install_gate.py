@@ -1275,7 +1275,7 @@ def test_ruling2_a_rewritten_request_does_not_carry_the_approval(gate, approver)
     req.write_text(json.dumps(doc, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
     _decide_on(approver, req)
     ok, why = gate.decide(cmd, now=NOW + 10)
-    assert ok is False and "waiting for approval" in why, why
+    assert ok is False and "did not count" in why, why
 
 
 def test_ruling2_a_stretched_expiry_is_not_honoured(gate, approver):
@@ -1324,7 +1324,63 @@ def test_ruling2_a_command_too_long_to_show_is_refused(gate, approver):
     assert not _requests(approver)
 
 
-def test_ruling2_credentials_are_masked_for_the_approver(gate, approver):
-    gate.decide("pip install -i https://u:s3cret@idx.example/simple x", now=NOW)
+def test_ruling2_a_credential_is_never_sent_to_the_approver(gate, approver):
+    ok, why = gate.decide("pip install -i https://u:s3cret@idx.example/simple x", now=NOW)
+    assert ok is False and "user:password@" in why and "s3cret" not in why
+    assert not _requests(approver)
+
+
+@pytest.mark.parametrize("cmd", [
+    # c9 HIGH 1: text the old mask hid
+    "pip list; git clone https://x;pip${IFS}install${IFS}evilpkg;:@github.com/a/b",
+    "x;{pip,install,evilpkg};:@",
+    # c9 LOW 7: characters that do not show as they run
+    "pip list \u202e; lave", "pip list\r; pip install evil", "pip list \x1b[2K",
+    "pip list \u2066x\u2069",
+])
+def test_c9_what_cannot_be_shown_exactly_is_refused(gate, approver, cmd):
+    ok, why = gate.decide(cmd, now=NOW)
+    assert ok is False and "cannot go to the approver" in why, why
+    assert not _requests(approver)
+
+
+def test_c9_the_approver_sees_the_command_byte_for_byte(gate, approver):
+    cmd = "pip list; echo done # " + "x" * 300
+    gate.decide(cmd, now=NOW)
     [req] = _requests(approver)
-    assert "s3cret" not in req.read_text()
+    summary = json.loads(req.read_text())["summary"]
+    assert summary.endswith("\n\n" + cmd) and "as often as it is run" in summary
+
+
+def test_c9_a_long_reason_with_a_long_command_is_refused_not_cut(gate, approver):
+    cmd = "echo " + "a" * 1550 + " ; npm test"
+    assert len(cmd) <= gate._ASK_MAX
+    ok, why = gate.decide(cmd, now=NOW)
+    if _requests(approver):
+        [req] = _requests(approver)
+        assert json.loads(req.read_text())["summary"].endswith(cmd), "never cut"
+    else:
+        assert ok is False and "too long to show the approver whole" in why
+    long_reason = "r" * 400
+    ok, why = gate.ask_approver("echo " + "b" * 1590, long_reason, NOW)
+    assert ok is False and "too long" in why
+
+
+def test_c9_a_refused_decision_ends_the_request(gate, approver):
+    cmd = "npm test"
+    gate.decide(cmd, now=NOW)
+    [req] = _requests(approver)
+    _decide_on(approver, req, sha="0" * 64)            # signed over other bytes
+    ok, why = gate.decide(cmd, now=NOW + 10)
+    assert ok is False and "did not count" in why and "sent to the approver" in why
+    assert len(_requests(approver)) == 2
+
+
+@pytest.mark.parametrize("cmd", [
+    "pyproject-build", "flit install", "python3 -m flit install", "maturin develop",
+    "python3 -m installer dist/x.whl", "cnpm install x", "tnpm i x", "python3 setup.py develop",
+    "python3 -m build --wheel",
+])
+def test_c9_more_python_and_npm_front_ends_are_mentions(gate, cmd):
+    assert gate.mentions_tool(cmd), cmd
+    assert gate.decide(cmd, now=NOW)[0] is False
