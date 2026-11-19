@@ -43,8 +43,9 @@ PYTHON = sys.executable if os.path.isabs(sys.executable or "") else ""
 #     text is never part of the template's shell code, so a line of its own that is just "}"
 #     cannot close the group and run what follows outside the pipe (0.3.4-0.3.9 spliced the
 #     text in: "true\n} ; cat <file> ; {\ntrue" printed the file unredacted). A "}" that
-#     does not belong to the command is a syntax error inside eval, and that error goes
-#     through the redactor too. eval runs in the group's own shell, bash or zsh alike;
+#     does not belong to the command is a syntax error inside eval (exit 1 in bash 3.2 and
+#     zsh, 2 in bash 5), and that error goes through the redactor too. eval runs in the
+#     group's own shell, bash or zsh alike;
 #   - the redactor runs as "<this interpreter> -I <redactor>", both quoted: -I ignores
 #     PYTHONPATH and the other PYTHON* variables and the user's site-packages, so the
 #     session cannot shadow a module the redactor imports (it imports only the stdlib);
@@ -148,7 +149,7 @@ Re-run it in one of these forms:
   1. Without the heredoc/background construct, so it can be auto-redacted; or
   2. Piped through the redactor yourself:
 
-       {{ <your command> ; }} 2>&1 | python3 {redactor}
+       {{ <your command> ; }} 2>&1 | {python} -I {redactor}
 
   3. Emitting only a hash, length, or count — never the value:
 
@@ -227,7 +228,8 @@ def main():
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
             "permissionDecisionReason": DENY_TEMPLATE.format(
-                pattern=hit.pattern[:90], redactor=REDACTOR),
+                pattern=hit.pattern[:90], python=shlex.quote(PYTHON),
+                redactor=shlex.quote(REDACTOR)),
         }})
 
     wrapped = wrap(cmd)

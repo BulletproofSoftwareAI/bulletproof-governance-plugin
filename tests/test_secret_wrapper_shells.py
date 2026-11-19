@@ -55,6 +55,10 @@ CASES = [
     (f"echo {MARKER}; cat .env # print it", 0),
     (f"echo {MARKER}; cat .env; false # and fail", 1),
     (f"echo {MARKER} >&2; cat .env >&2; (exit 4)", 4),
+    # Single quotes in the command: shlex.quote splices them as '"'"' (0.3.10).
+    (f"echo '{MARKER}'\"'\"'x'; cat .env", 0),
+    (f"'echo' {MARKER}; cat .env", 0),
+    (f"echo {MARKER}; cat .env; echo 'end'", 0),
 ]
 
 
@@ -70,6 +74,10 @@ def _shells(tmp_path):
     user's shell snapshot may bring in (nounset, pipefail; zsh's KSH_ARRAYS)."""
     shells = [("bash", ["/bin/bash", "-c"]), ("bash -u", ["/bin/bash", "-u", "-c"]),
               ("bash pipefail", ["/bin/bash", "-o", "pipefail", "-c"])]
+    # A second bash where one is on PATH (on a Mac /bin/bash is 3.2 and Homebrew's is 5).
+    other = shutil.which("bash")
+    if other and os.path.realpath(other) != os.path.realpath("/bin/bash"):
+        shells.append(("bash on PATH", [other, "-c"]))
     as_sh = tmp_path / "bin-sh" / "sh"
     as_sh.parent.mkdir()
     as_sh.symlink_to("/bin/bash")          # bash started under the name sh: POSIX mode
@@ -178,6 +186,11 @@ def test_a_command_cannot_close_the_group_and_print_outside_the_pipe(tmp_path, c
         rc, out = _run(argv, wrapped, work)
         if FAKE_KEY in out:
             leaks[label] = (rc, out[-300:])
+        # The rewrite ran and the stray "}" stopped it: a syntax error inside eval (1 in
+        # bash 3.2 and zsh, 2 in bash 5). bash runs the line before it; zsh runs nothing.
+        assert rc != 0, (label, rc, out[-300:])
+        if label.startswith("bash"):
+            assert MARKER in out and "syntax error" in out, (label, rc, out[-300:])
     assert not leaks, leaks
 
 
@@ -206,6 +219,17 @@ def test_mutant_python3_by_name_passes_the_key_through(tmp_path):
     redactor = _guard_module().REDACTOR
     for cmd, _rc in CASES:
         rc, out = _run(["/bin/bash", "-c"], NINE_TEMPLATE % (cmd, redactor), work, env)
+        assert FAKE_KEY in out, (cmd, rc, out[-300:])
+
+
+def test_mutant_the_new_shape_with_python3_by_name_passes_the_key_through(tmp_path):
+    """Isolates the absolute-path fix: 0.3.10's own template, only the interpreter by name."""
+    mod = _guard_module()
+    work = _workdir(tmp_path)
+    env = _shadowed_env(tmp_path)
+    for cmd, _rc in CASES:
+        wrapped = mod.WRAP_TEMPLATE % (shlex.quote(cmd), "python3", shlex.quote(mod.REDACTOR))
+        rc, out = _run(["/bin/bash", "-c"], wrapped, work, env)
         assert FAKE_KEY in out, (cmd, rc, out[-300:])
 
 
@@ -293,4 +317,5 @@ def test_the_template_is_the_one_the_guard_uses():
     assert mod.wrap("x") == mod.WRAP_TEMPLATE % (
         shlex.quote("x"), shlex.quote(mod.PYTHON), shlex.quote(mod.REDACTOR))
     assert "\n;" not in mod.WRAP_TEMPLATE
-    assert os.path.isabs(mod.PYTHON) and " python3 " not in mod.WRAP_TEMPLATE
+    assert os.path.isabs(mod.PYTHON)
+    assert f"| {shlex.quote(mod.PYTHON)} -I " in mod.wrap("x")
