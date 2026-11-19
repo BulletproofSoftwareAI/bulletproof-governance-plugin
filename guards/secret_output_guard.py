@@ -32,6 +32,21 @@ import sys
 # The redactor ships beside this guard (bundled guards/ dir, or the installed governance dir).
 REDACTOR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "redact-secrets.py")
 
+# Transparent redaction: the command, its stdout and stderr through the redactor, and the
+# command's own exit code kept. Every piece is chosen for the shells Claude Code's Bash tool
+# runs in (bash, bash as sh, zsh); tests/test_secret_wrapper_shells.py runs it under each:
+#   - the newline ends a trailing "# comment", which would otherwise swallow the "}";
+#   - "}" follows the newline directly. A line that starts with ";" is a syntax error in
+#     bash ("{ cmd\n; }" was 0.3.4-0.3.8's shape: every rewritten command failed to run);
+#   - bash keeps the pipeline's codes in PIPESTATUS (0-based), zsh in pipestatus (1-based);
+#     each shell leaves the other's unset, so the first one set is the command's code.
+WRAP_TEMPLATE = '{ %s\n} 2>&1 | python3 %s ; exit "${PIPESTATUS[0]:-${pipestatus[1]}}"'
+
+
+def wrap(cmd):
+    """The command as it runs: output through the redactor, the exit code kept."""
+    return WRAP_TEMPLATE % (cmd, REDACTOR)
+
 # Commands whose output has a real chance of containing a secret.
 RISKY = [
     re.compile(r"\bbash\s+-[a-z]*x|\bsh\s+-[a-z]*x|\bset\s+-[a-z]*x\b"),   # execution tracing
@@ -194,8 +209,7 @@ def main():
                 pattern=hit.pattern[:90], redactor=REDACTOR),
         }})
 
-    # Transparent redaction. PIPESTATUS[0] preserves the original exit code.
-    wrapped = '{ %s\n; } 2>&1 | python3 %s ; exit "${PIPESTATUS[0]}"' % (cmd, REDACTOR)
+    wrapped = wrap(cmd)
     emit({
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",   # REQUIRED — see module docstring.
