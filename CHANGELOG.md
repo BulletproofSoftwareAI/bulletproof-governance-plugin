@@ -4,6 +4,55 @@ All notable changes to this plugin. Versions follow semver; the version source i
 `.claude-plugin/plugin.json` (mirrored in `plugin.json`, `.claude-plugin/marketplace.json`
 and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
+## 0.3.8 — 2026-11-18
+
+A new opt-in guard, the install gate (`guards/install_gate_guard.py`, PreToolUse on
+`Bash`). Like its siblings in `guards/` it is not registered in `hooks/hooks.json`, so
+nothing changes for an install that does not arm it.
+
+### Added
+- **The install gate.** Allowlist, refusals to the approver (operator ruling 2 for 0.3.8,
+  2026-11-19). A command that mentions an install-capable tool anywhere passes on its own
+  only when it is exactly `pip install --no-deps --only-binary=:all: NAME==VERSION ...` and
+  every package exists in its registry, was published at least 14 days ago, and is in the
+  gate's lock or on its allow-list. Every other command that mentions a tool, and every
+  command the guard cannot read plainly (a computed program name, eval, a shell fed from a
+  pipe or a here-document, inline code that starts programs ...), goes to the 0.3.7 web
+  approver: the guard files the request and refuses; once a person approves it in the
+  home app, the identical command passes until the request expires (at most 8 minutes).
+  A request rewritten by the session no longer carries the approval. With no approver
+  configured, or one that cannot be used, such a command is refused. Every registry miss
+  and every approver outcome is logged. Known cost: false alarms (a commit message that
+  says "pip", `npm test`) cost the operator a click. npm installs never pass on their
+  own in this release; the npm checks stay in the code and tests for a later release.
+  Once registered it fails closed: with no policy directory the exact form is refused;
+  an internal error exits 2.
+- Its policy is a directory of root-owned files, never the environment:
+  `/usr/local/governance-lib/install-gate` or `/opt/bp/etc/install-gate` (the first that
+  exists, and it must be root-owned with no group or other write bit and no link), else
+  `~/.claude/state/install-gate`. Files: `allow`, `lock`, optional `config` (`PYPI_URL`,
+  `NPM_URL`, `PROXY`, `CA_FILE`, `COOLDOWN_DAYS` (may be raised, never lowered), `LOG`).
+  The registry lookups use only the configured proxy, follow no redirect, and end within
+  15 s in all.
+- Arming it: add a PreToolUse hook with matcher `Bash` that runs
+  `python3 -I <plugin>/guards/install_gate_guard.py`, and install the policy directory.
+  The Bulletproof stack's workspace runs it through its root-owned guard launcher.
+- The command is read the way bash reads it before it is split (comments, `$'...'`,
+  `$"..."`, here-documents, a descriptor number against a redirection, zsh's `=NAME`);
+  the text given to a shell is read again (up to three levels); Python options are read one
+  by one; npm subcommands are resolved as npm resolves them (abbreviations, camelCase);
+  install text piped into a shell or Python is refused, as is install text in what reads
+  as a comment; any program named like a shell (rbash, mksh, tcsh ...) is read as one, and
+  npm by its file (`npm-cli.js`). `--before` with a time needs an explicit UTC offset. Refusal reasons and log lines mask
+  URLs and credentials. The lookups do not read `SSL_CERT_FILE` / `SSL_CERT_DIR`.
+- Tests: `tests/test_install_gate.py` (714), including the plan's six named behaviours,
+  every form found by two review rounds, five fix-confirmation reviews and the two reviews
+  after the first ruling, the allowlist and approver round trip of ruling 2 and the forms
+  its review (c9) found. Every one of 80 mutations of the guard (at the second fix confirmation)
+  fails the tests; the mutation run was not repeated after that, and each later fix is
+  covered by a test of the form that was reported.
+
+
 ## 0.3.7 — 2026-11-18
 
 A second approver backend for the approval gate, `web`, for installs where the approver

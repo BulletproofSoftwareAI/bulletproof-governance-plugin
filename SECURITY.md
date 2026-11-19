@@ -78,6 +78,123 @@ What the default tier does guarantee since the 2026-11-10 review fixes:
   timeout, so an unbounded step costs the operator a retry, not the gate. A payload file
   is hashed up to the size it had at open (at most 64 MiB); a larger file, or one that
   grows or shrinks while it is read, is an unreadable payload (a deny).
+- The install gate (`guards/install_gate_guard.py`, since 0.3.8, opt-in). Operator ruling 2
+  for 0.3.8 (Marc, 2026-11-19, "Allowlist, refusals to approver"), which replaces the
+  per-form reading below as the decision: (1) a command that MENTIONS an install-capable
+  tool anywhere (any case, as a word or a part of a path: pip, pipx, ensurepip, virtualenv,
+  `-m venv`, uv, poetry, pdm, conda, mamba, npm, npx, pnpm, yarn, bun, corepack, gem, cargo,
+  `go install` / `go get` and the others in `_TOOL_NAMES`, in every reading the guard has
+  of the command: as written, without quotes and backslashes, without globs, with `$'...'`
+  decoded) passes without a person only when the whole command is exactly
+  `pip install --no-deps --only-binary=:all: NAME==VERSION [NAME==VERSION ...]` (nothing
+  before or after it, no chaining, redirection, wrapper or quoting) and every package
+  passes the registry check; (2) every other command that mentions a tool, and every
+  command without a mention that the guard cannot read plainly (a program name the shell
+  computes: `$x`, `${..}`, `$(..)`, backticks, a glob or brace; `eval`; `source` of a
+  computed name or of standard input; a shell or interpreter reading its program from a
+  pipe, a here-document or a process substitution; inline Python, perl, ruby, node, php or
+  awk code that starts programs or builds code at run time; xargs, `find -exec` or
+  parallel running a computed program, a shell, a wrapper or an interpreter; the same
+  inside every substitution, `sh -c` string and comment; unbalanced quotes), goes to the
+  0.3.7 web approver; (3) the guard has 20 s under the launcher and a person needs longer,
+  so the guard writes the request and refuses, saying so; once a person approves it in the
+  home app, the IDENTICAL command passes until the request expires (at most 8 minutes, and
+  for as many runs as are made in that time). The approval is bound to the command, the
+  working directory and the session it was asked from (all three shown to the approver) by the
+  request's `content_sha256` and to the exact request text the guard would write: a request
+  file rewritten by the session (to show the approver a harmless summary, or a later
+  expiry) no longer matches the approver's signature and does not count. No approver
+  configured, or one that cannot be used: the command is refused. Known costs and limits of
+  ruling 2: (v) false alarms go to the approver: a commit message or a path that contains
+  "pip" or "npm", `pip list`, `npm test`, `python3 -m venv`, and every here-document fed to
+  a shell or to Python; (w) a script FILE the agent wrote is not read (`python3 tool.py`,
+  `bash x.sh` pass as before; this is (a)), and inline code that hides a program behind
+  constructs `_SPAWN_RE` does not list is not seen; (x) the approver is shown the command
+  byte for byte, whole, last in the request: a command that cannot be shown so (longer
+  than 1600 characters or than the request's 2000-character summary, holding a control,
+  formatting or bidi character, or carrying a `user:password@` part, which is never sent)
+  is refused, not routed (fix-confirmation review `review-4.9-install-gate-c9`, HIGH 1 and
+  2: a mask and a cut had let the approver see other text than what runs). Accepted after
+  c9: (y) an approval covers the command TEXT for as many runs as are made before the
+  request expires (at most 8 minutes); files the command reads (a requirements file,
+  package.json) can change in that time; the request says so; (z) the guard reads at most
+  256 request files (the first 1024 names in sorted order): a session that fills the
+  requests directory can keep a real approval from being found, which is a refusal, never
+  a pass; inline code that installs without any listed primitive (urllib plus zipfile into
+  site-packages) is (a) and (w).
+  The earlier ruling, kept as the reader behind (2) (Marc, 2026-11-19, "Fail closed, pip
+  only"): a command that names a package
+  manager may use only the plain grammar the guard reads; parameter expansion, arithmetic,
+  here-documents and here-strings, command and process substitution, eval and source,
+  ANSI-C and locale quoting, backslash escapes and quotes inside a word are refused next to
+  a manager (a false alarm, never a bypass; the egress proxy stays the second layer). npm
+  installs are refused entirely in this release (`NPM_INSTALLS = False`): npm reads the
+  project's package.json, whose tarball, git and `file:` dependencies the gate cannot hold
+  to its checks; the npm checks stay in the code and tests for a later release. Known
+  limitations, also in its docstring: (a) a shell cannot be decided statically: an install
+  hidden behind a variable, an alias, a script file or an encoded string is not seen (the
+  guard refuses the forms it recognises and cannot read, such as `bash -c`, a wrapper or a
+  substitution); where installs must be impossible rather than refused, the boundary is the
+  network: let the machine reach only the registries, through a proxy; (b) the session's
+  own pip and npm configuration (pip.conf, .npmrc, exported variables) can name another
+  index; the guard refuses one named on the command and in the same command, and its own
+  lookups always go to the configured registry; (c) for npm, packages beyond the named ones
+  are not held to the allow-list, and NOT reliably to the cooldown either: `--before`
+  filters only registry metadata, so a project `package.json` (which the session can write)
+  naming a tarball URL, a git or a `file:` dependency, or a pinned lock entry, installs it
+  unchecked and runs its install scripts (fourth fix-confirmation review,
+  `review-4.9-install-gate-c6`, HIGH 3: open, a design decision for the operator: see the
+  status file's "Needs Marc"); an allow-listed name ending in `.tgz`, `.tar` or `.tar.gz`
+  is read by npm as a local file; (d) the log is
+  written by the session's own account: an audit trail, not evidence; a log path that is not
+  a regular file is skipped without blocking; (e) a command that merely mentions an install
+  inside a substitution or here-document can be refused although it installs nothing.
+  Accepted after its first review round (2026-11-18): (f) the 15 s budget is checked
+  before each lookup; one slow lookup is bounded by the per-request timeout (8 s per socket
+  operation), and under the Bulletproof launcher a guard past 20 s is a refusal; (g) an npm
+  subcommand abbreviation this table does not list is not refused; (h) `CA_FILE` is
+  checked with lstat and then opened by path; (i) policy files may be world-readable (they
+  hold no secret; group and other write are refused); (j) when no root policy directory
+  exists the user tier is used: install the root-owned directory where that matters (the
+  Bulletproof stack ships one). Accepted after its second review round (2026-11-18; its
+  six HIGH findings are fixed and tested): (k) the guard reads the command the way bash
+  reads it (comments, `$'...'`, `$"..."`, here-documents, a descriptor number against a
+  redirection, zsh's `=NAME`) and reads text given to a shell again, up to three levels;
+  it does not model every bash or zsh expansion, and a form outside that reading falls
+  under (a); a double-quoted `$(...)` that itself holds double quotes is read as plain
+  double-quoted text; (l) a manager not in the guard's table (`_UNCOVERED`) is not seen
+  (`bun a` is unconfirmed and not listed); (m) fail-closed false positives: a command whose
+  quotes do not close and that names a manager word is refused although bash would not run
+  it, and so is install text in a comment (since the fix-confirmation review, any
+  comment); (n) Python under a name other than `python*`, `pypy*`, `ipython*` or
+  `py*` is read only by the generic check (`-m pip` / `-mpip` followed by an install word);
+  (o) on Windows the lookups use Python's default context, whose loader reads
+  `SSL_CERT_FILE`; elsewhere only OpenSSL's compiled-in bundle and `CA_FILE` are trusted,
+  and with neither present every lookup is refused. Accepted after the fix-confirmation
+  review (2026-11-18, `review-4.9-install-gate-c3`; its HIGH, both MEDIUMs and three LOWs
+  are fixed): (p) only the policy directory and its files are checked, not the directory's
+  parents; where a parent is writable by the session's account the directory can be
+  swapped between the check and the opens (every file read must still pass the owner
+  check); (q) a word that fails the name check is quoted in the refusal and the log, cut
+  to 80 characters, so a bare token typed as a package name (no URL, no `user:pass@`)
+  reaches both. Accepted after the second fix-confirmation review (2026-11-18,
+  `review-4.9-install-gate-c4`; its three HIGH findings, the MEDIUM and LOW 6-7 are fixed):
+  (r) what the guard leaves out of its reading (a comment, a here-document body) is read
+  again as commands and refused when it reads as an install, so prose in a here-document
+  that reads as a manager command (`cargo build`, `npm i x` at the start of a line) is
+  refused although it installs nothing; (s) policy files may carry other-read bits, as (i)
+  says: the stated rule refuses group and other write. After the third fix-confirmation
+  review (2026-11-18/19, `review-4.9-install-gate-c5`; HIGH 1 and 2 and LOW 4 and 6 fixed;
+  the backstop phrase list is now built from the guard's own tables): (t) a program in none
+  of the guard's tables that runs ONE of its arguments as a command (`foo 'pip install x'`,
+  `nodemon -x 'npx x'`) is not seen. The guard reads an unknown program's arguments as a
+  command only from the first argument that names a shell, Python or a manager
+  (`entr sh -c ...`, `watchexec -- npm i x`). Reading every argument would refuse
+  `git commit -m 'document pip install'`, which the plan requires to pass; this is (a).
+  Decided autonomously on 2026-11-19, pending Marc's review. (u) (the `no_proxy` bypass of
+  the configured PROXY is fixed: the guard's own proxy handler ignores it); a
+  versionless allow-list name that ends like an archive (`foo.zip`) could match a local
+  file pip installs (unconfirmed under `--only-binary=:all:`).
 - Known limitations of 0.3.7, accepted after the fix-confirmation review (2026-11-18):
   (a) on the user tier the web approver's config may be owned by the session's account,
   so the agent can choose the approvals directory and the approver uids there; a file
