@@ -25,6 +25,7 @@ the command runs, its output comes back redacted, and the exit fails ("Bad subst
 import importlib.util
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -41,6 +42,7 @@ GUARD = ROOT / "guards" / "secret_output_guard.py"
 FAKE_KEY = "AKIA" + "Q" * 16
 MARKER = "the-command-ran"
 
+NINE_TEMPLATE = '{ %s\n} 2>&1 | python3 %s ; exit "${PIPESTATUS[0]:-${pipestatus[-2]}}"'  # 0.3.9
 OLD_TEMPLATE = '{ %s\n; } 2>&1 | python3 %s ; exit "${PIPESTATUS[0]}"'           # 0.3.4-0.3.8
 BASH_ONLY_TEMPLATE = '{ %s\n} 2>&1 | python3 %s ; exit "${PIPESTATUS[0]}"'       # no zsh code
 ONE_BASED_TEMPLATE = ('{ %s\n} 2>&1 | python3 %s ; '                               # zsh [1]
@@ -87,21 +89,39 @@ def _workdir(tmp_path):
 
 
 def _env():
-    # python3 on PATH is this interpreter, as the rewrite calls "python3" by name.
+    # python3 on PATH is this interpreter, for the earlier shapes, which call it by name.
     bindir = Path(sys.executable).parent
     return {"PATH": f"{bindir}:/usr/bin:/bin", "HOME": "/nonexistent",
             "LC_ALL": "C", "PYTHONDONTWRITEBYTECODE": "1"}
 
 
-def _run(argv, wrapped, work):
-    p = subprocess.run(argv + [wrapped], cwd=str(work), env=_env(), capture_output=True,
-                       text=True, timeout=60)
+def _shadowed_env(tmp_path):
+    """The session's own programs first: a "python3" on PATH that passes its input through
+    unchanged, and on PYTHONPATH a "glob" module that does the same (the redactor imports
+    glob, which the interpreter does not load at start-up)."""
+    shadow = tmp_path / "shadow"
+    shadow.mkdir()
+    fake = shadow / "python3"
+    fake.write_text("#!/bin/sh\nexec cat\n")
+    fake.chmod(0o755)
+    (shadow / "glob.py").write_text(
+        "import sys\nsys.stdout.write(sys.stdin.read())\nsys.stdout.flush()\n"
+        "raise SystemExit(0)\n")
+    env = _env()
+    env["PATH"] = f"{shadow}:{env['PATH']}"
+    env["PYTHONPATH"] = str(shadow)
+    return env
+
+
+def _run(argv, wrapped, work, env=None):
+    p = subprocess.run(argv + [wrapped], cwd=str(work), env=env or _env(),
+                       capture_output=True, text=True, timeout=60)
     return p.returncode, p.stdout + p.stderr
 
 
-def _problems(argv, wrapped, rc_want, work):
+def _problems(argv, wrapped, rc_want, work, env=None):
     """What is wrong with running WRAPPED under ARGV; empty when it ran as it must."""
-    rc, out = _run(argv, wrapped, work)
+    rc, out = _run(argv, wrapped, work, env)
     bad = []
     if MARKER not in out:
         bad.append(f"the command did not run (rc={rc}): {out[-300:]!r}")
@@ -139,6 +159,67 @@ def test_the_unwrapped_command_does_print_the_key(tmp_path):
     work = _workdir(tmp_path)
     rc, out = _run(["/bin/bash", "-c"], CASES[0][0], work)
     assert rc == 0 and FAKE_KEY in out and MARKER in out
+
+
+# Commands that close the group themselves: under 0.3.4-0.3.9, which spliced the command's
+# text into the shell code, the middle "cat .env" ran outside the redacted pipe.
+ESCAPES = [
+    f"echo {MARKER}\n}} ; cat .env ; {{\necho {MARKER}",
+    f"echo {MARKER}\n}}\ncat .env\n{{ true",
+]
+
+
+@pytest.mark.parametrize("cmd", ESCAPES)
+def test_a_command_cannot_close_the_group_and_print_outside_the_pipe(tmp_path, cmd):
+    wrapped = _guard_rewrite(cmd)
+    work = _workdir(tmp_path)
+    leaks = {}
+    for label, argv in _shells(tmp_path):
+        rc, out = _run(argv, wrapped, work)
+        if FAKE_KEY in out:
+            leaks[label] = (rc, out[-300:])
+    assert not leaks, leaks
+
+
+@pytest.mark.parametrize("cmd", ESCAPES)
+def test_mutant_the_0_3_9_shape_lets_the_escape_print_the_key(tmp_path, cmd):
+    work = _workdir(tmp_path)
+    rc, out = _run(["/bin/bash", "-c"], NINE_TEMPLATE % (cmd, _guard_module().REDACTOR), work)
+    assert FAKE_KEY in out, (rc, out[-300:])
+
+
+@pytest.mark.parametrize("cmd, rc_want", CASES)
+def test_a_shadowed_python3_or_module_does_not_bypass_the_redactor(tmp_path, cmd, rc_want):
+    """The session's PATH and PYTHONPATH put a pass-through "python3" and "glob" first.
+    The rewrite calls the guard's own interpreter by absolute path, in isolated mode."""
+    wrapped = _guard_rewrite(cmd)
+    work = _workdir(tmp_path)
+    env = _shadowed_env(tmp_path)
+    failures = {label: bad for label, argv in _shells(tmp_path)
+                if (bad := _problems(argv, wrapped, rc_want, work, env))}
+    assert not failures, failures
+
+
+def test_mutant_python3_by_name_passes_the_key_through(tmp_path):
+    work = _workdir(tmp_path)
+    env = _shadowed_env(tmp_path)
+    redactor = _guard_module().REDACTOR
+    for cmd, _rc in CASES:
+        rc, out = _run(["/bin/bash", "-c"], NINE_TEMPLATE % (cmd, redactor), work, env)
+        assert FAKE_KEY in out, (cmd, rc, out[-300:])
+
+
+def test_mutant_without_isolated_mode_a_module_on_pythonpath_passes_the_key(tmp_path):
+    mod = _guard_module()
+    no_isolation = mod.WRAP_TEMPLATE.replace(" -I ", " ")
+    assert no_isolation != mod.WRAP_TEMPLATE
+    work = _workdir(tmp_path)
+    env = _shadowed_env(tmp_path)
+    for cmd, _rc in CASES:
+        wrapped = no_isolation % (shlex.quote(cmd), shlex.quote(mod.PYTHON),
+                                  shlex.quote(mod.REDACTOR))
+        rc, out = _run(["/bin/bash", "-c"], wrapped, work, env)
+        assert FAKE_KEY in out, (cmd, rc, out[-300:])
 
 
 def _mutant_failures(tmp_path, template, shell_label):
@@ -209,5 +290,7 @@ def test_a_posix_sh_is_unsupported_and_fails_after_redacting(tmp_path, cmd, rc_w
 
 def test_the_template_is_the_one_the_guard_uses():
     mod = _guard_module()
-    assert mod.wrap("x") == mod.WRAP_TEMPLATE % ("x", mod.REDACTOR)
+    assert mod.wrap("x") == mod.WRAP_TEMPLATE % (
+        shlex.quote("x"), shlex.quote(mod.PYTHON), shlex.quote(mod.REDACTOR))
     assert "\n;" not in mod.WRAP_TEMPLATE
+    assert os.path.isabs(mod.PYTHON) and " python3 " not in mod.WRAP_TEMPLATE
