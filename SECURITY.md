@@ -231,6 +231,19 @@ What the default tier does guarantee since the 2026-11-10 review fixes:
   say "approved" for a call that was then denied, and an observed-only call (git push,
   WebFetch) stalls. (h) LOW (`governance/lib/approval_gates.py`): a payload file above
   64 MiB is always unreadable, so it cannot be approved (documented in the changelog).
+- The secret-output guard (`guards/secret_output_guard.py`, opt-in) rewrites a command for
+  the shells Claude Code's Bash tool runs it in: **bash and zsh are supported; a POSIX sh
+  such as dash or busybox ash is not.** Claude Code's documented shell detection takes
+  `SHELL` only when it is bash or zsh, and otherwise looks for zsh, then bash. So
+  `SHELL=/bin/sh` still runs bash where bash is installed. That is the case in the
+  Bulletproof workspace, where `/bin/sh` is busybox ash and bash 5.3 is `/bin/bash`; it is
+  documented there, not yet checked live. Since 0.3.9 the rewrite runs under bash 3.2 and 5, bash
+  run as `sh`, and zsh, and keeps the command's exit code. A POSIX sh rejects its
+  `${PIPESTATUS[0]...}` at the final `exit`, after the command has run and its output has
+  gone through the redactor: the result is exit 2 ("Bad substitution"), and nothing leaks.
+  `tests/test_secret_wrapper_shells.py` records this for dash when dash is installed. From
+  0.3.4 to 0.3.8 the rewrite did not run at all under bash: a line that starts with `;`
+  is a bash syntax error. It failed closed; nothing leaked, and nothing ran.
 
 To take the approver's identity and the gate code out of the session's reach, install
 them root-owned ([docs/HARDENED-MODE.md](docs/HARDENED-MODE.md)). Reports that depend on

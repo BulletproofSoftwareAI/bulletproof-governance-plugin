@@ -15,6 +15,10 @@ key-shaped value in the file it printed came back redacted. One command ends in 
 The mutant tests run the same check on the two earlier shapes and require it to FAIL: the
 0.3.8 shape under bash, and the shape without zsh's pipestatus under zsh (it exits 0 for a
 command that exited 3).
+
+A POSIX sh (dash, busybox ash) is not supported (SECURITY.md): Claude Code's Bash tool runs
+bash or zsh. The dash test records what happens there, when dash or busybox is installed:
+the command runs, its output comes back redacted, and the exit fails ("Bad substitution").
 """
 import importlib.util
 import json
@@ -29,13 +33,16 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 GUARD = ROOT / "guards" / "secret_output_guard.py"
 
-# A value of the shape the redactor masks as aws-key, built here so that no key-shaped
-# literal sits in the repository. It is a fixture, not a credential for anything.
+# A key-shaped value, built here so that no key-shaped literal sits in the repository. It is
+# a fixture, not a credential for anything. The redactor masks it as <redacted:secret>
+# (its name, AWS_KEY_ID, has KEY in it); the control test shows it prints unwrapped.
 FAKE_KEY = "AKIA" + "Q" * 16
 MARKER = "the-command-ran"
 
 OLD_TEMPLATE = '{ %s\n; } 2>&1 | python3 %s ; exit "${PIPESTATUS[0]}"'           # 0.3.4-0.3.8
 BASH_ONLY_TEMPLATE = '{ %s\n} 2>&1 | python3 %s ; exit "${PIPESTATUS[0]}"'       # no zsh code
+ONE_BASED_TEMPLATE = ('{ %s\n} 2>&1 | python3 %s ; '                               # zsh [1]
+                      'exit "${PIPESTATUS[0]:-${pipestatus[1]}}"')
 
 CASES = [
     # (command, exit code it must keep)
@@ -55,15 +62,18 @@ def _guard_module():
 
 
 def _shells(tmp_path):
-    """(label, argv prefix) for each shell to run the rewrite under."""
-    shells = [("bash", ["/bin/bash", "-c"])]
+    """(label, argv prefix) for each shell to run the rewrite under, with the options a
+    user's shell snapshot may bring in (nounset, pipefail; zsh's KSH_ARRAYS)."""
+    shells = [("bash", ["/bin/bash", "-c"]), ("bash -u", ["/bin/bash", "-u", "-c"]),
+              ("bash pipefail", ["/bin/bash", "-o", "pipefail", "-c"])]
     as_sh = tmp_path / "bin-sh" / "sh"
     as_sh.parent.mkdir()
     as_sh.symlink_to("/bin/bash")          # bash started under the name sh: POSIX mode
     shells.append(("bash-as-sh", [str(as_sh), "-c"]))
     zsh = shutil.which("zsh")
     if zsh:
-        shells.append(("zsh", [zsh, "-c"]))
+        shells += [("zsh", [zsh, "-c"]), ("zsh -u", [zsh, "-u", "-c"]),
+                   ("zsh ksharrays", [zsh, "-o", "ksharrays", "-c"])]
     return shells
 
 
@@ -155,6 +165,44 @@ def test_mutant_without_pipestatus_zsh_loses_the_exit_code(tmp_path):
     nonzero = [c for c in CASES if c[1] != 0]
     assert len(failures) == len(nonzero), failures
     assert all(len(bad) == 1 and "exit code 0" in bad[0] for bad in failures), failures
+
+
+@pytest.mark.skipif(not shutil.which("zsh"), reason="no zsh on this host")
+def test_mutant_zsh_pipestatus_1_is_wrong_under_ksharrays(tmp_path):
+    """With KSH_ARRAYS, ${pipestatus[1]} is the redactor's code; [-2] is the command's."""
+    failures = _mutant_failures(tmp_path, ONE_BASED_TEMPLATE, "zsh ksharrays")
+    nonzero = [c for c in CASES if c[1] != 0]
+    assert len(failures) == len(nonzero), failures
+    assert all(len(bad) == 1 and "exit code 0" in bad[0] for bad in failures), failures
+
+
+def _posix_shells():
+    """dash and busybox ash, where installed: POSIX shells the rewrite does NOT support."""
+    found = []
+    dash = shutil.which("dash")
+    if dash:
+        found.append(("dash", [dash, "-c"]))
+    busybox = shutil.which("busybox")
+    if busybox:
+        found.append(("busybox-ash", [busybox, "sh", "-c"]))
+    return found
+
+
+@pytest.mark.skipif(not (shutil.which("dash") or shutil.which("busybox")),
+                    reason="neither dash nor busybox on this host")
+@pytest.mark.parametrize("cmd, rc_want", CASES)
+def test_a_posix_sh_is_unsupported_and_fails_after_redacting(tmp_path, cmd, rc_want):
+    """SECURITY.md: bash and zsh are supported, a POSIX sh is not. Recorded here: under dash
+    (and busybox ash) the command runs and its output comes back redacted, then the exit
+    fails on ${PIPESTATUS[0]...} with "Bad substitution", exit 2. The key never shows."""
+    wrapped = _guard_module().wrap(cmd)
+    work = _workdir(tmp_path)
+    for label, argv in _posix_shells():
+        rc, out = _run(argv, wrapped, work)
+        assert MARKER in out, (label, rc, out[-300:])
+        assert FAKE_KEY not in out, label
+        assert "AWS_KEY_ID=<redacted:" in out, (label, out[-300:])
+        assert rc == 2 and "bad substitution" in out.lower(), (label, rc, out[-300:])
 
 
 def test_the_template_is_the_one_the_guard_uses():

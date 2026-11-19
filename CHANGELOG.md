@@ -14,21 +14,30 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   bash every rewritten command failed to run. Nothing leaked, but nothing ran. zsh ran it
   but exited 0 whatever the command's code was, because zsh keeps it in `pipestatus`. The
   rewrite is now `{ cmd\n} 2>&1 | python3 redact-secrets.py ; exit
-  "${PIPESTATUS[0]:-${pipestatus[1]}}"`. The newline still ends a trailing `# comment`, and
-  the command's own exit code is kept in bash, bash run as sh, and zsh. Found by lane 4's
-  workspace test (`test_the_secret_rewrite_runs_and_redacts`).
+  "${PIPESTATUS[0]:-${pipestatus[-2]}}"`. The newline still ends a trailing `# comment`, and
+  the command's own exit code is kept in bash, bash run as sh, and zsh. Found by the Bulletproof
+  installer's workspace test (`test_the_secret_rewrite_runs_and_redacts`). Supported shells are bash and
+  zsh, the ones Claude Code's Bash tool runs. A POSIX sh (dash, busybox ash) is not
+  supported: the command runs and comes back redacted, then the exit fails with "Bad
+  substitution" (SECURITY.md).
 
 ### Changed
 - `guards/README.md`: the install gate's row describes operator ruling 2 (the exact pip form
   passes on its own; everything else goes to the `web` approver), as 0.3.8 shipped it.
 
 ### Tests
-- `tests/test_secret_wrapper_shells.py`: the guard's own rewrite, run under `/bin/bash`, bash
-  as `sh` and zsh (when installed), for five commands. One ends in a `# comment`, one writes
-  to stderr, and three exit non-zero. Each must run, keep its exit code and come back
-  redacted. A control shows the fixture is printed when it is not wrapped. Two mutant
-  tests require the check to fail on the 0.3.8 shape under bash and bash as sh, and on the
-  shape without `pipestatus` under zsh.
+- `tests/test_secret_wrapper_shells.py`: the guard's own rewrite is run for five commands.
+  One ends in a `# comment`, one writes to stderr, and three exit non-zero. Each must run,
+  keep its exit code and come back redacted.
+  - Shells: `/bin/bash` (also with `-u` and with `-o pipefail`), bash as `sh`, and zsh (also
+    with `-u` and with `-o ksharrays`). The zsh cases are skipped where zsh is not
+    installed.
+  - A control shows the fixture value is printed when it is not wrapped.
+  - Four mutant tests require the check to fail: the 0.3.8 shape under bash and under bash
+    as `sh`, the shape without `pipestatus` under zsh, and `pipestatus[1]` under zsh with
+    `KSH_ARRAYS`.
+  - Under dash or busybox ash, when one is installed, a test records the unsupported case:
+    the output is redacted and the exit code is 2.
 
 ## 0.3.8 — 2026-11-18
 

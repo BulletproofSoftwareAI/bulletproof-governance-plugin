@@ -38,9 +38,17 @@ REDACTOR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "redact-secr
 #   - the newline ends a trailing "# comment", which would otherwise swallow the "}";
 #   - "}" follows the newline directly. A line that starts with ";" is a syntax error in
 #     bash ("{ cmd\n; }" was 0.3.4-0.3.8's shape: every rewritten command failed to run);
-#   - bash keeps the pipeline's codes in PIPESTATUS (0-based), zsh in pipestatus (1-based);
-#     each shell leaves the other's unset, so the first one set is the command's code.
-WRAP_TEMPLATE = '{ %s\n} 2>&1 | python3 %s ; exit "${PIPESTATUS[0]:-${pipestatus[1]}}"'
+#   - bash keeps the pipeline's codes in PIPESTATUS, zsh in pipestatus; each shell leaves
+#     the other's unset, so the first one set is the command's code. zsh's is read as [-2]
+#     (second from the end), which is the command's code whether or not KSH_ARRAYS makes
+#     arrays 0-based; bash never expands it, as its PIPESTATUS[0] is always set.
+# Supported: bash and zsh, the shells Claude Code's Bash tool runs (its detection takes SHELL
+# only when it is one of them, else looks for zsh, then bash). A POSIX sh (dash, busybox ash)
+# is NOT: it runs the command and the redactor, then fails at the exit with "Bad
+# substitution" (exit 2), after the redacted output; nothing leaks (SECURITY.md).
+# It guards against accidents, not a determined session: a command that closes the group
+# itself ("...; }; cat <file>; { true") leaves its middle out of the pipe, as every shape did.
+WRAP_TEMPLATE = '{ %s\n} 2>&1 | python3 %s ; exit "${PIPESTATUS[0]:-${pipestatus[-2]}}"'
 
 
 def wrap(cmd):
