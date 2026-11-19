@@ -43,6 +43,8 @@ nothing changes for an install that does not arm it.
   confirmation's fixes are covered by tests.
 
 
+## 0.3.7 — 2026-11-18
+
 A second approver backend for the approval gate, `web`, for installs where the approver
 works in a local web page run by another account (the Bulletproof stack's home app).
 Off unless a config file selects it; without that file the gate behaves as in 0.3.6.

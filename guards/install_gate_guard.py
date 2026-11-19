@@ -72,8 +72,9 @@ LIMITS, STATED PLAINLY
   - The session's own pip or npm configuration (pip.conf, .npmrc, exported variables) can
     name another index. The guard refuses an index named ON THE COMMAND; it cannot see
     the rest. Its own lookups always go to the configured registry.
-  - npm: packages beyond the named ones are held to the cooldown by `--before`, not to
-    the allow-list.
+  - npm: packages beyond the named ones are not held to the allow-list, and `--before`
+    holds only registry versions to the cooldown: a project package.json naming a tarball
+    URL, a git or file: dependency (or a pinned lock entry) is installed unchecked.
   - The log is written by the session's own account: an audit trail, not evidence.
   - The command is read the way bash reads it (a comment, $'...', $"...", a here-document,
     a descriptor number against `<` or `>`, zsh's =NAME), and text given to a shell is read
@@ -261,6 +262,30 @@ def _npm_deref(word: str) -> str:
     return word
 
 
+def _check_exec_target(args: list, now: float, cooldown_days: int, depth: int) -> None:
+    """What `npx --no` / `npm exec --no` runs: a -c / --call string and the command after
+    the options are read as commands (npx --no npm i x runs npm from the global bin)."""
+    calls, rest, k = [], [], 0
+    while k < len(args):
+        a = args[k]
+        if a in ("-c", "--call") and k + 1 < len(args):
+            calls.append(args[k + 1])
+            k += 2
+            continue
+        if a.startswith("--call="):
+            calls.append(a.split("=", 1)[1])
+        elif a == "--":
+            rest = args[k + 1:]
+            break
+        elif not a.startswith("-"):
+            rest = args[k:]
+            break
+        k += 1
+    texts = calls + ([shlex.join(rest)] if rest else [])
+    if any(_dropped_installs(t, now, cooldown_days, depth) for t in texts):
+        raise Refuse("what npx / npm exec would run is an install this gate cannot verify")
+
+
 def _runs_installed_only(args: list, npx: bool) -> bool:
     """npx / npm exec with --no (npx also --no-install) among ITS options: the options
     before the first positional word; everything after it belongs to what is run."""
@@ -295,7 +320,7 @@ _PIP_INSTALL_OK = _PIP_GLOBAL_OK | {
 }
 _PIP_VALUE_OK = {"-t", "--target", "--prefix", "--root", "--upgrade-strategy", "--progress-bar",
                  "--python-version", "--platform", "--implementation", "--abi", "--report"}
-_PIP_FETCHING = {"download", "wheel"}
+_PIP_FETCHING = {"download", "wheel", "lock"}
 _INDEX_ENV_RE = re.compile(
     r"^(?:PIP_|UV_|NPM_CONFIG_|NODE_OPTIONS|NODE_EXTRA_CA_CERTS|PYTHONPATH|PYTHONHOME|PYTHONSTARTUP"
     r"|HTTPS?_PROXY|ALL_PROXY|NO_PROXY|SSL_CERT_FILE|SSL_CERT_DIR|REQUESTS_CA_BUNDLE|CURL_CA_BUNDLE)",
@@ -614,6 +639,10 @@ def _strip_wrappers(words: list) -> tuple:
     return words[i:], assigns
 
 
+def _is_pip_zipapp(text: str) -> bool:
+    return bool(re.match(r"^pip[-0-9.]*\.pyz$", os.path.basename(text)))
+
+
 def _is_pip_path(text: str) -> bool:
     """A path that runs pip itself: .../pip, .../pip/, .../pip/__main__.py, .../pip-3.12."""
     t = text.rstrip("/")
@@ -792,7 +821,10 @@ def _npm(args: list, now: float, cooldown_days: int) -> list:
     if sub in _NPM_INSTALL:
         return _npm_install(rest, now, cooldown_days)
     if sub in ("exec", "x") and _runs_installed_only(rest, npx=False):
+        _check_exec_target(rest, now, cooldown_days, 0)
         return []
+    if sub == "explore" and len([a for a in rest if not a.startswith("-")]) > 1:
+        raise Refuse("`npm explore PKG -- CMD` runs CMD in a shell this gate cannot read")
     if sub in ("init", "create", "innit") and not [a for a in rest if not a.startswith("-")]:
         return []                       # a plain `npm init` writes package.json and fetches nothing
     if sub == "pack" and [a for a in rest if not a.startswith("-")]:
@@ -871,6 +903,9 @@ def _python_target(args: list) -> tuple:
 _GLOB_RE = re.compile(r"[][{}*?]")           # pi[p] and {pip,} are pip to the shell, too
 _NPM_PROGRAMS = {"npm", "npm-cli.js"}          # /usr/lib/node_modules/npm/bin/npm-cli.js
 _NPX_PROGRAMS = {"npx", "npx-cli.js"}
+# Modules that run another module or script given as their arguments.
+_PY_RUNNER_MODULES = {"cProfile", "profile", "trace", "pdb", "runpy", "timeit", "tracemalloc",
+                      "coverage", "pyinstrument", "debugpy"}
 _STDIN_SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish", "busybox", "nu", "powershell"}
 # A program named like a shell is read as one: rbash, ash, mksh, lksh, tcsh, csh, yash, posh,
 # hush, oksh, xonsh, elvish, pwsh, bash5.2 ...
@@ -1022,15 +1057,22 @@ def packages_of(cmd: str, now: float, cooldown_days: int = MIN_COOLDOWN_DAYS,
                 a in _VERB_WORDS or a == "add" for a in args):
             raise Refuse(f"an expansion in a `{base}` command line cannot be read; write "
                          "the words out")
-        if _PIP_RE.match(base):
+        if _PIP_RE.match(base) or _is_pip_zipapp(words[0]):
             found = _pip(args)
         elif _PY_RE.match(base):
             kind, value, rest = _python_target(args)
+            for _ in range(4):
+                if kind == "module" and value in _PY_RUNNER_MODULES:
+                    kind, value, rest = _python_target(rest)
+                else:
+                    break
+            if kind == "module" and value in _PY_RUNNER_MODULES:
+                raise Refuse("Python runner modules nested too deep")
             if kind == "module" and (value == "pip" or value.startswith("pip.")):
                 found = _pip(rest)
             elif kind == "module" and value.split(".")[0] in _PY_MANAGER_MODULES:
                 raise Refuse(f"`{value.split('.')[0]}` is not a package manager this gate covers")
-            elif kind == "script" and _is_pip_path(value):  # python .../site-packages/pip
+            elif kind == "script" and (_is_pip_path(value) or _is_pip_zipapp(value)):
                 found = _pip(rest)
             elif kind == "code" and (_raw_install(value) or _raw_install(
                     _unq(value)) or ("pip" in _unq(value) and re.search(
@@ -1043,6 +1085,7 @@ def packages_of(cmd: str, now: float, cooldown_days: int = MIN_COOLDOWN_DAYS,
             found = _npm(args, now, cooldown_days)
         elif base in _NPX_PROGRAMS:
             if _runs_installed_only(args, npx=True):
+                _check_exec_target(args, now, cooldown_days, _depth)
                 found = []
             else:
                 raise Refuse("`npx` fetches and runs a package; with `--no-install` it runs "

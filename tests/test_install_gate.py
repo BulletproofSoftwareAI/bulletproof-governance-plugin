@@ -736,6 +736,13 @@ ROUND2_FORMS = [
     # an unknown program with an argument that holds an install
     "watchexec -- npm i evil", "entr sh -c 'pip install evil'",
     "ag --pager 'npx evilpkg' x",
+    # fourth fix confirmation
+    "python -m cProfile -m pip install --no-deps evil==1.0",
+    "python3 -m trace --trace -m pip install evil", "python3 -m pdb -m pip install evil",
+    "npx --no -c 'pip install evil'", "npm exec --no -c 'npm i evil'",
+    "npx --no npm install evil", "npm explore left-pad -- npm install evil",
+    "pip lock evil", "python3 -m pip lock evil", "./pip.pyz install evil",
+    "python3 pip.pyz install evil",
     "git -c core.pager='npx evilpkg' log", "git -c alias.z='!npm i evil' z",
 ]
 

@@ -87,7 +87,13 @@ What the default tier does guarantee since the 2026-11-10 review fixes:
   own pip and npm configuration (pip.conf, .npmrc, exported variables) can name another
   index; the guard refuses one named on the command and in the same command, and its own
   lookups always go to the configured registry; (c) for npm, packages beyond the named ones
-  are held to the cooldown by the required `--before`, not to the allow-list; (d) the log is
+  are not held to the allow-list, and NOT reliably to the cooldown either: `--before`
+  filters only registry metadata, so a project `package.json` (which the session can write)
+  naming a tarball URL, a git or a `file:` dependency, or a pinned lock entry, installs it
+  unchecked and runs its install scripts (fourth fix-confirmation review,
+  `review-4.9-install-gate-c6`, HIGH 3: open, a design decision for the operator: see the
+  status file's "Needs Marc"); an allow-listed name ending in `.tgz`, `.tar` or `.tar.gz`
+  is read by npm as a local file; (d) the log is
   written by the session's own account: an audit trail, not evidence; a log path that is not
   a regular file is skipped without blocking; (e) a command that merely mentions an install
   inside a substitution or here-document can be refused although it installs nothing.
