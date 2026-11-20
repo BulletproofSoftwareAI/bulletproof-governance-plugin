@@ -1415,3 +1415,39 @@ def test_c9_the_hook_passes_the_directory_and_the_session(gate, approver, monkey
 def test_c9_a_directory_that_cannot_be_shown_is_refused(gate, approver):
     ok, why = gate.decide("npm test", now=NOW, where="/work/\u202ea")
     assert ok is False and "cannot go to the approver" in why and not _requests(approver)
+
+
+# ---- 0.3.12: the request id survives a long reason (lane 4, found fixing #51)
+
+def test_a_long_reason_keeps_its_request_id(gate):
+    rid = "0123456789abcdef" * 2
+    pol = gate.load_policy()
+    assert gate.log_event(pol, "approval-requested", None, "x" * 400 + f" (request {rid[:8]})",
+                          request=rid)
+    rec = log_lines(gate)[-1]
+    assert len(rec["reason"]) <= 300 and rid[:8] not in rec["reason"], rec
+    assert rec["request"] == rid[:8], rec
+
+
+def test_every_approver_event_logs_its_request_id(gate, approver):
+    cmd = "git commit -m 'bump pip'"
+    gate.decide(cmd, now=NOW)
+    [req] = _requests(approver)
+    rid = json.loads(req.read_text())["id"]
+    gate.decide(cmd, now=NOW + 30)
+    _decide_on(approver, req)
+    gate.decide(cmd, now=NOW + 60)
+    recs = [r for r in log_lines(gate)
+            if r["event"] in ("approval-requested", "approval-pending", "approved")]
+    assert [r["event"] for r in recs] == ["approval-requested", "approval-pending", "approved"], recs
+    assert all(r.get("request") == rid[:8] for r in recs), recs
+
+
+def test_a_denial_logs_its_request_id(gate, approver):
+    gate.decide("npm test", now=NOW)
+    [req] = _requests(approver)
+    rid = json.loads(req.read_text())["id"]
+    _decide_on(approver, req, decision="deny", by="marc")
+    gate.decide("npm test", now=NOW + 10)
+    [rec] = [r for r in log_lines(gate) if r["event"] == "approver-denied"]
+    assert rec.get("request") == rid[:8], rec

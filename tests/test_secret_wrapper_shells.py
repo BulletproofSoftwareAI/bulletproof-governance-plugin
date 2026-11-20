@@ -276,6 +276,14 @@ def test_without_the_redactor_a_risky_command_is_denied(monkeypatch, capsys, tmp
 def _guard_0_3_10(tmp_path):
     """0.3.10's guard (567e79b), the mutant: it left both cases alone (fail open)."""
     src = ROOT
+    try:
+        have = subprocess.run(["git", "-C", str(src), "cat-file", "-e", "567e79b^{commit}"],
+                              capture_output=True).returncode == 0
+    except OSError:
+        have = False
+    if not have:
+        pytest.skip("0.3.10 (567e79b) is not in this copy's history: a shallow clone, an "
+                    "sdist or no git")
     d = tmp_path / "g0310"
     d.mkdir(parents=True)
     for name in ("secret_output_guard.py", "redact-secrets.py"):
@@ -290,8 +298,8 @@ def _guard_0_3_10(tmp_path):
 
 def test_mutant_0_3_10_runs_a_risky_command_unredacted_in_both_cases(monkeypatch, capsys,
                                                                        tmp_path):
-    for setting in ({"PYTHON": ""}, {"REDACTOR": str(tmp_path / "missing.py")}):
-        mod = _guard_0_3_10(tmp_path / str(len(setting) + len(str(setting))))
+    for i, setting in enumerate(({"PYTHON": ""}, {"REDACTOR": str(tmp_path / "missing.py")})):
+        mod = _guard_0_3_10(tmp_path / f"case{i}")
         for k, v in setting.items():
             monkeypatch.setattr(mod, k, v)
         monkeypatch.setattr(sys, "stdin", __import__("io").StringIO(
@@ -303,6 +311,7 @@ def test_mutant_0_3_10_runs_a_risky_command_unredacted_in_both_cases(monkeypatch
 
 def test_with_the_interpreter_the_deny_names_it_and_isolated_mode(monkeypatch, capsys):
     code, answer = _guard_main(monkeypatch, capsys, "cat .env &", sys.executable)
+    assert code == 0 and answer["hookSpecificOutput"]["permissionDecision"] == "deny", answer
     reason = answer["hookSpecificOutput"]["permissionDecisionReason"]
     assert f"2>&1 | {shlex.quote(sys.executable)} -I " in reason, reason
 

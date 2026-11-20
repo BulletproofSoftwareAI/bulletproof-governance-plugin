@@ -11,8 +11,9 @@ Two layers, because each catches what the other cannot:
   2. SHAPES    — regexes for token formats. Catches secrets from files we never
                  registered (a bash -x trace, or a grep over a shell script).
 
-Fails OPEN: any error here passes the stream through unmodified rather than
-destroying a command's output.
+Never writes the raw stream (since 0.3.11): on an error it masks again without the mount
+pieces, and if that fails too it prints a one-line notice in place of the output. The
+output is written as UTF-8 whatever the locale.
 """
 import glob
 import itertools
@@ -104,7 +105,8 @@ def harvest_literals():
 # followed (each file is opened O_NOFOLLOW | O_NONBLOCK and must be a regular file), at most
 # SECRET_DIR_MAX_ENTRIES entries are looked at, SECRET_DIR_MAX_DEPTH levels deep, at most
 # SECRET_DIR_MAX_FILES files are read, SECRET_DIR_MAX_BYTES of each, and the pieces come
-# from the first SECRET_DIR_MAX_WINDOW_CHARS characters of values.
+# from the first SECRET_DIR_MAX_WINDOW_CHARS characters of values. The number of literals
+# is not capped: a cap could drop a value no piece covers (review 0.3.12 r1, MEDIUM 1).
 SECRET_DIRS = ["/secrets"]
 SECRET_DIR_MAX_FILES = 256
 SECRET_DIR_MAX_BYTES = 65536
@@ -224,19 +226,25 @@ def redact(text, literals, pieces=True):
     return _mask_pieces(text, _mount()[1]) if pieces else text
 
 
+WITHHELD = "redact-secrets: output withheld (redactor error)\n"
+
+
 def main():
     data = sys.stdin.buffer.read()
     text = data.decode("utf-8", errors="replace")
     try:
-        sys.stdout.write(redact(text, harvest_literals()))
+        out = redact(text, harvest_literals())
     except Exception:
         # A redactor error never lets the raw output through (0.3.11): first without the
         # mount pieces, then not at all.
         try:
-            sys.stdout.write(redact(text, harvest_literals(), pieces=False))
+            out = redact(text, harvest_literals(), pieces=False)
         except Exception:
-            sys.stdout.write("redact-secrets: output withheld (redactor error)\n")
-    sys.stdout.flush()
+            out = WITHHELD
+    # UTF-8 bytes, not the locale's encoding: under ISO-8859-1 a character it lacks made the
+    # write raise, and the whole output was withheld (review 0.3.11 r3, LOW 5).
+    sys.stdout.buffer.write(out.encode("utf-8", errors="replace"))
+    sys.stdout.buffer.flush()
 
 
 if __name__ == "__main__":

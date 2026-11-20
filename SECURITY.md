@@ -260,10 +260,26 @@ What the default tier does guarantee since the 2026-11-10 review fixes:
   redactor masks the values of its files as they are. A value shorter than 12 characters is
   not masked, as for every registered file. A copy made in one command and printed in a later
   one (`cp /secrets/a /tmp/b`, then `cat /tmp/b`) is not seen. A path to the mount that the
-  command builds (`cat "$D/token"`, `cd /; cat secrets/x`, `//secrets/x`, `/./secrets/x`)
-  is not seen either. Neither is a `cd /secrets/workspace` in one Bash call followed by
-  `cat token` in the next. Also outside the redaction: values past a file's first 64 KiB or
-  past the 256th file, and output in another form (`base64`, `xxd`, `od`). A partial read shorter than 12 characters is not masked. The pieces can over-redact: a 12-character run that also appears in unrelated output is masked there too. A path built from a default (`${D:-/secrets}/x` is caught; `${D}` set elsewhere is not).
+  command builds is not seen either: `cat "$D/token"` with `D` set elsewhere, `cd /; cat
+  secrets/x`, `cat ../secrets/x`, `//secrets/x`, `/./secrets/x`, or a glob in the name
+  (`/secrets*/x`, `/secret?/x`). A path built from a default is seen
+  (`${D:-/secrets}/x`). A `cd /secrets/workspace` in one Bash call followed by `cat token`
+  in the next is not seen. Also outside the redaction: values past a file's first 64 KiB,
+  past the 256th file read, past the 4,096th directory entry looked at or more than 16
+  levels deep, and output in another form (`base64`, `xxd`, `od`). A partial read is masked
+  only for a value without whitespace, from the first 1 MiB of such values (at most 200,000
+  pieces), and only when it is 12 characters or longer. Every whole value or line of 12
+  characters or more is a literal: their number is not capped, so a mount of many thousands
+  of values makes each wrapped command slower. Literals are replaced longest first, so where
+  two values overlap in the output (the end of one is the start of the other), the shorter
+  one (either one, if they are the same length) loses its exact match, and the rest of it
+  is left to its pieces and the shape patterns.
+  The pieces can over-redact: a 12-character run that also appears in unrelated output is
+  masked there too. The redactor runs as the session's user, so a file the command reads
+  as another user (`sudo cat /secrets/x`) cannot be opened by it, and that value is not
+  masked. Since 0.3.11 a command the guard would wrap is denied, with the cause, when the
+  redactor is missing or the guard's interpreter path is not absolute; it is never run
+  unredacted. The guard still fails open on its own exceptions.
 
 To take the approver's identity and the gate code out of the session's reach, install
 them root-owned ([docs/HARDENED-MODE.md](docs/HARDENED-MODE.md)). Reports that depend on
