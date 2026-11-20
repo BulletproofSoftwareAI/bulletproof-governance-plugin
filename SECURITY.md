@@ -271,8 +271,9 @@ What the default tier does guarantee since the 2026-11-10 review fixes:
   pieces), and only when it is 12 characters or longer. Every whole value or line of 12
   characters or more is a literal: their number is not capped, so a mount of many thousands
   of values makes each wrapped command slower. Literals are replaced longest first, so where
-  two values overlap in the output (the end of one is the start of the other), the second
-  loses its exact match and the rest of it is masked only by its pieces, if it has any.
+  two values overlap in the output (the end of one is the start of the other), the shorter
+  one (either one, if they are the same length) loses its exact match, and the rest of it
+  is left to its pieces and the shape patterns.
   The pieces can over-redact: a 12-character run that also appears in unrelated output is
   masked there too. The redactor runs as the session's user, so a file the command reads
   as another user (`sudo cat /secrets/x`) cannot be opened by it, and that value is not

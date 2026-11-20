@@ -33,10 +33,10 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
 ### Tests
 - `tests/test_secret_dir.py`: every mount value is a literal (10,100 values, no pieces), the
-  directory listing is bounded (a counting `os.scandir`), a FIFO is never opened, pieces skip values with whitespace (so a 12-character run of one
-  is left) and stop at `MAX_WINDOWS`, a pieces error still masks the literals, a
-  redactor error withholds the output, a Latin-1 stdout gets UTF-8, and no 12-character run
-  of a partial read is left.
+  directory listing is bounded (a counting `os.scandir`), a FIFO is never opened, pieces
+  skip values with whitespace (so a 12-character run of one is left) and stop at
+  `MAX_WINDOWS`, a pieces error still masks the literals, a redactor error withholds the
+  output, a Latin-1 stdout gets UTF-8, and no 12-character run of a partial read is left.
 - `tests/test_secret_wrapper_shells.py`: the 0.3.10 mutant is skipped where 567e79b is not
   in the history; the deny test also asserts the decision.
 - `tests/test_install_gate.py`: a long reason keeps its request id; every approver event
