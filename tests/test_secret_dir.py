@@ -284,8 +284,9 @@ def test_a_fifo_is_never_opened(monkeypatch, tmp_path):
 
 def test_every_mount_value_is_a_literal(monkeypatch, tmp_path):
     """No cap on the literals: a cap dropped values no piece covered (0.3.12 r1, MEDIUM 1)."""
-    lines = [f"value-line-{i:05d}-pad" for i in range(3000)]
-    root = _mount_of(tmp_path, {"many": "\n".join(lines) + "\n"})
+    lines = [f"value-line-{i:05d}-pad" for i in range(10100)]   # past round 1's 10,000 cap
+    root = _mount_of(tmp_path, {f"f{n:02d}": "\n".join(lines[n * 505:(n + 1) * 505]) + "\n"
+                                for n in range(20)})
     mod = _fresh(monkeypatch, [str(root)])
     monkeypatch.setattr(mod, "MAX_WINDOWS", 0)   # no pieces: only the literals mask
     lits = mod._secret_dir_literals()
