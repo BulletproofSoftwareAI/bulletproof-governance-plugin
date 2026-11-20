@@ -69,6 +69,13 @@ def wrap(cmd):
     """The command as it runs: output through the redactor, the exit code kept."""
     return WRAP_TEMPLATE % (shlex.quote(cmd), shlex.quote(PYTHON), shlex.quote(REDACTOR))
 
+# A secrets mount: the folder /secrets itself or anything under it, at the start of a path
+# word (after a space, a quote, "=", ":", "<", ">", "(", "{" or ","), in any case. Not
+# .../secrets/ deeper in another path (/work/secrets/x) and not /secretsdir (0.3.11). A
+# command that names it is wrapped whatever program reads it (tac, dd, cp ... /dev/stdout):
+# the EMITTERS list below is not consulted for it.
+SECRETS_MOUNT = re.compile(r"(?i)(?:^|[\s'\"=:<>({,])/secrets(?=/|[\s'\";|&)<>},]|$)")
+
 # Commands whose output has a real chance of containing a secret.
 RISKY = [
     re.compile(r"\bbash\s+-[a-z]*x|\bsh\s+-[a-z]*x|\bset\s+-[a-z]*x\b"),   # execution tracing
@@ -76,10 +83,7 @@ RISKY = [
     re.compile(r"mcp\.json|\.credentials|credentials\.json"),               # config with keys
     re.compile(r"qdrant-srv4\.env|telegram-notify\.env|conductor-notify\.env"),
     re.compile(r"\bid_(rsa|ed25519|ecdsa)\b|\.pem\b|\.key\b"),              # key material
-    # A secrets mount: the folder /secrets itself or anything under it, at the start of a
-    # path word (after a space, a quote, "=", ":", "<", ">" or "("), in any case. Not
-    # .../secrets/ deeper in another path (/work/secrets/x) and not /secretsdir (0.3.11).
-    re.compile(r"(?i)(?:^|[\s'\"=:<>(])/secrets(?=/|[\s'\";|&)<>]|$)"),
+    SECRETS_MOUNT,                                                          # /secrets
     re.compile(r"\bdocker\s+inspect\b"),                                    # container env
     re.compile(r"\b(printenv|env)\s*$|\benv\s*\|"),                         # environment dumps
     re.compile(r"\bcrontab\s+-l\b"),                                        # cron often holds tokens
@@ -183,7 +187,8 @@ def all_emitting_segments_safe(cmd: str) -> bool:
     if not any(p.search(cmd) for p in SAFE_SHAPES):
         return False
     for seg in _SEGMENT_SPLIT.split(cmd):
-        if not seg.strip() or not any(p.search(seg) for p in EMITTERS):
+        if not seg.strip() or not (SECRETS_MOUNT.search(seg)
+                                   or any(p.search(seg) for p in EMITTERS)):
             continue
         # A safe shape named only in a trailing comment proves nothing about the output.
         code = _TRAILING_COMMENT.sub("", seg)
@@ -220,7 +225,7 @@ def main():
         sys.exit(0)
 
     # Mentions secret material but has no way to emit content -> harmless.
-    if not any(p.search(cmd) for p in EMITTERS):
+    if not SECRETS_MOUNT.search(cmd) and not any(p.search(cmd) for p in EMITTERS):
         sys.exit(0)
 
     if not os.path.exists(REDACTOR):

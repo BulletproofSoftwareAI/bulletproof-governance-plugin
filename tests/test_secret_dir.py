@@ -138,3 +138,56 @@ def test_mutant_without_the_mount_the_bare_value_comes_through(monkeypatch, moun
 
 def test_the_redactor_reads_the_real_mount_path():
     assert _load(REDACTOR, "redactor_default").SECRET_DIRS == ["/secrets"]
+
+
+# Review 0.3.11 r1: every reader of the mount is wrapped, not only the known emitters.
+MORE_WRAPPED = [
+    "tac /secrets/workspace/token",
+    "dd if=/secrets/workspace/token",
+    "cp /secrets/workspace/token /dev/stdout",
+    "tac /secrets/x; sha256sum /secrets/y",
+    "cat /Secrets/workspace/token",
+    "cat {/secrets/a,/secrets/b}",
+    "tool --opt=a,/secrets/x",
+]
+
+
+@pytest.mark.parametrize("cmd", MORE_WRAPPED)
+def test_any_reader_of_the_mount_is_wrapped(cmd):
+    assert _decide(cmd) == "wrap", cmd
+
+
+def _fresh(monkeypatch, dirs):
+    mod = _redactor(monkeypatch, dirs)
+    monkeypatch.setattr(mod, "_MOUNT", None)
+    return mod
+
+
+def test_a_partial_read_of_a_long_value_is_masked(monkeypatch, tmp_path):
+    root = tmp_path / "secrets"
+    root.mkdir()
+    value = "Zq8" + "x7Lm" * 15 + "R"   # 64 characters, no known shape
+    (root / "long").write_text(value + "\n")
+    mod = _fresh(monkeypatch, [str(root)])
+    out = mod.redact("head: " + value[:40] + "\n", mod.harvest_literals())
+    assert value[:40] not in out and "<redacted:secret>" in out, out
+
+
+def test_a_fifo_under_the_mount_does_not_block(monkeypatch, tmp_path):
+    root = tmp_path / "secrets"
+    root.mkdir()
+    os.mkfifo(root / "pipe")
+    (root / "token").write_text(BARE + "\n")
+    mod = _fresh(monkeypatch, [str(root)])
+    assert BARE in mod.harvest_literals()
+
+
+def test_a_deep_tree_is_bounded(monkeypatch, tmp_path):
+    root = tmp_path / "secrets"
+    d = root
+    for i in range(40):
+        d = d / f"d{i}"
+    d.mkdir(parents=True)
+    (d / "token").write_text(BARE + "\n")
+    mod = _fresh(monkeypatch, [str(root)])
+    assert BARE not in mod.harvest_literals()   # past SECRET_DIR_MAX_DEPTH: not read, no error

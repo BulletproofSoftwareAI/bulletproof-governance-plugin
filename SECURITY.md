@@ -260,7 +260,10 @@ What the default tier does guarantee since the 2026-11-10 review fixes:
   redactor masks the values of its files as they are. A value shorter than 12 characters is
   not masked, as for every registered file. A copy made in one command and printed in a later
   one (`cp /secrets/a /tmp/b`, then `cat /tmp/b`) is not seen. A path to the mount that the
-  command builds (`cat "$D/token"`, `cd /; cat secrets/x`) is not seen either.
+  command builds (`cat "$D/token"`, `cd /; cat secrets/x`, `//secrets/x`, `/./secrets/x`)
+  is not seen either. Neither is a `cd /secrets/workspace` in one Bash call followed by
+  `cat token` in the next. Also outside the redaction: values past a file's first 64 KiB or
+  past the 256th file, and output in another form (`base64`, `xxd`, `od`).
 
 To take the approver's identity and the gate code out of the session's reach, install
 them root-owned ([docs/HARDENED-MODE.md](docs/HARDENED-MODE.md)). Reports that depend on

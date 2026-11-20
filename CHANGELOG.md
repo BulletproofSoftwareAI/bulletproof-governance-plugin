@@ -16,8 +16,15 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
     `cd /secrets && cat x` and `head </secrets/x`. It leaves `/work/secrets/x`,
     `/work/secretsdir/x` and `/tmp/mysecrets/x` alone.
   - `guards/redact-secrets.py` masks the values of the files under `/secrets` as they are:
-    each line of 12 characters or more, and each whole file. It follows no link and reads at
-    most 256 files, 64 KiB of each.
+    each line of 12 characters or more, each whole file, and any run of 12 characters or
+    more of those values, so a partial read (`head -c 40`) is masked too. No link inside
+    the mount is followed: each file is opened `O_NOFOLLOW | O_NONBLOCK` and must be a
+    regular file. The walk is bounded at 4096 entries and 16 levels, and it reads at most
+    256 files, 64 KiB of each.
+  - A command that names the mount is wrapped whatever program reads it: `tac`, `dd if=`,
+    `cp ... /dev/stdout`. It is no longer gated on the list of known emitters.
+  - Behaviour change: a heredoc, background or `nohup` command that names `/secrets` is now
+    denied with instructions, as for `.env`. For example, `cat <<EOF >/secrets/x` is refused.
   - The Bulletproof installer's release checklist expects this (`docs/release-checklist.md`,
     row G4).
 
