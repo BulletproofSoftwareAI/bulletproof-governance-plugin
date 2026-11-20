@@ -17,10 +17,19 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
     `/work/secretsdir/x` and `/tmp/mysecrets/x` alone.
   - `guards/redact-secrets.py` masks the values of the files under `/secrets` as they are:
     each line of 12 characters or more, each whole file, and any run of 12 characters or
-    more of those values, so a partial read (`head -c 40`) is masked too. No link inside
-    the mount is followed: each file is opened `O_NOFOLLOW | O_NONBLOCK` and must be a
-    regular file. The walk is bounded at 4096 entries and 16 levels, and it reads at most
-    256 files, 64 KiB of each.
+    more of those values, so a partial read (`head -c 40`) is masked too. The pieces come
+    only from values without whitespace, are capped at 200,000, and are masked after the
+    known shapes and the literals. No link inside the mount is followed, and only regular
+    files are opened (`O_NOFOLLOW | O_NONBLOCK`); devices, FIFOs and sockets are skipped
+    unopened. At most 4096 entries are listed and looked at, 16 levels deep, and at most
+    256 files are read, 64 KiB of each.
+  - A command that names the mount is never taken as already safe: a safe stage in a
+    pipeline (`grep -rl . /secrets | xargs cat`) no longer exempts it.
+  - A redactor error no longer lets the raw output through. It retries without the mount
+    pieces, then prints `redact-secrets: output withheld (redactor error)`.
+  - **Fails closed.** A risky command is denied, with the cause, when the redactor is missing
+    or the guard's interpreter path is not absolute. 0.3.10 ran it unwrapped and unredacted.
+    The guard still fails open on its own exceptions.
   - A command that names the mount is wrapped whatever program reads it: `tac`, `dd if=`,
     `cp ... /dev/stdout`. It is no longer gated on the list of known emitters.
   - Behaviour change: a heredoc, background or `nohup` command that names `/secrets` is now

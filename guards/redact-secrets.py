@@ -15,6 +15,7 @@ Fails OPEN: any error here passes the stream through unmodified rather than
 destroying a command's output.
 """
 import glob
+import itertools
 import os
 import re
 import stat
@@ -110,6 +111,7 @@ SECRET_DIR_MAX_BYTES = 65536
 SECRET_DIR_MAX_ENTRIES = 4096
 SECRET_DIR_MAX_DEPTH = 16
 SECRET_DIR_MAX_WINDOW_CHARS = 1 << 20
+MAX_WINDOWS = 200000  # pieces, from values without whitespace only
 WINDOW = 12  # MIN_LITERAL: the shortest piece of a mount value that is masked
 
 _MOUNT = None  # (literals, windows), read once per run
@@ -139,7 +141,8 @@ def _mount():
             path, depth = stack.pop()
             try:
                 with os.scandir(path) as it:
-                    items = sorted(it, key=lambda e: e.name)
+                    items = sorted(itertools.islice(it, SECRET_DIR_MAX_ENTRIES - entries),
+                                   key=lambda e: e.name)
             except OSError:
                 continue
             for item in items:
@@ -153,6 +156,8 @@ def _mount():
                         if depth + 1 < SECRET_DIR_MAX_DEPTH:
                             stack.append((item.path, depth + 1))
                         continue
+                    if not item.is_file(follow_symlinks=False):
+                        continue   # a device, FIFO or socket: never opened
                     text = _read_regular(item.path)
                 except OSError:
                     continue
@@ -163,7 +168,8 @@ def _mount():
                     if len(v) < MIN_LITERAL:
                         continue
                     vals.add(v)
-                    if chars < SECRET_DIR_MAX_WINDOW_CHARS:
+                    if (chars < SECRET_DIR_MAX_WINDOW_CHARS and len(windows) < MAX_WINDOWS
+                            and not any(c.isspace() for c in v)):
                         chars += len(v)
                         windows.update(v[i:i + WINDOW] for i in range(len(v) - WINDOW + 1))
     except Exception:  # noqa: BLE001 - what was read so far still masks
@@ -188,22 +194,21 @@ def _mask_pieces(text, windows):
             hit = True
     if not hit:
         return text
-    out, i = [], 0
-    while i < len(text):
-        if covered[i]:
-            j = i
-            while j < len(text) and covered[j]:
-                j += 1
-            out.append("<redacted:secret>")
-            i = j
-        else:
-            out.append(text[i])
-            i += 1
+    out, i, n = [], 0, len(text)
+    while i < n:
+        j = covered.find(1, i)
+        if j < 0:
+            out.append(text[i:])
+            break
+        out.append(text[i:j])
+        k = covered.find(0, j)
+        k = n if k < 0 else k
+        out.append("<redacted:secret>")
+        i = k
     return "".join(out)
 
 
-def redact(text, literals):
-    text = _mask_pieces(text, _mount()[1])
+def redact(text, literals, pieces=True):
     for v in literals:
         if v in text:
             text = text.replace(v, "<redacted:secret>")
@@ -214,17 +219,23 @@ def redact(text, literals):
                 return s
             return f"<redacted:{label}>"
         text = pat.sub(sub, text)
-    return text
+    # Last: a piece masked first could cut the start off another secret, which its shape
+    # or literal would then miss (review 0.3.11 r2, HIGH 1).
+    return _mask_pieces(text, _mount()[1]) if pieces else text
 
 
 def main():
     data = sys.stdin.buffer.read()
+    text = data.decode("utf-8", errors="replace")
     try:
-        text = data.decode("utf-8", errors="replace")
         sys.stdout.write(redact(text, harvest_literals()))
     except Exception:
-        # Never lose a command's output to a redactor bug.
-        sys.stdout.buffer.write(data)
+        # A redactor error never lets the raw output through (0.3.11): first without the
+        # mount pieces, then not at all.
+        try:
+            sys.stdout.write(redact(text, harvest_literals(), pieces=False))
+        except Exception:
+            sys.stdout.write("redact-secrets: output withheld (redactor error)\n")
     sys.stdout.flush()
 
 

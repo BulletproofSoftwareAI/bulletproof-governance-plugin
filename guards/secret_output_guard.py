@@ -21,8 +21,10 @@ A SILENT FAILURE MODE — READ BEFORE EDITING
          `<digits>:<30+ chars>` token to a file, cat it, and confirm the output you
          get back is redacted.
 
-Fails OPEN: any error allows the command through untouched. A guard that breaks Bash
-is worse than the leak it prevents.
+Fails OPEN on its own errors: an exception allows the command through untouched, because
+a guard that breaks Bash is worse than the leak it prevents. Fails CLOSED (since 0.3.11) when
+a risky command could only run unredacted: the redactor missing, or no absolute interpreter
+path to run it with. That command is denied with the cause.
 """
 import json
 import os
@@ -74,7 +76,7 @@ def wrap(cmd):
 # .../secrets/ deeper in another path (/work/secrets/x) and not /secretsdir (0.3.11). A
 # command that names it is wrapped whatever program reads it (tac, dd, cp ... /dev/stdout):
 # the EMITTERS list below is not consulted for it.
-SECRETS_MOUNT = re.compile(r"(?i)(?:^|[\s'\"=:<>({,])/secrets(?=/|[\s'\";|&)<>},]|$)")
+SECRETS_MOUNT = re.compile(r"(?i)(?:^|[\s'\"=:<>({,@-])/secrets(?=/|[\s'\";|&)<>},]|$)")
 
 # Commands whose output has a real chance of containing a secret.
 RISKY = [
@@ -184,7 +186,7 @@ def all_emitting_segments_safe(cmd: str) -> bool:
     `cat ~/.ssh/id_ed25519 # shasum` both ran unredacted (2026-11-10 review). The split is
     not quote-aware. Splitting too often only produces more segments to judge, and a
     segment judged unsafe is wrapped in the redactor, which is transparent."""
-    if not any(p.search(cmd) for p in SAFE_SHAPES):
+    if SECRETS_MOUNT.search(cmd) or not any(p.search(cmd) for p in SAFE_SHAPES):
         return False
     for seg in _SEGMENT_SPLIT.split(cmd):
         if not seg.strip() or not (SECRETS_MOUNT.search(seg)
@@ -195,6 +197,18 @@ def all_emitting_segments_safe(cmd: str) -> bool:
         if not any(p.search(code) for p in SAFE_SHAPES):
             return False
     return True
+
+
+def _deny_unredactable(cause) -> None:
+    emit({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "deny",
+        "permissionDecisionReason": (
+            "BLOCKED: this command can print secret material, and its output cannot be "
+            f"redacted: {cause}. Run it in a form that prints only a hash, a length or a "
+            "count, or fix the governance install (secret_output_guard.py and "
+            "redact-secrets.py side by side, run by an absolute python path)."),
+    }})
 
 
 def emit(obj) -> None:
@@ -228,8 +242,10 @@ def main():
     if not SECRETS_MOUNT.search(cmd) and not any(p.search(cmd) for p in EMITTERS):
         sys.exit(0)
 
+    # Fails closed from 0.3.11: a risky command is never run unredacted because the redactor
+    # is missing or there is no absolute interpreter path to run it with.
     if not os.path.exists(REDACTOR):
-        sys.exit(0)
+        _deny_unredactable(f"the redactor is missing at {REDACTOR}")
 
     # Cannot be wrapped safely -> block with instructions. This needs no interpreter of ours,
     # so it is decided before the PYTHON check below (0.3.9 denied these the same way).
@@ -243,9 +259,9 @@ def main():
                 redactor=shlex.quote(REDACTOR)),
         }})
 
-    # No absolute path to run the redactor with -> leave the command alone (fails open).
     if not PYTHON:
-        sys.exit(0)
+        _deny_unredactable("this guard's interpreter path (sys.executable) is not absolute, "
+                           "so the redactor cannot be run by its absolute path")
 
     wrapped = wrap(cmd)
     emit({
