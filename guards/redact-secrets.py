@@ -90,7 +90,41 @@ def harvest_literals():
                             vals.add(v)
             except Exception:
                 continue
+    vals.update(_secret_dir_literals())
     return sorted(vals, key=len, reverse=True)
+
+
+# Folders whose every file holds a secret value as it is, one per file or one per line, not
+# as KEY=value: a container's secrets mount (/secrets/<service>/<name>, 0.3.11). Each line of
+# each regular file is a literal, and so is the whole file (a multi-line key). Bounded: links
+# are not followed, at most SECRET_DIR_MAX_FILES files, each read up to SECRET_DIR_MAX_BYTES.
+SECRET_DIRS = ["/secrets"]
+SECRET_DIR_MAX_FILES = 256
+SECRET_DIR_MAX_BYTES = 65536
+
+
+def _secret_dir_literals():
+    vals = set()
+    seen = 0
+    for root in SECRET_DIRS:
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            dirnames.sort()
+            for name in sorted(filenames):
+                if seen >= SECRET_DIR_MAX_FILES:
+                    return vals
+                path = os.path.join(dirpath, name)
+                try:
+                    if os.path.islink(path) or not os.path.isfile(path):
+                        continue
+                    seen += 1
+                    with open(path, "r", errors="ignore") as fh:
+                        text = fh.read(SECRET_DIR_MAX_BYTES)
+                except Exception:
+                    continue
+                for v in [text.strip()] + [ln.strip() for ln in text.splitlines()]:
+                    if len(v) >= MIN_LITERAL:
+                        vals.add(v)
+    return vals
 
 
 def redact(text, literals):

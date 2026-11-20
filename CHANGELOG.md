@@ -4,6 +4,33 @@ All notable changes to this plugin. Versions follow semver; the version source i
 `.claude-plugin/plugin.json` (mirrored in `plugin.json`, `.claude-plugin/marketplace.json`
 and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
+## 0.3.11 — 2026-11-20
+
+### Fixed
+- **A read of a container's secrets mount is redacted.** Through 0.3.10 the secret-output
+  guard matched no `/secrets` path. `cat /secrets/workspace/token` ran unwrapped, and its
+  value reached the session. Even wrapped, a bare value that was not key-shaped came back
+  unmasked: the redactor took values only from `KEY=value` lines.
+  - `guards/secret_output_guard.py` now wraps a command that names `/secrets`, or a path
+    under it, at the start of a path word, in any case. It wraps `cat "/secrets/x"`,
+    `cd /secrets && cat x` and `head </secrets/x`. It leaves `/work/secrets/x`,
+    `/work/secretsdir/x` and `/tmp/mysecrets/x` alone.
+  - `guards/redact-secrets.py` masks the values of the files under `/secrets` as they are:
+    each line of 12 characters or more, and each whole file. It follows no link and reads at
+    most 256 files, 64 KiB of each.
+  - The Bulletproof installer's release checklist expects this (`docs/release-checklist.md`,
+    row G4).
+
+### Tests
+- `tests/test_secret_dir.py`:
+  - eight commands on the mount are wrapped, and five other paths are not;
+  - a mutant without the pattern leaves the read unwrapped;
+  - bare values under a mount (redirected to a temporary folder) are masked, and a mutant
+    without the mount lets them through;
+  - short values and links are not harvested;
+  - `cp /secrets/a /tmp/b && cat /tmp/b` is wrapped whole, and a later `cat /tmp/b` is not
+    (SECURITY.md).
+
 ## 0.3.10 — 2026-11-20
 
 ### Fixed

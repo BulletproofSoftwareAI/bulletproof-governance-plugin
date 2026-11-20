@@ -76,6 +76,10 @@ RISKY = [
     re.compile(r"mcp\.json|\.credentials|credentials\.json"),               # config with keys
     re.compile(r"qdrant-srv4\.env|telegram-notify\.env|conductor-notify\.env"),
     re.compile(r"\bid_(rsa|ed25519|ecdsa)\b|\.pem\b|\.key\b"),              # key material
+    # A secrets mount: the folder /secrets itself or anything under it, at the start of a
+    # path word (after a space, a quote, "=", ":", "<", ">" or "("), in any case. Not
+    # .../secrets/ deeper in another path (/work/secrets/x) and not /secretsdir (0.3.11).
+    re.compile(r"(?i)(?:^|[\s'\"=:<>(])/secrets(?=/|[\s'\";|&)<>]|$)"),
     re.compile(r"\bdocker\s+inspect\b"),                                    # container env
     re.compile(r"\b(printenv|env)\s*$|\benv\s*\|"),                         # environment dumps
     re.compile(r"\bcrontab\s+-l\b"),                                        # cron often holds tokens
