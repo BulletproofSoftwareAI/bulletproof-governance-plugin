@@ -31,12 +31,18 @@ Claude Code plugin with pre/post-tool hooks.
   hard stop runs only when `CLAUDE_DATA_CLASSIFICATION_GATE=1` is in the environment
   Claude Code starts with: it applies to the whole session, not per skill, because a
   skill cannot set a hook's environment. ([CONFIGURATION.md](docs/CONFIGURATION.md#approval-gate-and-the-approver))
+  The approver is Telegram (`guards/telegram_approval.py`) or, since 0.3.7, a `web` backend
+  (`guards/web_approval.py`) for an approver who works in a local web page run by another
+  account. The `web` backend is off unless a config file selects it, never the environment.
+  ([CONFIGURATION.md](docs/CONFIGURATION.md#the-web-approver-since-037))
 - **Change-impact gate** — risky changes (keys, ssh, hooks/settings, launchd/systemd,
   cron, firewall, destructive docker...) are denied until a ledger entry records what
   depends on the target. ([change_impact/docs/spec.md](change_impact/docs/spec.md))
 - **Opt-in guards** — destructive-action, credential-write, secret-output redaction,
-  self-kill, estate-constraint, dead-end and open-ended-question gates you register
-  one at a time. ([guards/README.md](guards/README.md))
+  self-kill, estate-constraint, dead-end and open-ended-question gates, and (since 0.3.8)
+  the install gate, which you register one at a time. Since 0.3.11 the secret-output guard
+  also wraps and redacts reads of a container's `/secrets` mount, and fails closed when its
+  redactor is missing. ([guards/README.md](guards/README.md))
 
 ### Two tiers
 
@@ -167,6 +173,29 @@ minor spelling artifacts.
 - **Installed hardened copies differ from the 0.3.5 pins until reinstalled.** Five pinned files changed, the tripwire among them (see `CHANGELOG.md`, 0.3.5, Upgrade notes).
 - **OpenSSF Scorecard has not run.** The workflow now uses `scorecard-action` v2.5.0 and is skipped while the repository is private, because it uploads to code scanning. An actual run is unverified until the repository is public.
 - **The timing yardstick's reference is derived, not measured on a quiet machine.** The tests scale their timing bounds by how much slower the machine runs a fixed yardstick than `YARDSTICK_REF_MS` (1.2 ms), a value computed from a run in low-power mode (`change_impact/tests/_harness.py` says how). It should be re-measured on a quiet machine.
+
+## Place in the Bulletproof suite
+
+governance is one of the Claude Code plugins in release one (in progress) of the
+[Bulletproof suite](https://github.com/BulletproofSoftwareAI/bulletproofsoftware), which is
+not published yet. What the suite records today:
+
+- On the suite's `main`, `components.lock` pins this repository at tag `governance--v0.3.6`,
+  commit `bb6a65dc16bdf7c68a5fcd04c00baf9570989287`, for the `workspace` image. This
+  repository's `main` is six releases ahead of that pin (0.3.7 to 0.3.12). The suite's open
+  merge-train pull request #68 moves the pin to `governance--v0.3.9`, commit
+  `b42d03508eabe97e95cb2c6e65e28172bde59827`; it is not merged.
+- `build/components/governance.files` lists the paths copied into that image. `tests/`,
+  `media/`, `docs/media/`, `.github/` and `launchd/` (macOS only) are left out.
+- In that image the plugin is installed from the suite's own local marketplace,
+  `bulletproof` (`build/components/claude-seed.json`), and the seed settings set
+  `GOVERNANCE_DATA_DIR` to `/data/claude/governance`, outside the plugin data directory that
+  an uninstall removes.
+- Three of the opt-in guards are registered there through the suite's managed settings, not
+  through this plugin's `hooks/hooks.json`: destructive-action, credential-write and
+  secret-output, each run from a root-owned copy by the suite's launcher
+  (`images/workspace/rootfs/etc/claude-code/managed-settings.json`,
+  `images/workspace/rootfs/opt/bp/libexec/bp-guard-run`).
 
 ## Security
 
