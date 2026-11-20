@@ -282,16 +282,27 @@ def test_a_fifo_is_never_opened(monkeypatch, tmp_path):
     assert str(root / "token") in opened and str(root / "pipe") not in opened, opened
 
 
-def test_the_number_of_mount_literals_is_capped_and_pieces_cover_the_rest(monkeypatch, tmp_path):
-    lines = [f"value-line-{i:05d}-pad" for i in range(50)]
+def test_every_mount_value_is_a_literal(monkeypatch, tmp_path):
+    """No cap on the literals: a cap dropped values no piece covered (0.3.12 r1, MEDIUM 1)."""
+    lines = [f"value-line-{i:05d}-pad" for i in range(3000)]
     root = _mount_of(tmp_path, {"many": "\n".join(lines) + "\n"})
     mod = _fresh(monkeypatch, [str(root)])
-    monkeypatch.setattr(mod, "SECRET_DIR_MAX_LITERALS", 10)
+    monkeypatch.setattr(mod, "MAX_WINDOWS", 0)   # no pieces: only the literals mask
     lits = mod._secret_dir_literals()
-    assert len(lits) <= 10, len(lits)
-    assert lines[-1] not in lits
+    assert all(v in lits for v in lines)
     out = mod.redact("late: " + lines[-1] + "\n", mod.harvest_literals())
     assert lines[-1] not in out and "<redacted:secret>" in out, out
+
+
+def test_a_value_with_whitespace_gives_no_pieces(monkeypatch, tmp_path):
+    spaced = "a value with some spaces in it"
+    root = _mount_of(tmp_path, {"c": spaced + "\n"})
+    mod = _fresh(monkeypatch, [str(root)])
+    windows = mod._mount()[1]
+    assert not any(w in spaced for w in windows), "no piece from a value with spaces"
+    out = mod.redact("part: a value with\n", mod.harvest_literals())
+    assert "a value with" in out, out   # a 12-character run of it is left (SECURITY.md)
+    assert spaced not in mod.redact(spaced + "\n", mod.harvest_literals()), "whole: a literal"
 
 
 def test_pieces_skip_values_with_whitespace_and_stop_at_the_cap(monkeypatch, tmp_path):
@@ -335,7 +346,7 @@ def test_a_redactor_error_withholds_the_output(monkeypatch, tmp_path):
         raise RuntimeError("redact failed")
     monkeypatch.setattr(mod, "redact", boom)
     out = _main_output(monkeypatch, mod, f"token is {BARE}\n")
-    assert out == mod.WITHHELD and BARE not in out, out
+    assert out == "redact-secrets: output withheld (redactor error)\n" and BARE not in out, out
 
 
 def test_the_output_is_utf8_whatever_the_locale(tmp_path):

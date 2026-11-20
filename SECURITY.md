@@ -263,12 +263,14 @@ What the default tier does guarantee since the 2026-11-10 review fixes:
   command builds is not seen either: `cat "$D/token"` with `D` set elsewhere, `cd /; cat
   secrets/x`, `cat ../secrets/x`, `//secrets/x`, `/./secrets/x`, or a glob in the name
   (`/secrets*/x`, `/secret?/x`). A path built from a default is seen
-  (`${D:-/secrets}/x`). Neither is a `cd /secrets/workspace` in one Bash call followed by
-  `cat token` in the next. Also outside the redaction: values past a file's first 64 KiB,
-  past the 256th file or past the 10,000th value, and output in another form (`base64`,
-  `xxd`, `od`). A partial read is masked only for a value without whitespace, from the
-  first 1 MiB of such values (at most 200,000 pieces), and only when it is 12 characters or
-  longer. A value past the 10,000th is still masked by its pieces under the same rules.
+  (`${D:-/secrets}/x`). A `cd /secrets/workspace` in one Bash call followed by `cat token`
+  in the next is not seen. Also outside the redaction: values past a file's first 64 KiB,
+  past the 256th file read, past the 4,096th directory entry looked at or more than 16
+  levels deep, and output in another form (`base64`, `xxd`, `od`). A partial read is masked
+  only for a value without whitespace, from the first 1 MiB of such values (at most 200,000
+  pieces), and only when it is 12 characters or longer. Every whole value or line of 12
+  characters or more is masked: their number is not capped, so a mount of many thousands of
+  values makes each wrapped command slower.
   The pieces can over-redact: a 12-character run that also appears in unrelated output is
   masked there too. The redactor runs as the session's user, so a file the command reads
   as another user (`sudo cat /secrets/x`) cannot be opened by it, and that value is not

@@ -15,9 +15,6 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 - **The redactor writes UTF-8 whatever the locale.** Under an ISO-8859-1 locale, 0.3.11
   could not write a character that encoding lacks (`→`, `U+FFFD`), and withheld the whole
   output. The output was never printed raw.
-- **The redactor keeps at most 10,000 values from the secrets mount as literals.** Each
-  literal is one scan of the output, so a pathological mount could make the redactor very
-  slow. A value past the cap is still masked by its pieces when it has no whitespace.
 
 ### Changed
 - 0.3.11's fail-closed denials are a behaviour change, not only a fix. If the guard's
@@ -28,14 +25,16 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 - `guards/redact-secrets.py`'s docstring and `guards/README.md` no longer say "fail open"
   for the redactor. It never writes the raw output.
 - `SECURITY.md`: the `/secrets` limits now include a value with whitespace (no pieces), the
-  caps, a read as another user (`sudo cat /secrets/x`), `../secrets/x` and globs in the
-  name, and the fail-closed denials.
+  entry, depth and piece caps, a read as another user (`sudo cat /secrets/x`),
+  `../secrets/x` and globs in the name, and the fail-closed denials. The number of literals
+  is not capped (each is one scan of the output), so a mount of many thousands of values
+  makes the redactor slow; it does not drop one.
 - CHANGELOG 0.3.10: the deny message's hand-written form, reworded.
 
 ### Tests
 - `tests/test_secret_dir.py`: the directory listing is bounded (a counting `os.scandir`), a
-  FIFO is never opened, the literal cap with pieces covering the rest, pieces skip values
-  with whitespace and stop at `MAX_WINDOWS`, a pieces error still masks the literals, a
+  FIFO is never opened, pieces skip values with whitespace (so a 12-character run of one
+  is left) and stop at `MAX_WINDOWS`, a pieces error still masks the literals, a
   redactor error withholds the output, a Latin-1 stdout gets UTF-8, and no 12-character run
   of a partial read is left.
 - `tests/test_secret_wrapper_shells.py`: the 0.3.10 mutant is skipped where 567e79b is not
@@ -111,9 +110,9 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   embedded or frozen interpreter), the guard now leaves a command it would wrap alone, as
   it does when the redactor is missing. 0.3.9 wrapped it with `python3` there. A command
   that cannot be wrapped (heredoc, background, nohup) is still denied in that case, as in
-  0.3.9. The deny message's hand-written form is now `'<python>' -I '<redactor>'`, the
-  guard's own interpreter in isolated mode, or `python3 -I '<redactor>'` when there is no
-  absolute path.
+  0.3.9. The deny message's hand-written form now names the guard's own interpreter path
+  (shell-quoted where it needs quoting) with `-I`, then the redactor's path, or `python3 -I`
+  and the redactor's path when there is no absolute interpreter path.
 
 The rewrite is now `{ eval '<cmd>'\n} 2>&1 | '<python>' -I '<redactor>' ; exit
 "${PIPESTATUS[0]:-${pipestatus[-2]}}"`. It still keeps the command's exit code under bash,

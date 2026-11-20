@@ -105,15 +105,13 @@ def harvest_literals():
 # followed (each file is opened O_NOFOLLOW | O_NONBLOCK and must be a regular file), at most
 # SECRET_DIR_MAX_ENTRIES entries are looked at, SECRET_DIR_MAX_DEPTH levels deep, at most
 # SECRET_DIR_MAX_FILES files are read, SECRET_DIR_MAX_BYTES of each, and the pieces come
-# from the first SECRET_DIR_MAX_WINDOW_CHARS characters of values. At most
-# SECRET_DIR_MAX_LITERALS values are kept as literals; a value past that is still masked by
-# its pieces when it has no whitespace.
+# from the first SECRET_DIR_MAX_WINDOW_CHARS characters of values. The number of literals
+# is not capped: a cap could drop a value no piece covers (review 0.3.12 r1, MEDIUM 1).
 SECRET_DIRS = ["/secrets"]
 SECRET_DIR_MAX_FILES = 256
 SECRET_DIR_MAX_BYTES = 65536
 SECRET_DIR_MAX_ENTRIES = 4096
 SECRET_DIR_MAX_DEPTH = 16
-SECRET_DIR_MAX_LITERALS = 10000  # each literal is a scan of the whole output; pieces still cover the rest
 SECRET_DIR_MAX_WINDOW_CHARS = 1 << 20
 MAX_WINDOWS = 200000  # pieces, from values without whitespace only
 WINDOW = 12  # MIN_LITERAL: the shortest piece of a mount value that is masked
@@ -171,8 +169,7 @@ def _mount():
                 for v in [text.strip()] + [ln.strip() for ln in text.splitlines()]:
                     if len(v) < MIN_LITERAL:
                         continue
-                    if len(vals) < SECRET_DIR_MAX_LITERALS:
-                        vals.add(v)
+                    vals.add(v)
                     if (chars < SECRET_DIR_MAX_WINDOW_CHARS and len(windows) < MAX_WINDOWS
                             and not any(c.isspace() for c in v)):
                         chars += len(v)
