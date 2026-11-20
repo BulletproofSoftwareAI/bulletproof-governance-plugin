@@ -32,8 +32,8 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 - CHANGELOG 0.3.10: the deny message's hand-written form, reworded.
 
 ### Tests
-- `tests/test_secret_dir.py`: the directory listing is bounded (a counting `os.scandir`), a
-  FIFO is never opened, pieces skip values with whitespace (so a 12-character run of one
+- `tests/test_secret_dir.py`: every mount value is a literal (10,100 values, no pieces), the
+  directory listing is bounded (a counting `os.scandir`), a FIFO is never opened, pieces skip values with whitespace (so a 12-character run of one
   is left) and stop at `MAX_WINDOWS`, a pieces error still masks the literals, a
   redactor error withholds the output, a Latin-1 stdout gets UTF-8, and no 12-character run
   of a partial read is left.

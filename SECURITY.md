@@ -269,8 +269,10 @@ What the default tier does guarantee since the 2026-11-10 review fixes:
   levels deep, and output in another form (`base64`, `xxd`, `od`). A partial read is masked
   only for a value without whitespace, from the first 1 MiB of such values (at most 200,000
   pieces), and only when it is 12 characters or longer. Every whole value or line of 12
-  characters or more is masked: their number is not capped, so a mount of many thousands of
-  values makes each wrapped command slower.
+  characters or more is a literal: their number is not capped, so a mount of many thousands
+  of values makes each wrapped command slower. Literals are replaced longest first, so where
+  two values overlap in the output (the end of one is the start of the other), the second
+  loses its exact match and the rest of it is masked only by its pieces, if it has any.
   The pieces can over-redact: a 12-character run that also appears in unrelated output is
   masked there too. The redactor runs as the session's user, so a file the command reads
   as another user (`sudo cat /secrets/x`) cannot be opened by it, and that value is not
