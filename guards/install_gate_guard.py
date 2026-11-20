@@ -1640,11 +1640,15 @@ def safe_reason(reason: str) -> str:
     return _CRED_RE.sub("<credential>@", _URL_RE.sub("<url>", str(reason)))[:300]
 
 
-def log_event(pol, event: str, package, reason: str) -> bool:
-    """One JSON line. Never holds the command text (it can carry a credential)."""
+def log_event(pol, event: str, package, reason: str, request=None) -> bool:
+    """One JSON line. Never holds the command text (it can carry a credential). An approval
+    request's id goes in its own field, `request`: the reason is cut at 300 characters, and
+    an id at its end was lost with it (0.3.12)."""
     path = (pol.log if pol is not None and pol.log else "") or _default_log()
     rec = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "event": event,
            "reason": safe_reason(reason)}
+    if request:
+        rec["request"] = str(request)[:8]
     if package is not None:
         rec.update(ecosystem=package.eco, name=package.name, version=package.version)
     try:
@@ -2158,7 +2162,8 @@ def ask_approver(cmd: str, reason: str, now: float, pol=None, event: str = "refu
         return False, f"{reason}. The approver's files could not be read, so the command is refused."
     for decision, by, rid, _e in states:
         if decision == "approve":
-            log_event(pol, "approved", package, f"approved in the home app by {by} (request {rid[:8]})")
+            log_event(pol, "approved", package, f"approved in the home app by {by} (request {rid[:8]})",
+                      request=rid)
             try:
                 wa._append_audit(cfg, rid, {"id": rid, "content_sha256": digest,
                                             "tool": _ASK_TOOL, "outcome": "used",
@@ -2169,13 +2174,14 @@ def ask_approver(cmd: str, reason: str, now: float, pol=None, event: str = "refu
     for decision, _by, rid, expires in states:
         if decision is None:
             until = time.strftime("%H:%M UTC", time.gmtime(expires))
-            log_event(pol, "approval-pending", package, f"{reason} (request {rid[:8]})")
+            log_event(pol, "approval-pending", package, f"{reason} (request {rid[:8]})", request=rid)
             return False, (f"{reason}. It is waiting for approval in the home app (request "
                            f"{rid[:8]}, until {until}). After it is approved, run the "
                            "identical command again.")
     for decision, by, rid, _e in states:
         if decision == "deny":
-            log_event(pol, "approver-denied", package, f"{reason}; denied by {by} (request {rid[:8]})")
+            log_event(pol, "approver-denied", package, f"{reason}; denied by {by} (request {rid[:8]})",
+                      request=rid)
             return False, f"{reason}. The approver denied it ({by})."
     why = wa.decisions_dir_problem(cfg)
     if why:
@@ -2188,7 +2194,8 @@ def ask_approver(cmd: str, reason: str, now: float, pol=None, event: str = "refu
         return False, f"{reason}. The approval request could not be written, so the command is refused."
     minutes = max(1, int((expires - now) // 60))
     log_event(pol, "approval-requested", package, f"{reason} (request {rid[:8]})"
-              + (f"; an earlier decision did not count: {refused[0]}" if refused else ""))
+              + (f"; an earlier decision did not count: {refused[0]}" if refused else ""),
+              request=rid)
     again = (f" An earlier decision did not count ({refused[0]})." if refused else "")
     return False, (f"{reason}.{again} It was sent to the approver (request {rid[:8]}). After a person "
                    "approves it in the home app, run the identical command again within "
