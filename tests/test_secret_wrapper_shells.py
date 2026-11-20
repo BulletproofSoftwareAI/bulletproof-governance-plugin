@@ -253,9 +253,52 @@ def test_without_an_absolute_interpreter_unwrappable_commands_are_still_denied(
     assert "2>&1 | python3 " in answer["hookSpecificOutput"]["permissionDecisionReason"]
 
 
-def test_without_an_absolute_interpreter_other_commands_are_left_alone(monkeypatch, capsys):
+def test_without_an_absolute_interpreter_a_risky_command_is_denied(monkeypatch, capsys):
+    """Fails closed since 0.3.11: never run unredacted (0.3.10 left it alone)."""
     code, answer = _guard_main(monkeypatch, capsys, "cat .env", "")
-    assert code == 0 and answer is None
+    hso = answer["hookSpecificOutput"]
+    assert code == 0 and hso["permissionDecision"] == "deny", answer
+    assert "not absolute" in hso["permissionDecisionReason"], answer
+
+
+def test_without_the_redactor_a_risky_command_is_denied(monkeypatch, capsys, tmp_path):
+    mod = _guard_module()
+    monkeypatch.setattr(mod, "REDACTOR", str(tmp_path / "missing-redact-secrets.py"))
+    monkeypatch.setattr(sys, "stdin", __import__("io").StringIO(
+        json.dumps({"tool_name": "Bash", "tool_input": {"command": "cat .env"}})))
+    with pytest.raises(SystemExit):
+        mod.main()
+    hso = json.loads(capsys.readouterr().out)["hookSpecificOutput"]
+    assert hso["permissionDecision"] == "deny" and "redactor is missing" in \
+        hso["permissionDecisionReason"], hso
+
+
+def _guard_0_3_10(tmp_path):
+    """0.3.10's guard (567e79b), the mutant: it left both cases alone (fail open)."""
+    src = ROOT
+    d = tmp_path / "g0310"
+    d.mkdir(parents=True)
+    for name in ("secret_output_guard.py", "redact-secrets.py"):
+        out = subprocess.run(["git", "-C", str(src), "show", f"567e79b:guards/{name}"],
+                             capture_output=True, text=True, check=True).stdout
+        (d / name).write_text(out)
+    spec = importlib.util.spec_from_file_location("guard_0_3_10", d / "secret_output_guard.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_mutant_0_3_10_runs_a_risky_command_unredacted_in_both_cases(monkeypatch, capsys,
+                                                                       tmp_path):
+    for setting in ({"PYTHON": ""}, {"REDACTOR": str(tmp_path / "missing.py")}):
+        mod = _guard_0_3_10(tmp_path / str(len(setting) + len(str(setting))))
+        for k, v in setting.items():
+            monkeypatch.setattr(mod, k, v)
+        monkeypatch.setattr(sys, "stdin", __import__("io").StringIO(
+            json.dumps({"tool_name": "Bash", "tool_input": {"command": "cat .env"}})))
+        with pytest.raises(SystemExit):
+            mod.main()
+        assert capsys.readouterr().out.strip() == "", setting
 
 
 def test_with_the_interpreter_the_deny_names_it_and_isolated_mode(monkeypatch, capsys):

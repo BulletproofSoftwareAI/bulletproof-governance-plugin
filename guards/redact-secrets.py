@@ -15,8 +15,10 @@ Fails OPEN: any error here passes the stream through unmodified rather than
 destroying a command's output.
 """
 import glob
+import itertools
 import os
 import re
+import stat
 import sys
 
 HOME = os.path.expanduser("~")
@@ -90,10 +92,123 @@ def harvest_literals():
                             vals.add(v)
             except Exception:
                 continue
+    vals.update(_secret_dir_literals())
     return sorted(vals, key=len, reverse=True)
 
 
-def redact(text, literals):
+# Folders whose every file holds a secret value as it is, one per file or one per line, not
+# as KEY=value: a container's secrets mount (/secrets/<service>/<name>, 0.3.11). Each line of
+# each regular file is a literal, and so is the whole file (a multi-line key). Any run of
+# WINDOW characters or more of those values in the output is masked too, so a partial read
+# (head -c 40 of a 64-character token) is covered. Bounded: no link inside the mount is
+# followed (each file is opened O_NOFOLLOW | O_NONBLOCK and must be a regular file), at most
+# SECRET_DIR_MAX_ENTRIES entries are looked at, SECRET_DIR_MAX_DEPTH levels deep, at most
+# SECRET_DIR_MAX_FILES files are read, SECRET_DIR_MAX_BYTES of each, and the pieces come
+# from the first SECRET_DIR_MAX_WINDOW_CHARS characters of values.
+SECRET_DIRS = ["/secrets"]
+SECRET_DIR_MAX_FILES = 256
+SECRET_DIR_MAX_BYTES = 65536
+SECRET_DIR_MAX_ENTRIES = 4096
+SECRET_DIR_MAX_DEPTH = 16
+SECRET_DIR_MAX_WINDOW_CHARS = 1 << 20
+MAX_WINDOWS = 200000  # pieces, from values without whitespace only
+WINDOW = 12  # MIN_LITERAL: the shortest piece of a mount value that is masked
+
+_MOUNT = None  # (literals, windows), read once per run
+
+
+def _read_regular(path):
+    """Up to SECRET_DIR_MAX_BYTES of PATH, decoded as main() decodes the output; None if it
+    is not a regular file reached without a link."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        return os.read(fd, SECRET_DIR_MAX_BYTES).decode("utf-8", errors="replace")
+    finally:
+        os.close(fd)
+
+
+def _mount():
+    global _MOUNT
+    if _MOUNT is not None:
+        return _MOUNT
+    vals, windows = set(), set()
+    files = entries = chars = 0
+    try:
+        stack = [(root, 0) for root in reversed(SECRET_DIRS)]
+        while stack and files < SECRET_DIR_MAX_FILES and entries < SECRET_DIR_MAX_ENTRIES:
+            path, depth = stack.pop()
+            try:
+                with os.scandir(path) as it:
+                    items = sorted(itertools.islice(it, SECRET_DIR_MAX_ENTRIES - entries),
+                                   key=lambda e: e.name)
+            except OSError:
+                continue
+            for item in items:
+                entries += 1
+                if entries > SECRET_DIR_MAX_ENTRIES or files >= SECRET_DIR_MAX_FILES:
+                    break
+                try:
+                    if item.is_symlink():
+                        continue
+                    if item.is_dir(follow_symlinks=False):
+                        if depth + 1 < SECRET_DIR_MAX_DEPTH:
+                            stack.append((item.path, depth + 1))
+                        continue
+                    if not item.is_file(follow_symlinks=False):
+                        continue   # a device, FIFO or socket: never opened
+                    text = _read_regular(item.path)
+                except OSError:
+                    continue
+                if text is None:
+                    continue
+                files += 1
+                for v in [text.strip()] + [ln.strip() for ln in text.splitlines()]:
+                    if len(v) < MIN_LITERAL:
+                        continue
+                    vals.add(v)
+                    if (chars < SECRET_DIR_MAX_WINDOW_CHARS and len(windows) < MAX_WINDOWS
+                            and not any(c.isspace() for c in v)):
+                        chars += len(v)
+                        windows.update(v[i:i + WINDOW] for i in range(len(v) - WINDOW + 1))
+    except Exception:  # noqa: BLE001 - what was read so far still masks
+        pass
+    _MOUNT = (vals, windows)
+    return _MOUNT
+
+
+def _secret_dir_literals():
+    return _mount()[0]
+
+
+def _mask_pieces(text, windows):
+    """Every run of the text covered by a WINDOW-long piece of a mount value."""
+    if not windows or len(text) < WINDOW:
+        return text
+    covered = bytearray(len(text))
+    hit = False
+    for i in range(len(text) - WINDOW + 1):
+        if text[i:i + WINDOW] in windows:
+            covered[i:i + WINDOW] = b"\x01" * WINDOW
+            hit = True
+    if not hit:
+        return text
+    out, i, n = [], 0, len(text)
+    while i < n:
+        j = covered.find(1, i)
+        if j < 0:
+            out.append(text[i:])
+            break
+        out.append(text[i:j])
+        k = covered.find(0, j)
+        k = n if k < 0 else k
+        out.append("<redacted:secret>")
+        i = k
+    return "".join(out)
+
+
+def redact(text, literals, pieces=True):
     for v in literals:
         if v in text:
             text = text.replace(v, "<redacted:secret>")
@@ -104,17 +219,23 @@ def redact(text, literals):
                 return s
             return f"<redacted:{label}>"
         text = pat.sub(sub, text)
-    return text
+    # Last: a piece masked first could cut the start off another secret, which its shape
+    # or literal would then miss (review 0.3.11 r2, HIGH 1).
+    return _mask_pieces(text, _mount()[1]) if pieces else text
 
 
 def main():
     data = sys.stdin.buffer.read()
+    text = data.decode("utf-8", errors="replace")
     try:
-        text = data.decode("utf-8", errors="replace")
         sys.stdout.write(redact(text, harvest_literals()))
     except Exception:
-        # Never lose a command's output to a redactor bug.
-        sys.stdout.buffer.write(data)
+        # A redactor error never lets the raw output through (0.3.11): first without the
+        # mount pieces, then not at all.
+        try:
+            sys.stdout.write(redact(text, harvest_literals(), pieces=False))
+        except Exception:
+            sys.stdout.write("redact-secrets: output withheld (redactor error)\n")
     sys.stdout.flush()
 
 

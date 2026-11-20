@@ -4,6 +4,49 @@ All notable changes to this plugin. Versions follow semver; the version source i
 `.claude-plugin/plugin.json` (mirrored in `plugin.json`, `.claude-plugin/marketplace.json`
 and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
+## 0.3.11 — 2026-11-20
+
+### Fixed
+- **A read of a container's secrets mount is redacted.** Through 0.3.10 the secret-output
+  guard matched no `/secrets` path. `cat /secrets/workspace/token` ran unwrapped, and its
+  value reached the session. Even wrapped, a bare value that was not key-shaped came back
+  unmasked: the redactor took values only from `KEY=value` lines.
+  - `guards/secret_output_guard.py` now wraps a command that names `/secrets`, or a path
+    under it, at the start of a path word, in any case. It wraps `cat "/secrets/x"`,
+    `cd /secrets && cat x` and `head </secrets/x`. It leaves `/work/secrets/x`,
+    `/work/secretsdir/x` and `/tmp/mysecrets/x` alone.
+  - `guards/redact-secrets.py` masks the values of the files under `/secrets` as they are:
+    each line of 12 characters or more, each whole file, and any run of 12 characters or
+    more of those values, so a partial read (`head -c 40`) is masked too. The pieces come
+    only from values without whitespace, are capped at 200,000, and are masked after the
+    known shapes and the literals. No link inside the mount is followed, and only regular
+    files are opened (`O_NOFOLLOW | O_NONBLOCK`); devices, FIFOs and sockets are skipped
+    unopened. At most 4096 entries are listed and looked at, 16 levels deep, and at most
+    256 files are read, 64 KiB of each.
+  - A command that names the mount is never taken as already safe: a safe stage in a
+    pipeline (`grep -rl . /secrets | xargs cat`) no longer exempts it.
+  - A redactor error no longer lets the raw output through. It retries without the mount
+    pieces, then prints `redact-secrets: output withheld (redactor error)`.
+  - **Fails closed.** A risky command is denied, with the cause, when the redactor is missing
+    or the guard's interpreter path is not absolute. 0.3.10 ran it unwrapped and unredacted.
+    The guard still fails open on its own exceptions.
+  - A command that names the mount is wrapped whatever program reads it: `tac`, `dd if=`,
+    `cp ... /dev/stdout`. It is no longer gated on the list of known emitters.
+  - Behaviour change: a heredoc, background or `nohup` command that names `/secrets` is now
+    denied with instructions, as for `.env`. For example, `cat <<EOF >/secrets/x` is refused.
+  - The Bulletproof installer's release checklist expects this (`docs/release-checklist.md`,
+    row G4).
+
+### Tests
+- `tests/test_secret_dir.py`:
+  - eight commands on the mount are wrapped, and five other paths are not;
+  - a mutant without the pattern leaves the read unwrapped;
+  - bare values under a mount (redirected to a temporary folder) are masked, and a mutant
+    without the mount lets them through;
+  - short values and links are not harvested;
+  - `cp /secrets/a /tmp/b && cat /tmp/b` is wrapped whole, and a later `cat /tmp/b` is not
+    (SECURITY.md).
+
 ## 0.3.10 — 2026-11-20
 
 ### Fixed
