@@ -583,8 +583,13 @@ def _import_fingerprint():
     return F
 
 
-def _fp_env():
-    return _import_fingerprint().Env(CTX.home, CTX.test_mode)
+FP_PRE_BUDGET = 2.5    # seconds for every probe of a --pre fingerprint together (review W5 M1)
+FP_STOP_BUDGET = 5.0
+
+
+def _fp_env(budget: float):
+    import time
+    return _import_fingerprint().Env(CTX.home, CTX.test_mode, deadline=time.monotonic() + budget)
 
 
 def _fingerprint_point(key: str, payload: dict, targets: list, row: dict) -> None:
@@ -592,7 +597,7 @@ def _fingerprint_point(key: str, payload: dict, targets: list, row: dict) -> Non
     watched targets. Never denies; a failure is a shadow row (§20.5)."""
     try:
         _import_fingerprint()
-        env = _fp_env()
+        env = _fp_env(FP_PRE_BUDGET)
         with L.lock(key, timeout=APP_LOCK_TIMEOUT):
             rec, err = F.load(L, key)
             if err:
@@ -619,7 +624,7 @@ def _fingerprint_check(key: str, lg, row: dict) -> list:
         return items
     try:
         _import_fingerprint()
-        env = _fp_env()
+        env = _fp_env(FP_STOP_BUDGET)
         with L.lock(key, timeout=APP_LOCK_TIMEOUT):
             rec, err = F.load(L, key)
             if err:
@@ -627,7 +632,9 @@ def _fingerprint_check(key: str, lg, row: dict) -> list:
                 return items
             if rec is None:
                 return items
-            states, sources, _tr = F.snapshot(env, rec)
+            states, sources, truncated = F.snapshot(env, rec)
+            if truncated:
+                log_row(row, "fingerprint_truncated", detail_head="over %d files" % F.MAX_FILES)
             now = _now_iso()
             uncovered = []
             for t, before, after in F.changes(rec, states, sources):
@@ -637,7 +644,8 @@ def _fingerprint_check(key: str, lg, row: dict) -> list:
                     continue
                 uncovered.append(t)
                 items.append((t, None, None, FP_PROBLEM + ": " + F.short(before) + " → " + F.short(after)))
-            rec["last_check"] = {"at": now, "changed": len(uncovered), "uncovered": uncovered}
+            rec["last_check"] = {"at": now, "changed": len(uncovered), "uncovered": uncovered,
+                                 "compared": F.compared(rec, states, sources)}
             F.save(L, key, rec)
     except Exception as exc:  # noqa: BLE001
         log_row(row, "fingerprint_error", detail_head=_mask("%s: %s" % (exc.__class__.__name__, exc))[:200])
@@ -1479,7 +1487,7 @@ REPAIRS = (
     ("dependents search not evidenced", "L update --session {k} --entry {e} --searched '<exact command>' "
                                         "--search-summary '<what you found>'  (works on a closed entry), or "
                                         "L close --session {k} --entry {e} --superseded-by E<m>"),
-    (FP_PROBLEM, "L add --session {k} --target '{e}' --change '<what changed and why>' --searched '<exact command>' "
+    (FP_PROBLEM, "L add --session {k} --target {qe} --change '<what changed and why>' --searched '<exact command>' "
                  "--search-summary '<what you found>' --dep '<dependent>' (or --none-reason '<why nothing depends "
                  "on it>'), or put it back as it was"),
     (FP_UNREADABLE, "L repair --session {k}  (sets the unreadable record aside; the next HIGH-class point takes a "
@@ -1494,14 +1502,16 @@ def repair_for(problem, eid=None, n=None, key="<session>") -> str:
     """The exact repair for one Stop reason ("" when none is known; the reachability test fails then)."""
     for prefix, tmpl in REPAIRS:
         if isinstance(problem, str) and (problem.startswith(prefix) or (" " + prefix) in problem[:60]):
-            return tmpl.format(k=key, e=eid or "E<n>", n=n if n is not None else "<n>")
+            import shlex
+            return tmpl.format(k=key, e=eid or "E<n>", n=n if n is not None else "<n>",
+                               qe=shlex.quote(_mask(eid or "<target>")))
     return ""
 
 
 def _item_line(item) -> str:
     eid, n, name, problem = item
     if n is None:
-        return "  %s — %s" % (eid, _mask(problem))
+        return "  %s — %s" % (_mask(eid), _mask(problem))
     return "  %s dep %s \"%s\" — %s" % (eid, n, _mask(name), _mask(problem))
 
 
@@ -1774,7 +1784,7 @@ def _fp_denial_state(key: str, row: dict, when, cache: dict):
         if checked is None or checked < when:
             return None, None
         shas = row.get("target_sha12") if isinstance(row.get("target_sha12"), list) else []
-        tracked = {_sha12(t) for t in F.tracked(rec)}
+        tracked = {_sha12(t) for t in rec["last_check"].get("compared") or [] if isinstance(t, str)}
         if not shas or not all(isinstance(x, str) and x in tracked for x in shas):
             return None, None
         unc = {_sha12(t) for t in rec["last_check"].get("uncovered") or [] if isinstance(t, str)}

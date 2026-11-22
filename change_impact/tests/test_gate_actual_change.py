@@ -83,7 +83,7 @@ def case_change_made_another_way_blocks_stop():
     r = stop(home, tx(home), env_extra=env)
     reason = block_reason(r)
     check(OWN in reason and JOB in reason and "changed with no ledger entry: loaded → absent" in reason, reason)
-    check("add --session %s --target '%s'" % (G.SID, JOB) in reason, reason)
+    check("add --session %s --target %s --change" % (G.SID, JOB) in reason, reason)
     eq(record(home)["last_check"]["uncovered"], [JOB])
 
 
@@ -194,7 +194,8 @@ def case_protected_file_written_by_a_script_blocks():
     with open(ak, "w") as fh:          # as if `python3 tools/add_key.py` had written it
         fh.write("ssh-ed25519 AAAA intruder\n")
     reason = block_reason(stop(home, tx(home), env_extra=env))
-    check(("file:local:%s" % ak).lower() in reason and "absent →" in reason, reason)
+    # the target is masked like every human-facing line (spec §16 M-7); a long temp path masks its head
+    check(".ssh/authorized_keys — changed with no ledger entry: absent →" in reason, reason)
 
 
 def case_unreadable_record_blocks_and_repair_clears_it():
@@ -272,6 +273,27 @@ def case_session_start_flags_a_denied_target_that_changed():
 def case_session_start_keeps_the_old_line_without_a_check():
     home, _stub, env = world()
     high_point(home, env, "launchctl bootout gui/501/com.alice.job")
+    out = _session_start(home, env).stdout
+    check("was the change made another way?" in out, out)
+
+
+def case_hung_probes_never_hold_the_deny_past_the_budget():
+    import time
+    home, stub, env = world()
+    for key in ("launchctl.list", "launchctl.print-disabled", "crontab.-l", "docker.ps",
+                "socketfilterfw.--getglobalstate"):
+        S.set_sleep(stub, key, 8)
+    t0 = time.monotonic()
+    high_point(home, env)
+    took = time.monotonic() - t0
+    check(took < 6.0, "the deny is written within the probe budget, far under the hook timeout: %.1fs" % took)
+
+
+def case_session_start_keeps_the_line_when_the_source_was_never_read():
+    home, stub, env = world()
+    S.docker_down(stub)
+    high_point(home, env, "docker stop webapp-server-1")
+    check(is_pass(stop(home, tx(home), env_extra=env)), "docker unavailable at both points: nothing compared")
     out = _session_start(home, env).stdout
     check("was the change made another way?" in out, out)
 

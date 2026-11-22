@@ -7585,7 +7585,7 @@ BASH_REGEX.update({
     "H-REDIS-FLUSH": (r"(?<![\w.-])(redis-cli|valkey-cli|keydb-cli)(?![\w-])" + GAP +
                       r"(?<![\w-])(flushall|flushdb)(?![\w-])"),
     "H-REDIS-CLI": r"(?<![\w.-])(redis-cli|valkey-cli|keydb-cli)(?![\w-])",
-    "H-MONGO-SHELL": r"(?<![\w.-])mongo(?:sh)?(?![\w.-])",
+    "H-MONGO-SHELL": r"(?:(?<![\w./-])|(?<=bin/))mongo(?:sh)?(?![\w./-])",
     "H-MONGO-IMPORT": r"(?<![\w.-])mongoimport(?![\w.-])",
     "H-MONGO-RESTORE": r"(?<![\w.-])mongorestore(?![\w.-])",
     "H-NPM-UNPUBLISH": r"(?<![\w.-])(npm|pnpm|yarn)" + SEP + LOPTS + r"unpublish(?![\w-])",
@@ -7864,7 +7864,8 @@ def _fam_git_push_delete(P: Prepared, R: "_Resolver") -> List[Tuple[Hit, int]]:
         pos = _opt_args(rest, _GIT_VALUE_OPTS)
         remote = pos[0] if pos else "default"
         deleting = any(w == "--delete" or _short_opt_has(w, "d") for w in rest)
-        gone = [r[1:] if r.startswith(":") else r for r in pos[1:] if deleting or r.startswith(":")]
+        gone = [r[1:] if r.startswith(":") else r for r in pos[1:]
+                if (deleting or r.startswith(":")) and r != ":"]   # a bare ":" pushes matching branches
         gone += [flag for flag in ("prune", "mirror") if "--" + flag in rest]
         if not gone:
             continue

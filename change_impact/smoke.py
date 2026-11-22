@@ -345,7 +345,7 @@ def run_latency(runner: Runner, n: int) -> int:
     return 0
 
 
-PROBE_MODULES = ("change_impact_classifier", "impact_ledger")
+PROBE_MODULES = ("change_impact_classifier", "impact_ledger", "change_impact_fingerprint", "change_impact_probe")
 PROBE_RUNS = 5
 
 

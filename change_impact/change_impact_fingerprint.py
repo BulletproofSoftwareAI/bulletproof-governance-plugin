@@ -78,9 +78,13 @@ DIRS = (
 class Env:
     """Where to look: the gate home, and in test mode the root that system paths map under."""
 
-    def __init__(self, home: str, test_mode: bool):
+    def __init__(self, home: str, test_mode: bool, deadline=None):
         self.home = home.rstrip("/") or "/"
         self.test_mode = bool(test_mode)
+        self.deadline = deadline      # time.monotonic() bound shared by every probe (review W5 M1)
+
+    def probe(self, name: str, ids=None):
+        return P.run(name, self.home, self.test_mode, ids=ids, deadline=self.deadline)
 
     def real(self, spec: str) -> str:
         """The canonical path of a FILES/DIRS spec (what the target names)."""
@@ -230,6 +234,9 @@ def file_paths(env: Env, rec: dict) -> tuple:
             seen.add(p)
             paths.append(p)
 
+    for t in rec.get("watched") or []:
+        if isinstance(t, str) and t.startswith("file:local:/"):
+            add(t[len("file:local:"):])          # first: the truncation cap never drops a watched file
     for spec in FILES:
         add(env.real(spec))
     for spec, depth, flt in DIRS:
@@ -241,9 +248,6 @@ def file_paths(env: Env, rec: dict) -> tuple:
         if isinstance(d, str):
             for p in _env_files(d):
                 add(p)
-    for t in rec.get("watched") or []:
-        if isinstance(t, str) and t.startswith("file:local:/"):
-            add(t[len("file:local:"):])
     return paths[:MAX_FILES], len(paths) > MAX_FILES
 
 
@@ -260,7 +264,7 @@ def _launchd_skip(label: str) -> bool:
 
 def launchd_states(env: Env):
     """{target: state}, or None when launchctl is unavailable."""
-    r = P.run("launchd-list", env.home, env.test_mode)
+    r = env.probe("launchd-list")
     if r is None or r[0] != 0:
         return None
     out = {}
@@ -270,7 +274,7 @@ def launchd_states(env: Env):
             label = parts[2].strip()
             if label and not _launchd_skip(label):
                 out["launchd:local:%s" % label.lower()] = "loaded"
-    d = P.run("launchd-disabled", env.home, env.test_mode)
+    d = env.probe("launchd-disabled")
     if d is not None and d[0] == 0:
         for m in _DISABLED_RE.finditer(d[1]):
             label, val = m.group(1), m.group(2)
@@ -283,7 +287,7 @@ def launchd_states(env: Env):
 
 
 def cron_state(env: Env):
-    r = P.run("crontab", env.home, env.test_mode)
+    r = env.probe("crontab")
     if r is None:
         return None
     rc, so, se = r
@@ -294,9 +298,9 @@ def cron_state(env: Env):
     return None
 
 
-def docker_states(env: Env, watched):
-    """{target: state} for persistent containers (restart policy not "no") and watched ones."""
-    r = P.run("docker-ids", env.home, env.test_mode)
+def _docker_once(env: Env, watch: set):
+    """{target: state}, or None when docker cannot be read this time."""
+    r = env.probe("docker-ids")
     if r is None or r[0] != 0:
         return None
     ids = [i.strip() for i in r[1].split() if i.strip()]
@@ -305,10 +309,15 @@ def docker_states(env: Env, watched):
         return out
     if len(ids) > P.MAX_IDS:
         return None
-    r = P.run("docker-inspect", env.home, env.test_mode, ids=ids)
-    if r is None or r[0] != 0:
+    r = env.probe("docker-inspect", ids=ids)
+    if r is None:
         return None
-    watch = {t for t in watched if isinstance(t, str) and t.startswith("docker:local:")}
+    if r[0] != 0:
+        # One container removed between ps and inspect (a --rm run) is "No such object"; the
+        # others still print. Any other error means docker could not be read (review W5 M3).
+        errs = [ln for ln in r[2].splitlines() if ln.strip()]
+        if not errs or not all("no such object" in ln.lower() for ln in errs):
+            return None
     for line in r[1].splitlines():
         parts = line.strip().split("|")
         if len(parts) != 4:
@@ -323,16 +332,23 @@ def docker_states(env: Env, watched):
     return out
 
 
+def docker_states(env: Env, watched):
+    """{target: state} for persistent containers (restart policy not "no") and watched ones;
+    one retry before docker counts as unavailable."""
+    watch = {t for t in watched if isinstance(t, str) and t.startswith("docker:local:")}
+    out = _docker_once(env, watch)
+    return out if out is not None else _docker_once(env, watch)
+
+
 def alf_state(env: Env):
     outs = []
     for name in ("alf-global", "alf-block", "alf-stealth"):
-        r = P.run(name, env.home, env.test_mode)
-        if r is not None and r[0] == 0:
-            outs.append(r[1])
-        else:
-            outs.append("?")
-    if all(o == "?" for o in outs):
-        return None
+        r = env.probe(name)
+        if r is None or r[0] != 0:
+            r = env.probe(name)                 # one retry (review W5 LOW 10)
+        if r is None or r[0] != 0:
+            return None                         # never a half-read state that hashes differently
+        outs.append(r[1])
     return "a:%s" % _h("\n".join(outs).encode("utf-8"))
 
 
@@ -406,7 +422,8 @@ def add_point(env: Env, rec: dict, targets, cwd) -> bool:
     changed = False
     new_dirs = [d for d in project_dirs(env, cwd) if d not in rec["dirs"]]
     if new_dirs and len(rec["dirs"]) < MAX_PROJECT_DIRS:
-        rec["dirs"].extend(new_dirs[:MAX_PROJECT_DIRS - len(rec["dirs"])])
+        new_dirs = new_dirs[:MAX_PROJECT_DIRS - len(rec["dirs"])]
+        rec["dirs"].extend(new_dirs)
         for d in new_dirs:
             for p in _env_files(d):
                 rec["baseline"].setdefault(file_target(p), file_state(env, p))
@@ -490,11 +507,24 @@ def acknowledge(rec: dict, target: str, state: str, entry_id, now_iso: str) -> N
 
 
 def short(state: str) -> str:
-    return state if len(state) <= SHORT + 6 else state[:SHORT + 6] + "…"
+    return state if len(state) <= SHORT else state[:SHORT] + "…"
 
 
-def tracked(rec: dict) -> set:
-    return set(rec.get("baseline") or {}) | set(rec.get("watched") or []) | set(rec.get("acknowledged") or {})
+def compared(rec: dict, states: dict, sources: dict) -> list:
+    """The watched targets this check really compared (review W5 M4): a file that was
+    snapshotted, or a program target whose source was ok at the baseline and now."""
+    rsrc = rec.get("sources") or {}
+    out = []
+    for t in rec.get("watched") or []:
+        if not isinstance(t, str):
+            continue
+        src = source_of(t)
+        if src is None:
+            if t in states:
+                out.append(t)
+        elif rsrc.get(src) == "ok" and sources.get(src) == "ok":
+            out.append(t)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -587,22 +617,3 @@ def save(L, key: str, rec: dict) -> str:
     finally:
         os.umask(old)
     return final
-
-
-def prune(L, now: float, age_days: int = 30) -> None:
-    """Delete records (and crash tmp files) older than age_days. Never raises."""
-    try:
-        d = record_dir(L.ledger_dir())
-        if L._check_dir(d):
-            return
-        cutoff = now - age_days * 86400
-        for name in os.listdir(d):
-            p = os.path.join(d, name)
-            try:
-                st = os.lstat(p)
-            except OSError:
-                continue
-            if stat.S_ISREG(st.st_mode) and st.st_mtime < cutoff and (name.endswith(".json") or ".tmp." in name):
-                os.unlink(p)
-    except Exception:  # noqa: BLE001 - best effort
-        return

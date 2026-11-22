@@ -13,6 +13,7 @@ d=$(dirname "$0")
 n=$(basename "$0")
 key="$n.$1"
 [ -f "$d/$key.out" ] || key="$n"
+[ -f "$d/$key.sleep" ] && sleep "$(cat "$d/$key.sleep")"
 [ -f "$d/$key.out" ] && cat "$d/$key.out"
 [ -f "$d/$key.err" ] && cat "$d/$key.err" >&2
 rc=0
@@ -76,6 +77,7 @@ def set_docker(d, containers):
     _rm(d, "docker.ps.rc")
     _rm(d, "docker.ps.err")
     _rm(d, "docker.inspect.rc")
+    _rm(d, "docker.inspect.err")
     _w(d, "docker.ps.out", "".join(DOCKER_ID % ((c[0],) * 32) + "\n" for c in containers))
     _w(d, "docker.inspect.out", "".join("%s|/%s|%s|%s\n" % (DOCKER_ID % ((n,) * 32), name, pol, st)
                                         for n, name, pol, st in containers))
@@ -85,6 +87,16 @@ def docker_down(d):
     _w(d, "docker.ps.out", "")
     _w(d, "docker.ps.err", "Cannot connect to the Docker daemon\n")
     _w(d, "docker.ps.rc", "1")
+
+
+def set_sleep(d, key, seconds):
+    _w(d, key + ".sleep", str(seconds))
+
+
+def docker_inspect_one_gone(d):
+    """inspect exits 1 with "No such object" for one id, printing the others."""
+    _w(d, "docker.inspect.err", "Error: No such object: %s\n" % ("ee" * 32))
+    _w(d, "docker.inspect.rc", "1")
 
 
 def set_alf(d, text):
