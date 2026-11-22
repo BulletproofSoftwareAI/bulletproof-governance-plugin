@@ -565,6 +565,86 @@ def _classify(tool: str, inp: dict, cwd):
         return [], "%s: %s" % (exc.__class__.__name__, str(exc)[:200])
 
 
+# ---------------------------------------------------------------------------
+# Actual-change check (spec §20.4-§20.7, W5-1)
+# ---------------------------------------------------------------------------
+
+F = None   # change_impact_fingerprint, imported lazily
+FP_PROBLEM = "changed with no ledger entry"
+FP_ERROR = "actual-change check error"
+FP_UNREADABLE = "actual-change record unreadable"
+
+
+def _import_fingerprint():
+    global F
+    if F is None:
+        import change_impact_fingerprint as mod
+        F = mod
+    return F
+
+
+def _fp_env():
+    return _import_fingerprint().Env(CTX.home, CTX.test_mode)
+
+
+def _fingerprint_point(key: str, payload: dict, targets: list, row: dict) -> None:
+    """At every HIGH-class point: the first one saves the baseline, later ones add their
+    watched targets. Never denies; a failure is a shadow row (§20.5)."""
+    try:
+        _import_fingerprint()
+        env = _fp_env()
+        with L.lock(key, timeout=APP_LOCK_TIMEOUT):
+            rec, err = F.load(L, key)
+            if err:
+                raise F.FingerprintError(err)
+            if rec is None:
+                rec = F.take_baseline(env, key, payload.get("cwd"), _now_iso(), targets)
+                F.save(L, key, rec)
+            elif F.add_point(env, rec, targets, payload.get("cwd")):
+                F.save(L, key, rec)
+    except Exception as exc:  # noqa: BLE001 - LockTimeout included; never blocks the call
+        log_row(row, "fingerprint_error", detail_head=_mask("%s: %s" % (exc.__class__.__name__, exc))[:200])
+
+
+def _fp_record_path(key: str) -> str:
+    return os.path.join(isolation_guard(CTX.home), ".claude", "state", "impact-ledgers", "fingerprints",
+                        key + ".json")
+
+
+def _fingerprint_check(key: str, lg, row: dict) -> list:
+    """Stop items for changed targets no ledger entry covers (§20.6). A covered change is
+    acknowledged. A check error is one item (it blocks once per chain, never passes)."""
+    items = []
+    if not os.path.lexists(_fp_record_path(key)):
+        return items
+    try:
+        _import_fingerprint()
+        env = _fp_env()
+        with L.lock(key, timeout=APP_LOCK_TIMEOUT):
+            rec, err = F.load(L, key)
+            if err:
+                items.append(("actual-change", None, None, FP_UNREADABLE + ": " + str(err)))
+                return items
+            if rec is None:
+                return items
+            states, sources, _tr = F.snapshot(env, rec)
+            now = _now_iso()
+            uncovered = []
+            for t, before, after in F.changes(rec, states, sources):
+                e = L.change_covering_entry(lg, t)
+                if e is not None:
+                    F.acknowledge(rec, t, after, e.get("id"), now)
+                    continue
+                uncovered.append(t)
+                items.append((t, None, None, FP_PROBLEM + ": " + F.short(before) + " → " + F.short(after)))
+            rec["last_check"] = {"at": now, "changed": len(uncovered), "uncovered": uncovered}
+            F.save(L, key, rec)
+    except Exception as exc:  # noqa: BLE001
+        log_row(row, "fingerprint_error", detail_head=_mask("%s: %s" % (exc.__class__.__name__, exc))[:200])
+        items.append(("actual-change", None, None, FP_ERROR + " (" + exc.__class__.__name__ + ")"))
+    return items
+
+
 def run_pre(raw: str) -> None:
     try:
         payload = json.loads(raw) if raw.strip() else None
@@ -617,6 +697,7 @@ def run_pre(raw: str) -> None:
     if level == "broad":
         log_row(row, "broad_logged")
         return
+    _fingerprint_point(key, payload, all_targets, row)
     mode, source = current_mode()
     row["mode"], row["mode_source"] = mode, source
     if level == "tamper":
@@ -1398,6 +1479,12 @@ REPAIRS = (
     ("dependents search not evidenced", "L update --session {k} --entry {e} --searched '<exact command>' "
                                         "--search-summary '<what you found>'  (works on a closed entry), or "
                                         "L close --session {k} --entry {e} --superseded-by E<m>"),
+    (FP_PROBLEM, "L add --session {k} --target '{e}' --change '<what changed and why>' --searched '<exact command>' "
+                 "--search-summary '<what you found>' --dep '<dependent>' (or --none-reason '<why nothing depends "
+                 "on it>'), or put it back as it was"),
+    (FP_UNREADABLE, "L repair --session {k}  (sets the unreadable record aside; the next HIGH-class point takes a "
+                    "new baseline)"),
+    (FP_ERROR, "end the turn again: a failed actual-change check blocks once per turn, then passes"),
     ("dependents search unverifiable", "end the turn again: an unreadable transcript blocks once, then passes"),
     ("evidence unverifiable", "end the turn again: an unreadable transcript blocks once, then passes"),
 )
@@ -1518,7 +1605,7 @@ def run_stop(raw: str) -> None:
     # R5-T3 (spec §19.3): no process-env skip. A project settings env block reaches hooks
     # (V-7), so CLAUDE_CODE_ENTRYPOINT / *_SKIP_HEADLESS are never read here. Headless
     # agents that run under another account are excluded by the managed command's uid guard.
-    if not os.path.lexists(path):
+    if not os.path.lexists(path) and not os.path.lexists(_fp_record_path(key)):
         emit_stop_pass()  # fast path: nothing imported, the transcript is never opened
         return
     _import_ledger()
@@ -1547,6 +1634,7 @@ def run_stop(raw: str) -> None:
             items += ledger_problems(lg, applied)
         except Exception as exc:  # noqa: BLE001 - R2-3: a check error blocks (once per chain), never passes
             items.append(("ledger", None, None, "ledger check error (%s)" % exc.__class__.__name__))
+    items += _fingerprint_check(key, None if err else lg, row)
     needs_tx = lg is not None and _needs_transcript(lg, applied)
     tx = None
     unverifiable = []
@@ -1671,10 +1759,35 @@ def _ledger_items(key: str, lg: dict, now, cur: str) -> list:
     return out
 
 
+def _fp_denial_state(key: str, row: dict, when, cache: dict):
+    """("clean" | "changed" | None, checked_at) for one denial row (§20.7). None unless every
+    denied target is fingerprinted in the session's record and a Stop check ran after the denial."""
+    try:
+        if key not in cache:
+            _import_fingerprint()
+            rec, err = F.load(L, key)
+            cache[key] = rec if err is None else None
+        rec = cache[key]
+        if not rec or not isinstance(rec.get("last_check"), dict) or when is None:
+            return None, None
+        checked = L.parse_iso(rec["last_check"].get("at"))
+        if checked is None or checked < when:
+            return None, None
+        shas = row.get("target_sha12") if isinstance(row.get("target_sha12"), list) else []
+        tracked = {_sha12(t) for t in F.tracked(rec)}
+        if not shas or not all(isinstance(x, str) and x in tracked for x in shas):
+            return None, None
+        unc = {_sha12(t) for t in rec["last_check"].get("uncovered") or [] if isinstance(t, str)}
+        return ("changed" if any(x in unc for x in shas) else "clean"), checked
+    except Exception:  # noqa: BLE001 - SessionStart fails open: the old line is kept
+        return None, None
+
+
 def _denial_items(ledgers: dict, now, cur: str):
     """M-1 cross-check plus the R4-NF 24 h H-UNCLASSIFIABLE count."""
     import datetime
     items, seen = [], set()
+    fp_cache = {}
     unclass_n, unclass_classes = 0, set()
     day_ago = now - datetime.timedelta(hours=24)
     for row in L.iter_shadow_rows(days=SS_DENIAL_DAYS, max_rows=SS_DENIAL_ROWS, needle=b'"denied"'):
@@ -1712,6 +1825,14 @@ def _denial_items(ledgers: dict, now, cur: str):
                 break
         if not followed:
             tag = " (this session)" if key == cur else ""
+            fp_state, checked = _fp_denial_state(key, row, when, fp_cache)
+            if fp_state == "clean":
+                continue    # §20.7: the actual-change check saw no unledgered change to these targets
+            if fp_state == "changed":
+                items.append((2, key, "denied %s in %s %s ago — CHANGED with no ledger entry (actual-change check "
+                                      "%s ago)%s" % (", ".join(_mask(t) for t in masked) or "?", key[:8],
+                                                     _age(when, now), _age(checked, now), tag)))
+                continue
             items.append((2, key, "denied %s in %s %s ago — no ledger entry followed (was the change made another "
                                   "way?)%s" % (", ".join(_mask(t) for t in masked) or "?", key[:8], _age(when, now),
                                                tag)))

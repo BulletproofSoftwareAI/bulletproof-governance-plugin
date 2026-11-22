@@ -17,7 +17,7 @@ from _harness import GOV_DIR, check, eq, run_cases  # noqa: E402
 import _gate_helpers as G  # noqa: E402
 from test_gate_stop import block_reason, is_pass, stop, ts, user, write_tx  # noqa: E402
 
-FNS = ("ledger_problems", "transcript_problems", "unverifiable_items")
+FNS = ("ledger_problems", "transcript_problems", "unverifiable_items", "_fingerprint_check")
 
 
 def _leading_text(node, consts):

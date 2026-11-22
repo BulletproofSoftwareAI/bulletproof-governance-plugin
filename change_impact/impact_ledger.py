@@ -219,6 +219,18 @@ def ledger_path(key: str) -> str:
     return os.path.join(ledger_dir(), key + ".json")
 
 
+FINGERPRINT_SUBDIR = "fingerprints"
+FINGERPRINT_SCHEMA = "change-impact-fingerprint/v1"
+
+
+def fingerprint_dir() -> str:
+    return os.path.join(ledger_dir(), FINGERPRINT_SUBDIR)
+
+
+def fingerprint_path(key: str) -> str:
+    return os.path.join(fingerprint_dir(), key + ".json")
+
+
 def lock_path(key: str) -> str:
     return os.path.join(ledger_dir(), key + ".lock")
 
@@ -1388,6 +1400,29 @@ def covered(lg, target: str, now=None) -> bool:
     return covering_entry(lg, target, now) is not None
 
 
+def change_covering_entry(lg, target: str, now=None):
+    """The entry that covers a change the actual-change check found (spec §20.6): valid, not
+    abandoned, created within the TTL, status open OR closed (closing after the dependents are
+    verified is the normal end of a change), with a target pattern that matches."""
+    if not isinstance(lg, dict):
+        return None
+    now = now or now_utc()
+    t = (target or "").lower()
+    for e in lg.get("entries") or []:
+        if not isinstance(e, dict) or e.get("status") not in ("open", "closed"):
+            continue
+        created = parse_iso(e.get("created_at"))
+        if created is None or (now - created).total_seconds() > TTL_SECONDS:
+            continue
+        pats = e.get("targets")
+        if not isinstance(pats, list):
+            continue
+        if any(isinstance(p, str) and fnmatch.fnmatchcase(t, p.lower()) for p in pats) \
+                and validate_entry(e, now=now) == []:
+            return e
+    return None
+
+
 def coverage_reason(lg, target: str, now=None) -> str:
     if not isinstance(lg, dict):
         return "no ledger exists for this session"
@@ -1465,6 +1500,18 @@ def prune(rng=None, force: bool = False, now=None) -> list:
                 if lg is not None and err is None and not has_open_problems(lg):
                     os.unlink(p)
                     deleted.append(name)
+        fd = fingerprint_dir()
+        if not _check_dir(fd):
+            for name in os.listdir(fd):
+                p = os.path.join(fd, name)
+                try:
+                    st = os.lstat(p)
+                except OSError:
+                    continue
+                if stat.S_ISREG(st.st_mode) and st.st_mtime < cutoff and (
+                        name.endswith(".json") or ".corrupt-" in name or ".tmp." in name):
+                    os.unlink(p)
+                    deleted.append(os.path.join(FINGERPRINT_SUBDIR, name))
     except Exception:  # noqa: BLE001 - pruning is best effort
         return deleted
     return deleted
@@ -2202,12 +2249,48 @@ def _cmd_check(a) -> list:
     raise _Exit(EXIT_NOT_COVERED, ["NOT COVERED: %s — %s" % (M(t), M(reason))])
 
 
+def _fingerprint_readable(p: str) -> bool:
+    data, _why = read_nofollow(p, 4 * 1024 * 1024)
+    if data is None:
+        return False
+    try:
+        rec = json.loads(data.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return False
+    return (isinstance(rec, dict) and rec.get("schema") == FINGERPRINT_SCHEMA
+            and all(isinstance(rec.get(k), dict) for k in ("baseline", "sources", "acknowledged"))
+            and all(isinstance(rec.get(k), list) for k in ("dirs", "watched")))
+
+
+def repair_fingerprint(key: str):
+    """Set an unreadable actual-change record aside (spec §20.6). (moved_to or None, refusal or None).
+    A readable record is never touched: only the gate writes it."""
+    if not valid_key(key) or _check_dir(ledger_dir()) or _check_dir(fingerprint_dir()):
+        return None, None
+    p = fingerprint_path(key)
+    if not os.path.lexists(p):
+        return None, None
+    if not os.path.islink(p) and _fingerprint_readable(p):
+        return None, None
+    dst = "%s.corrupt-%s" % (p, now_utc().strftime("%Y%m%dT%H%M%SZ"))
+    os.rename(p, dst)
+    return dst, None
+
+
 def _cmd_repair(a) -> list:
     removed, refusal = fix_lock(a.session) if valid_key(a.session) else (False, None)
     if refusal:
         raise _Exit(EXIT_CORRUPT, [refusal])
     with lock(a.session, CLI_LOCK_TIMEOUT):
+        fp_moved, _r = repair_fingerprint(a.session)
         code, msg = repair(a.session)
+    if fp_moved:
+        fp_msg = ("Moved the unreadable actual-change record to %s. The next HIGH-class point takes a new "
+                  "baseline." % fp_moved)
+        if code == EXIT_INVALID:
+            return [fp_msg]
+        if code == 0:
+            return [fp_msg, msg]
     if removed:
         note = "Removed the non-regular lock file %s (a symlink is never followed)." % lock_path(a.session)
         if code == EXIT_INVALID and "loads and validates" in msg:
