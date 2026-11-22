@@ -323,6 +323,33 @@ def case_alf_one_probe_failing_is_unavailable_not_a_new_hash():
     eq(changed(env, rec), {"firewall:local:unavailable": ("ok", "unavailable")}, "no half-read hash")
 
 
+def case_compared_excludes_targets_the_source_cannot_report():
+    env, _h, stub, _r = setup()
+    unseen = ["launchd:local:com.example.daemon", "cron:local:root", "docker:local:system-prune",
+              "firewall:local:csf"]
+    rec = F.take_baseline(env, KEY, None, G.iso(G.now_dt()), targets=unseen + ["launchd:local:com.alice.job"])
+    states, sources, _t = F.snapshot(env, rec)
+    eq(F.compared(rec, states, sources), ["launchd:local:com.alice.job"], "absent at both points is not compared")
+
+
+def case_watched_skip_list_label_is_fingerprinted():
+    env, _h, stub, _r = setup()
+    rec = F.take_baseline(env, KEY, None, G.iso(G.now_dt()), targets=["launchd:local:com.apple.finder"])
+    eq(rec["baseline"].get("launchd:local:com.apple.finder"), "loaded", "a watched com.apple.* label is read")
+    S.set_launchd(stub, ["com.alice.job"])
+    check("launchd:local:com.apple.finder" in changed(env, rec), "and its bootout is a change")
+
+
+def case_target_added_while_its_source_was_down_is_never_compared():
+    env, _h, stub, rec = setup()
+    S.docker_down(stub)
+    F.add_point(env, rec, ["docker:local:web"], None)
+    eq(rec.get("unseen"), ["docker:local:web"])
+    S.set_docker(stub, [(1, "web", "no", "running")])
+    states, sources, _t = F.snapshot(env, rec)
+    check("docker:local:web" not in F.compared(rec, states, sources), "unseen at its add point")
+
+
 def case_alf_change():
     env, _h, stub, rec = setup()
     S.set_alf(stub, "Firewall is disabled. (State = 0)\n")
