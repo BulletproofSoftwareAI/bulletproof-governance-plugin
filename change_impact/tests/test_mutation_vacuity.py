@@ -106,8 +106,10 @@ def parallel_suites() -> List[str]:
 # imports; test_py39 scans every *.py and the harness runs every suite.
 _STEMS = {"change_impact_classifier.py": "change_impact_classifier", "change_impact_gate.py": "change_impact_gate",
           "impact_ledger.py": "impact_ledger", "build_settings_candidate.py": "build_settings_candidate",
+          "change_impact_fingerprint.py": "change_impact_fingerprint", "change_impact_probe.py": "change_impact_probe",
           "shadow_replay.py": "shadow_replay", "docs/spec.md": "spec.md", "tests/_root_scripts.py": "_root_scripts"}
-_IMPORTS = {"change_impact_gate": {"change_impact_classifier", "impact_ledger"},
+_IMPORTS = {"change_impact_gate": {"change_impact_classifier", "impact_ledger", "change_impact_fingerprint"},
+            "change_impact_fingerprint": {"change_impact_probe"},
             "shadow_replay": {"change_impact_classifier", "change_impact_gate", "impact_ledger"}}
 _HELPERS = ("_gate_helpers", "_root_scripts")
 _ALWAYS = ("test_py39",)
@@ -238,6 +240,8 @@ RS = "tests/_root_scripts.py"
 CL = "change_impact_classifier.py"
 GT = "change_impact_gate.py"
 LD = "impact_ledger.py"
+FP = "change_impact_fingerprint.py"
+PR = "change_impact_probe.py"
 BC = "build_settings_candidate.py"
 SPEC = "docs/spec.md"
 HN = "tests/_harness.py"
@@ -631,8 +635,9 @@ def logic_mutants() -> List[Mutant]:
     add("M-ED-ORACLE", "the emergency-doc checker accepts every command", "§16b R4-A1 (test oracle)",
         prepend("tests/test_emergency_docs.py", "check_command", "return [], []"))
     add("M-X-RAISE", "an internal error escapes classify() instead of failing closed / open", "§16 H-8",
-        Sub(CL, "    except Exception as exc:  # noqa: BLE001 - fail closed only with a HIGH keyword\n",
-            "    except Exception as exc:  # noqa: BLE001 - fail closed only with a HIGH keyword\n        raise\n"))
+        Sub(CL, "    except Exception as exc:  # noqa: BLE001 - fail closed with a HIGH keyword, or a Bash parser bound\n",
+            "    except Exception as exc:  # noqa: BLE001 - fail closed with a HIGH keyword, or a Bash parser bound\n"
+                "        raise\n"))
 
     # --- the test harness's own rule (Gemini 4a-5) -----------------------------------
     # M-HS1 (Gemini 4a-5, a harness skip rule) is retired with the rest of tests/_harness.py:
@@ -814,6 +819,56 @@ def logic_mutants() -> List[Mutant]:
         Sub(CL, "and \"'\" not in P.c[a:b]:\n", ":\n"))
     add("M-FP3S-DQ", "a spliced double-quoted -c word is read as python", "FP-3",
         Sub(CL, "elif q == '\"' and '\"' not in P.c[a:b]:\n", "elif q == '\"':\n"))
+
+    # --- Revision 6 / W5: the actual-change check (#1) and the probe exception (L-2X) -------------
+    add("M-W5-1a", "the Stop actual-change check is skipped", "§20.10", stub(GT, "_fingerprint_check", "[]"))
+    add("M-W5-1b", "every actual change counts as covered", "§20.10",
+        stub(LD, "change_covering_entry", "{\"id\": \"E0\"}"))
+    add("M-W5-1c", "closed entries do not cover an actual change", "§20.10",
+        Sub(LD, 'e.get("status") not in ("open", "closed")', 'e.get("status") not in ("open",)'))
+    add("M-W5-1d", "the acknowledged state is ignored", "§20.10",
+        Sub(FP, 'if isinstance(a, dict) and isinstance(a.get("state"), str):\n            before = a["state"]',
+            'if False:\n            before = a["state"]'))
+    add("M-W5-1e", "a BROAD call takes the baseline too", "§20.10",
+        Sub(GT, '    if level == "broad":\n        log_row(row, "broad_logged")\n        return\n    _fingerprint_point(',
+            '    if level == "broad":\n        _fingerprint_point(key, payload, all_targets, row)\n'
+            '        log_row(row, "broad_logged")\n        return\n    _fingerprint_point('))
+    add("M-W5-1f", "the settings permissions key is kept", "§20.10",
+        Sub(FP, '    obj.pop("permissions", None)\n', '    pass\n'))
+    add("M-W5-1g", "an expired entry covers an actual change", "§20.6",
+        Sub(LD, "not in (\"open\", \"closed\"):\n            continue\n        created = parse_iso(e.get(\"created_at\"))\n"
+                "        if created is None or (now - created).total_seconds() > TTL_SECONDS:\n",
+            "not in (\"open\", \"closed\"):\n            continue\n        created = parse_iso(e.get(\"created_at\"))\n"
+            "        if created is None:\n"))
+    add("M-W5-1h", "docker change rule reversed", "§20.4",
+        Sub(FP, 'return b_state == "running" and a_state != "running"',
+            'return a_state == "running" and b_state != "running"'))
+    add("M-W5-1i", "macOS-managed launchd labels are fingerprinted", "§20.4",
+        stub(FP, "_launchd_skip", "False"))
+    add("M-W5-1j", "SessionStart keeps a denial the check cleared", "§20.7",
+        Sub(GT, 'if fp_state == "clean":\n                continue', 'if False:\n                continue'))
+    add("M-W5-1k", "a source lost after the baseline is not a change", "§20.4",
+        Sub(FP, '                out.append((t, "ok", "unavailable"))', '                pass'))
+    add("M-W5-1l", "an actual-change check error passes", "§20.6",
+        Sub(GT, '        items.append(("actual-change", None, None, FP_ERROR + " (" + exc.__class__.__name__ + ")"))',
+            '        pass'))
+    add("M-W5-1m", "an unreadable record passes", "§20.6",
+        Sub(GT, '                items.append(("actual-change", None, None, FP_UNREADABLE + ": " + str(err)))',
+            '                pass'))
+    add("M-W5-1n", "Stop fast path ignores the record", "§20.6",
+        Sub(GT, "if not os.path.lexists(path) and not os.path.lexists(_fp_record_path(key)):",
+            "if not os.path.lexists(path):"))
+    add("M-W5-L2Xa", "probe runs with shell=True", "§20.3", Sub(PR, "shell=False", "shell=True"))
+    add("M-W5-L2Xb", "probe table gains a shell", "§20.3",
+        Sub(PR, '    "crontab": ["/usr/bin/crontab", "-l"],\n',
+            '    "crontab": ["/usr/bin/crontab", "-l"],\n    "x": ["/bin/sh", "-c", "x"],\n'))
+    add("M-W5-L2Xc", "probe gains a second subprocess call", "§20.3",
+        Sub(PR, "    except Exception:  # noqa: BLE001 - a probe never raises",
+            "        subprocess.call(argv)\n    except Exception:  # noqa: BLE001 - a probe never raises"))
+    add("M-W5-L2Xd", "the test-probe dir is honoured outside test mode", "§20.3",
+        Sub(PR, "    if test_mode:\n        d = os.environ.get(TEST_PROBE_VAR)", "    if True:\n        d = os.environ.get(TEST_PROBE_VAR)"))
+    add("M-W5-L2Xe", "test mode without the stub dir runs the real binary", "§20.3",
+        Sub(PR, '        return ""   # a test run never runs the real binaries', '        return path'))
     return M
 
 
