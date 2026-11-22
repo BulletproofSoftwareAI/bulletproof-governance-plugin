@@ -217,6 +217,8 @@ def manifest_paths() -> List[str]:
         "change_impact/change_impact_gate.py",
         "change_impact/impact_ledger.py",
         "change_impact/change_impact_classifier.py",
+        "change_impact/change_impact_fingerprint.py",
+        "change_impact/change_impact_probe.py",
         "change_impact/build_settings_candidate.py",
         "change_impact/smoke.py",
         "scripts/change-impact-ctl.sh",

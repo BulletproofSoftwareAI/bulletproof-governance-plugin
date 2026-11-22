@@ -210,6 +210,19 @@ def case_unreadable_record_blocks_and_repair_clears_it():
     check(is_pass(r), r.stdout + r.stderr)
 
 
+def case_check_error_blocks_once_never_passes():
+    home, _stub, env = world()
+    high_point(home, env)
+    rec = record(home)
+    rec["baseline"]["cron:local:self"] = 5          # a record that loads but breaks the comparison
+    with open(record_path(home), "w") as fh:
+        json.dump(rec, fh)
+    reason = block_reason(stop(home, tx(home), env_extra=env))
+    check("actual-change check error" in reason and "end the turn again" in reason, reason)
+    r = stop(home, tx(home, [feedback(reason)]), active=True, env_extra=env)
+    check(is_pass(r), "once per chain: " + r.stdout)
+
+
 def case_repair_never_touches_a_readable_record():
     home, _stub, env = world()
     high_point(home, env)

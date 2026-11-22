@@ -48,17 +48,19 @@ OWNER_UID=501
 # which the static tests require; everywhere else they go through these two names.
 BSC=build_settings_candidate
 SMK=smoke
-MANIFEST="change_impact/change_impact_gate.py change_impact/impact_ledger.py change_impact/change_impact_classifier.py change_impact/$BSC.py change_impact/$SMK.py scripts/change-impact-ctl.sh"
-GATE_FILES="change_impact_gate.py impact_ledger.py change_impact_classifier.py"
+MANIFEST="change_impact/change_impact_gate.py change_impact/impact_ledger.py change_impact/change_impact_classifier.py change_impact/change_impact_fingerprint.py change_impact/change_impact_probe.py change_impact/$BSC.py change_impact/$SMK.py scripts/change-impact-ctl.sh"
+GATE_FILES="change_impact_gate.py impact_ledger.py change_impact_classifier.py change_impact_fingerprint.py change_impact_probe.py"
 # CISO L1: sha256 of every manifest file at this commit, checked after staging, so the staged
 # bytes do not rest on git SHA-1 alone. Generated with the installer (splice.py).
 MANIFEST_SHA256="
-change_impact/change_impact_gate.py acb0264255573d046bb287c79a7c49526358260da1a1b0d35a71918ecbd66d9d
-change_impact/impact_ledger.py dbad04a159ef9c671938813879852938bc0db09865c431cf478b92a7d72b8985
+change_impact/change_impact_gate.py daff88bd1b465873bdf0cc15a875d3ea331f491322e8782b56865de61df5050c
+change_impact/impact_ledger.py 48a8dfd5dddd80723262600f3d21a3400789758ccd191d517f0329ad06fb60b1
 change_impact/change_impact_classifier.py 7853f769886310ca640ad27788c9958d2fd4b081212a6b44b77100741be931fe
+change_impact/change_impact_fingerprint.py 289cc8c69b7acbc9d596c1b1fe5c1e17ebaf65dfb654c2f13826c1c39992f18d
+change_impact/change_impact_probe.py f6eff3e127a0c0c9be7d5d991bb3d72f7c7c4bd1735953f48caac00bab8841a8
 change_impact/$BSC.py 8935de4ced2316df5f937310e5feab5b69a919d90c2244a1d841a018837e33f8
 change_impact/$SMK.py abf2ee38cf4432cda2a8bfab60e8be613074537c6d25120d13855690488abbd1
-scripts/change-impact-ctl.sh 7cda08476c43b9c96195b6d6fd5fe1a15f3e0bb5485f2fdf0dba196936275c6c
+scripts/change-impact-ctl.sh 8e82125fd67fae6ebda6941bfc2733553698909b6371c36b52f4f4360384f71e
 "
 # CISO M1: the shared modules the gate imports, copied in step 6 from $GOV (or, for --check
 # only, --shared-dir). The pins are the sha256 of this repo's shipped copies,
@@ -1638,7 +1640,7 @@ if [ "$MODE" = check ]; then
   # probed with the launcher flags.
   $PY -c "$PYCACHEBUILD_PY" build "$R/pycache" "$OWN_UID" "$OWN_UID" "$R" || refuse "pyc dry run: build failed"
   /bin/chmod -R a-w "$R/pycache"
-  $PY -c "$PYCACHEBUILD_PY" verify "$R/pycache" "$OWN_UID" "$R/change_impact_classifier.py" "$R/impact_ledger.py" "$R/stop_chain.py" "$R/text_masking.py" || refuse "pyc dry run: verify failed"
+  $PY -c "$PYCACHEBUILD_PY" verify "$R/pycache" "$OWN_UID" "$R/change_impact_classifier.py" "$R/impact_ledger.py" "$R/change_impact_fingerprint.py" "$R/change_impact_probe.py" "$R/stop_chain.py" "$R/text_masking.py" || refuse "pyc dry run: verify failed"
   RC=0
   /usr/bin/sudo -u alice /usr/bin/env -i HOME=/Users/alice PATH=/usr/bin:/bin /usr/bin/python3 -I "$R/smoke.py" --pyc-probe "$R" --prefix "$R/pycache" || RC=$?
   case "$RC" in
@@ -1684,7 +1686,7 @@ fi
 
 # ---- Step 10: VERIFY ----
 echo "=== VERIFY ==="
-$PY -c "$STATCHECK_PY" "$GOV/change_impact_gate.py:644" "$GOV/impact_ledger.py:644" "$GOV/change_impact_classifier.py:644" "$LIB/change-impact-ctl.sh:755" "$SETTINGS:644" || fail "VERIFY (a) installed files"
+$PY -c "$STATCHECK_PY" "$GOV/change_impact_gate.py:644" "$GOV/impact_ledger.py:644" "$GOV/change_impact_classifier.py:644" "$GOV/change_impact_fingerprint.py:644" "$GOV/change_impact_probe.py:644" "$LIB/change-impact-ctl.sh:755" "$SETTINGS:644" || fail "VERIFY (a) installed files"
 for F in $GATE_FILES; do
   /usr/bin/cmp "$R/$F" "$GOV/$F" || fail "VERIFY (b) $F differs from the staged copy"
   echo "PASS bytes $GOV/$F"
@@ -1692,7 +1694,7 @@ done
 /usr/bin/cmp "$R/change-impact-ctl.sh" "$LIB/change-impact-ctl.sh" || fail "VERIFY (b) change-impact-ctl.sh differs"
 $PY -c "$VALIDATOR_PY" "$R/settings.live.json" "$SETTINGS" || fail "VERIFY (c) installed settings entries"
 echo "PASS settings: three exact entries, nothing else changed"
-$PY -c "$PYCACHEBUILD_PY" verify "$LIB/pycache" 0 "$GOV/change_impact_classifier.py" "$GOV/impact_ledger.py" "$GOV/stop_chain.py" "$GOV/text_masking.py" || fail "VERIFY (f) precompiled pycs"
+$PY -c "$PYCACHEBUILD_PY" verify "$LIB/pycache" 0 "$GOV/change_impact_classifier.py" "$GOV/impact_ledger.py" "$GOV/change_impact_fingerprint.py" "$GOV/change_impact_probe.py" "$GOV/stop_chain.py" "$GOV/text_masking.py" || fail "VERIFY (f) precompiled pycs"
 RC=0
 /usr/bin/sudo -u alice /usr/bin/env -i HOME=/Users/alice PATH=/usr/bin:/bin /usr/bin/python3 -I "$R/smoke.py" --pyc-probe "$GOV" --prefix "$LIB/pycache" || RC=$?
 case "$RC" in

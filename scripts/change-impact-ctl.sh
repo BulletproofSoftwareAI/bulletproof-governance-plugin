@@ -23,7 +23,7 @@ GOV=/Users/alice/.claude/scripts/governance
 LIB=/usr/local/governance-lib
 SETTINGS="/Library/Application Support/ClaudeCode/managed-settings.json"
 SENTINEL="$LIB/change-impact-gate.mode"
-GATE_FILES="change_impact_gate.py impact_ledger.py change_impact_classifier.py"
+GATE_FILES="change_impact_gate.py impact_ledger.py change_impact_classifier.py change_impact_fingerprint.py change_impact_probe.py"
 
 SAFEIO_PY='
 # BEGIN SAFEIO
@@ -792,7 +792,8 @@ try:
 except (SafeIOError, ValueError, AttributeError, TypeError) as exc:
     print("HOOKS: unreadable settings (%s)" % exc)
 bad = []
-for p in [os.path.join(gov, f) for f in ("change_impact_gate.py", "impact_ledger.py", "change_impact_classifier.py")] \
+for p in [os.path.join(gov, f) for f in ("change_impact_gate.py", "impact_ledger.py", "change_impact_classifier.py",
+                                               "change_impact_fingerprint.py", "change_impact_probe.py")] \
         + [os.path.join(lib, "change-impact-ctl.sh"), settings_path, sentinel]:
     try:
         st = os.lstat(p)
@@ -807,7 +808,8 @@ print("OWNERS: ok" if not bad else "OWNERS: " + " ".join(bad))
 import importlib.util
 current, stale = 0, []
 sys.pycache_prefix = os.path.join(lib, "pycache")
-for m in ("change_impact_classifier", "impact_ledger", "stop_chain", "text_masking"):
+for m in ("change_impact_classifier", "impact_ledger", "change_impact_fingerprint", "change_impact_probe", "stop_chain",
+          "text_masking"):
     src = os.path.join(gov, m + ".py")
     pyc = importlib.util.cache_from_source(src)
     try:
@@ -824,7 +826,7 @@ for m in ("change_impact_classifier", "impact_ledger", "stop_chain", "text_maski
         current += 1
     else:
         stale.append(m)
-print("PYCACHE: %d/4 current in %s (root-owned, matches source)%s" % (current, sys.pycache_prefix, "; missing or stale: " + " ".join(stale) if stale else ""))
+print("PYCACHE: %d/6 current in %s (root-owned, matches source)%s" % (current, sys.pycache_prefix, "; missing or stale: " + " ".join(stale) if stale else ""))
 '
 
 PATHCHECK_PY='
@@ -889,7 +891,7 @@ case "${1:-}" in
       $PY -c "$SAFEIO_PY$SAFEOP_PY" unlink 0 "$GOV/$F" || { echo "Could not remove $GOV/$F (the hooks are already removed)." >&2; exit 1; }
     done
     # The gate-owned pycs only; the V-7b cache and the stop_chain / text_masking pycs are shared.
-    /bin/rm -f "$LIB/pycache$GOV/change_impact_classifier".*.pyc "$LIB/pycache$GOV/impact_ledger".*.pyc
+    /bin/rm -f "$LIB/pycache$GOV/change_impact_classifier".*.pyc "$LIB/pycache$GOV/impact_ledger".*.pyc "$LIB/pycache$GOV/change_impact_fingerprint".*.pyc "$LIB/pycache$GOV/change_impact_probe".*.pyc
     /bin/rm -f "$SENTINEL"
     echo "REVERTED — change-impact hooks removed; ledgers and shadow logs kept under ~/.claude/state/."
     N=$(/usr/bin/grep -c change_impact_gate "$SETTINGS" || true)
