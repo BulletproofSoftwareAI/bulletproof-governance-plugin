@@ -913,6 +913,11 @@ for c in ["cat ~/.ssh/authorized_keys", "cp ~/.ssh/config /private/tmp/claude-50
 bash("t4_mvrm_neg", "sed -i s/a/b/ docker-compose.yml", "broad", "B-FILE-CONFIG")
 bash("t4_mvrm_neg", "echo x >> ~/.zshrc", "broad", "B-FILE-CONFIG")
 
+# W5 review round 1: LOW 12 and 13
+nothigh("git push origin :")
+nothigh("rg '\\.drop\\(' app/mongo/")
+hi("/usr/local/bin/mongosh --eval 'db.dropDatabase()'", "H-MONGO-DROP", ["tool:local:mongo-drop"])
+
 # H-NETBIRD
 hi("netbird down", "H-NETBIRD", ["netbird:local:down"])
 hi("ssh workstation-2 'sudo netbird service stop'", "H-NETBIRD", ["netbird:workstation-2:service stop"])

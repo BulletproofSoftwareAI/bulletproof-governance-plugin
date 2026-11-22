@@ -15,6 +15,8 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _harness import GOV_DIR, check, eq, run_cases  # noqa: E402
 
+sys.path.insert(0, GOV_DIR)
+
 PROBE = os.path.join(GOV_DIR, "change_impact_probe.py")
 ALLOWED_HEADS = {"/bin/launchctl", "/usr/bin/crontab", "<docker>",
                  "/usr/libexec/ApplicationFirewall/socketfilterfw"}
@@ -69,6 +71,21 @@ def case_exactly_one_subprocess_call():
     eq([_dotted(c.func) for c in calls], ["subprocess.run"], "one subprocess.run, nothing else")
 
 
+def case_subprocess_only_through_run_and_devnull():
+    t = tree()
+    attrs = sorted({_dotted(n) for n in ast.walk(t) if isinstance(n, ast.Attribute)
+                    and _dotted(n).startswith("subprocess.")})
+    eq(attrs, ["subprocess.DEVNULL", "subprocess.run"], "subprocess attributes used")
+    froms = [n.module for n in ast.walk(t) if isinstance(n, ast.ImportFrom) and n.module == "subprocess"]
+    eq(froms, [], "no 'from subprocess import ...'")
+    names = [n.id for n in ast.walk(t) if isinstance(n, ast.Name) and n.id == "subprocess"]
+    gets = [n for n in ast.walk(t) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+            and n.func.id in ("getattr", "vars", "globals") and any(isinstance(a, ast.Name) and a.id == "subprocess"
+                                                                   for a in n.args)]
+    eq(gets, [], "no getattr(subprocess, ...)")
+    eq(len(names), 2, "subprocess is named only in subprocess.run and subprocess.DEVNULL")
+
+
 def case_the_call_keywords():
     call = next(n for n in ast.walk(tree()) if isinstance(n, ast.Call) and _dotted(n.func) == "subprocess.run")
     kw = {k.arg: k.value for k in call.keywords}
@@ -77,13 +94,24 @@ def case_the_call_keywords():
           "shell=False written out")
     for name in ("timeout", "env", "stdin", "close_fds", "cwd"):
         check(name in kw, "keyword %s" % name)
+    check(not (isinstance(kw["timeout"], ast.Constant) and kw["timeout"].value is None), "timeout is not None")
     check(isinstance(kw["cwd"], ast.Constant) and kw["cwd"].value == "/", "cwd='/'")
     check(isinstance(kw["close_fds"], ast.Constant) and kw["close_fds"].value is True, "close_fds=True")
     check(_dotted(kw["stdin"]) == "subprocess.DEVNULL", "stdin=DEVNULL")
-    env = kw["env"]
-    check(isinstance(env, ast.Dict) and sorted(k.value for k in env.keys) == ["HOME", "LANG", "PATH"],
-          "a fixed env dict of PATH, HOME, LANG")
+    check(isinstance(kw["env"], ast.Name) and kw["env"].id == "env", "env comes from probe_env()")
     eq(len(call.args), 1, "argv only, positionally")
+
+
+def case_probe_env_is_fixed_and_docker_stays_local():
+    import change_impact_probe as P
+    eq(sorted(P.probe_env("crontab", "/h", True)), ["HOME", "LANG", "PATH"], "plain probes")
+    env = P.probe_env("docker-ids", "/h", True)
+    eq(sorted(env), ["DOCKER_CONFIG", "DOCKER_HOST", "HOME", "LANG", "PATH"], "docker probes")
+    check(env["DOCKER_HOST"].startswith("unix:///"), "docker is pinned to a local unix socket: %r" % env)
+    eq(env["DOCKER_CONFIG"], "/var/empty", "no context or credential helper from ~/.docker")
+    eq(P.probe_env("docker-ids", "/nonexistent-home", False) is None
+       or P.probe_env("docker-ids", "/nonexistent-home", False)["DOCKER_HOST"].startswith("unix:///"), True,
+       "installed mode: a unix socket or no docker probe at all")
 
 
 def case_probes_table_is_literal_and_allowlisted():

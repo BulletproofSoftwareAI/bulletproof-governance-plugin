@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 import subprocess
+import time
 
 # The docker CLI is not in one fixed place on macOS; the first existing file wins.
 DOCKER_CANDIDATES = ("/usr/local/bin/docker", "/opt/homebrew/bin/docker",
@@ -38,6 +40,11 @@ DEFAULT_TIMEOUT = 2.0
 MAX_OUTPUT = 4 * 1024 * 1024
 MAX_IDS = 500
 TEST_PROBE_VAR = "CHANGE_IMPACT_TEST_PROBE_DIR"
+MIN_TIMEOUT = 0.05
+# Docker is pinned to a local unix socket and an empty config dir, so neither a selected
+# remote context (ssh:// or tcp://) nor a credential helper is ever used (review W5 M2).
+DOCKER_SOCKETS = ("~/.docker/run/docker.sock", "/var/run/docker.sock")
+DOCKER_CONFIG_DIR = "/var/empty"
 _ID_RE = re.compile(r"^[0-9a-f]{64}$")
 SAFE_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
 
@@ -82,15 +89,47 @@ def argv_for(name: str, test_mode: bool, ids=None):
     return out
 
 
-def run(name: str, home: str, test_mode: bool, ids=None):
-    """(returncode, stdout, stderr) of one probe, or None when unavailable. Never raises."""
+def docker_socket(home: str, test_mode: bool):
+    """The local docker socket to use, or None. In test mode the stub needs none."""
+    if test_mode:
+        return "/var/run/docker.sock"
+    for p in DOCKER_SOCKETS:
+        p = home + p[1:] if p.startswith("~/") else p
+        try:
+            if stat.S_ISSOCK(os.stat(p).st_mode):
+                return p
+        except OSError:
+            continue
+    return None
+
+
+def probe_env(name: str, home: str, test_mode: bool):
+    """The fixed environment of one probe, or None when the probe must not run."""
+    env = {"PATH": SAFE_PATH, "HOME": home, "LANG": "C"}
+    if name.startswith("docker-"):
+        sock = docker_socket(home, test_mode)
+        if sock is None:
+            return None
+        env["DOCKER_HOST"] = "unix://" + sock
+        env["DOCKER_CONFIG"] = DOCKER_CONFIG_DIR
+    return env
+
+
+def run(name: str, home: str, test_mode: bool, ids=None, deadline=None):
+    """(returncode, stdout, stderr) of one probe, or None when unavailable. Never raises.
+    ``deadline`` (time.monotonic()) bounds every probe of one fingerprint together (W5 M1)."""
     try:
         argv = argv_for(name, test_mode, ids)
-        if argv is None or not os.path.isfile(argv[0]):
+        env = probe_env(name, home, test_mode)
+        if argv is None or env is None or not os.path.isfile(argv[0]):
             return None
+        limit = TIMEOUTS.get(name, DEFAULT_TIMEOUT)
+        if deadline is not None:
+            limit = min(limit, deadline - time.monotonic())
+            if limit < MIN_TIMEOUT:
+                return None
         r = subprocess.run(argv, shell=False, stdin=subprocess.DEVNULL, capture_output=True, close_fds=True,
-                           cwd="/", timeout=TIMEOUTS.get(name, DEFAULT_TIMEOUT),
-                           env={"PATH": SAFE_PATH, "HOME": home, "LANG": "C"})
+                           cwd="/", timeout=limit, env=env)
         if len(r.stdout) > MAX_OUTPUT or len(r.stderr) > MAX_OUTPUT:
             return None
         return r.returncode, r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")

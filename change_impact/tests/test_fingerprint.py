@@ -274,6 +274,55 @@ def case_source_unavailable_at_baseline_is_not_compared():
     eq(changed(env, rec), {}, "a source unavailable at the baseline is not compared")
 
 
+def case_docker_inspect_one_container_gone_keeps_the_rest():
+    env, _h, stub, _r = setup()
+    S.set_docker(stub, [(1, "web", "unless-stopped", "running")])
+    rec = F.take_baseline(env, KEY, None, G.iso(G.now_dt()))
+    S.docker_inspect_one_gone(stub)
+    eq(changed(env, rec), {}, "a --rm container gone between ps and inspect is not 'docker unavailable'")
+    S.set_docker(stub, [(1, "web", "unless-stopped", "exited")])
+    S.docker_inspect_one_gone(stub)
+    eq(sorted(changed(env, rec)), ["docker:local:web"], "the others are still compared")
+
+
+def case_docker_other_inspect_error_is_unavailable():
+    env, _h, stub, _r = setup()
+    S.set_docker(stub, [(1, "web", "unless-stopped", "running")])
+    rec = F.take_baseline(env, KEY, None, G.iso(G.now_dt()))
+    S._w(stub, "docker.inspect.err", "error during connect\n")
+    S._w(stub, "docker.inspect.rc", "1")
+    eq(changed(env, rec), {"docker:local:unavailable": ("ok", "unavailable")})
+
+
+def case_shared_deadline_bounds_every_probe():
+    import time
+    env, home, stub, _r = setup()
+    for key in ("launchctl.list", "crontab.-l", "docker.ps"):
+        S.set_sleep(stub, key, 3)
+    env = F.Env(home, True, deadline=time.monotonic() + 1.0)
+    t0 = time.monotonic()
+    rec = F.take_baseline(env, KEY, None, G.iso(G.now_dt()))
+    took = time.monotonic() - t0
+    check(took < 2.5, "every probe shares one deadline: %.1fs" % took)
+    eq(rec["sources"]["launchd"], "unavailable", "a probe past the deadline is unavailable")
+
+
+def case_compared_lists_only_what_was_compared():
+    env, home, stub, _r = setup()
+    S.docker_down(stub)
+    p = os.path.join(home, ".ssh", "authorized_keys")
+    rec = F.take_baseline(env, KEY, None, G.iso(G.now_dt()), targets=["docker:local:web", ft(p)])
+    S.set_docker(stub, [])
+    states, sources, _t = F.snapshot(env, rec)
+    eq(F.compared(rec, states, sources), [ft(p)], "a target whose source was never read is not compared")
+
+
+def case_alf_one_probe_failing_is_unavailable_not_a_new_hash():
+    env, _h, stub, rec = setup()
+    S._w(stub, "socketfilterfw.--getblockall.rc", "1")
+    eq(changed(env, rec), {"firewall:local:unavailable": ("ok", "unavailable")}, "no half-read hash")
+
+
 def case_alf_change():
     env, _h, stub, rec = setup()
     S.set_alf(stub, "Firewall is disabled. (State = 0)\n")
