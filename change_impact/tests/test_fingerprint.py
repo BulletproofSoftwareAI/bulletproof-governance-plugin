@@ -168,7 +168,9 @@ def case_project_root_never_above_home():
 
 def case_watched_file_target_added_at_a_later_point():
     env, home, _s, rec = setup()
-    p = os.path.join(home, "Code", "x", "deploy.key")
+    # Lower-case on purpose: targets are lower-cased and read through the case-insensitive
+    # default of APFS (§20.8), so an upper-case path reads "absent" on a case-sensitive CI volume.
+    p = os.path.join(home, "code", "x", "deploy.key")
     write(p, "k1")
     check(F.add_point(env, rec, [ft(p), "systemd:srv4:nginx.service", "http:x:PATCH /a"], None), "added")
     eq(rec["watched"], [ft(p)], "only observable local targets are watched")
