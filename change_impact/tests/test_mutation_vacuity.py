@@ -869,6 +869,35 @@ def logic_mutants() -> List[Mutant]:
         Sub(PR, "    if test_mode:\n        d = os.environ.get(TEST_PROBE_VAR)", "    if True:\n        d = os.environ.get(TEST_PROBE_VAR)"))
     add("M-W5-L2Xe", "test mode without the stub dir runs the real binary", "§20.3",
         Sub(PR, '        return ""   # a test run never runs the real binaries', '        return path'))
+    # --- §20.2 W5-6: the wider catalogue. Each family's verb test inverted (killed by
+    # its positive controls); the per-family --dry-run=<x> drop removed. ---------------
+    add("M-W5-6a", "H-CLOUD-CLI verb test inverted", "§20.2 W5-6",
+        Sub(CL, "            if cloud_n is None:\n", "            if not (cloud_n is None):\n"))
+    add("M-W5-6b", "H-KUBECTL verb test inverted", "§20.2 W5-6",
+        Sub(CL, "        if not (verb in _KUBECTL_VERBS or zero):\n", "        if verb in _KUBECTL_VERBS or zero:\n"))
+    add("M-W5-6c", "H-HELM verb test inverted", "§20.2 W5-6",
+        Sub(CL, "        if not pos or pos[0] not in _HELM_VERBS:\n", "        if not pos or pos[0] in _HELM_VERBS:\n"))
+    add("M-W5-6d", "H-TERRAFORM verb test inverted", "§20.2 W5-6",
+        Sub(CL, "            if not destroys:\n", "            if destroys:\n"))
+    add("M-W5-6e", "H-WRANGLER verb test inverted", "§20.2 W5-6",
+        Sub(CL, "        if k is None:\n            continue\n        host, _u = _host_user(P, m.start())\n"
+                "        out.append(_mk(\"H-WRANGLER\"",
+            "        if not (k is None):\n            continue\n        host, _u = _host_user(P, m.start())\n"
+            "        out.append(_mk(\"H-WRANGLER\""))
+    add("M-W5-6f", "H-REDIS-FLUSH verb test (piped chain) inverted", "§20.2 W5-6",
+        Sub(CL, "        if not flushes:\n", "        if flushes:\n"))
+    add("M-W5-6g", "H-MONGO-DROP verb test (shell text) inverted", "§20.2 W5-6",
+        Sub(CL, "        if not _MONGO_DROP.search(_w5_pipeline_text(P, m.start(), True, True)):\n",
+            "        if _MONGO_DROP.search(_w5_pipeline_text(P, m.start(), True, True)):\n"))
+    add("M-W5-6h", "H-NPM-UNPUBLISH verb test inverted", "§20.2 W5-6",
+        Sub(CL, "    if \"unpublish\" not in P.low:\n", "    if \"unpublish\" in P.low:\n"))
+    add("M-W5-6i", "H-VAULT-DELETE verb test inverted", "§20.2 W5-6",
+        Sub(CL, "            if not vlen:\n", "            if vlen:\n"))
+    add("M-W5-6j", "H-GIT-PUSH-DELETE verb test inverted", "§20.2 W5-6",
+        Sub(CL, "        if not gone:\n", "        if gone:\n"))
+    add("M-W5-6k", "the per-family --dry-run=<x> drop removed", "§20.2 W5-6",
+        Sub(CL, "    if any(w.startswith(\"--dry-run=\") for w in words):\n        return None\n",
+            "    if False:\n        return None\n"))
     return M
 
 
