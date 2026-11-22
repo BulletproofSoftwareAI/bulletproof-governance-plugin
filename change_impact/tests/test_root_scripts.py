@@ -865,8 +865,9 @@ def case_check_by_relative_path():
 # Departure 10 via the V-7b root-owned bytecode cache (spec §19.12)
 # ---------------------------------------------------------------------------
 
-PYC_MODULES = ["change_impact_classifier", "impact_ledger", "stop_chain", "text_masking"]
-PYC_GATE_OWNED = ["change_impact_classifier", "impact_ledger"]
+PYC_MODULES = ["change_impact_classifier", "impact_ledger", "change_impact_fingerprint", "change_impact_probe",
+               "stop_chain", "text_masking"]
+PYC_GATE_OWNED = ["change_impact_classifier", "impact_ledger", "change_impact_fingerprint", "change_impact_probe"]
 GOVERNANCE_PYCACHE = os.path.join(RS.REPO_ROOT, "scripts", "governance_pycache.py")
 
 

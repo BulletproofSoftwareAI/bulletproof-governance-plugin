@@ -39,6 +39,8 @@ RULES = {
         (r"(?m)^change_impact/change_impact_gate\.py " + H + r"$", "change_impact/change_impact_gate.py"),
         (r"(?m)^change_impact/impact_ledger\.py " + H + r"$", "change_impact/impact_ledger.py"),
         (r"(?m)^change_impact/change_impact_classifier\.py " + H + r"$", "change_impact/change_impact_classifier.py"),
+        (r"(?m)^change_impact/change_impact_fingerprint\.py " + H + r"$", "change_impact/change_impact_fingerprint.py"),
+        (r"(?m)^change_impact/change_impact_probe\.py " + H + r"$", "change_impact/change_impact_probe.py"),
         (r"(?m)^change_impact/\$BSC\.py " + H + r"$", "change_impact/build_settings_candidate.py"),
         (r"(?m)^change_impact/\$SMK\.py " + H + r"$", "change_impact/smoke.py"),
         (r"(?m)^scripts/change-impact-ctl\.sh " + H + r"$", "scripts/change-impact-ctl.sh"),
