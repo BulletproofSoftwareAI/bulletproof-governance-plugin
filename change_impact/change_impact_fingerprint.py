@@ -262,8 +262,10 @@ def _launchd_skip(label: str) -> bool:
     return label.startswith(LAUNCHD_SKIP_PREFIXES) or "0x" in label
 
 
-def launchd_states(env: Env):
-    """{target: state}, or None when launchctl is unavailable."""
+def launchd_states(env: Env, watched=()):
+    """{target: state}, or None when launchctl is unavailable. A watched label is never
+    skipped, even one the skip list covers (review W5 r2 M1)."""
+    watch = {t for t in watched if isinstance(t, str) and t.startswith("launchd:local:")}
     r = env.probe("launchd-list")
     if r is None or r[0] != 0:
         return None
@@ -272,15 +274,16 @@ def launchd_states(env: Env):
         parts = line.split("\t")
         if len(parts) >= 3:
             label = parts[2].strip()
-            if label and not _launchd_skip(label):
-                out["launchd:local:%s" % label.lower()] = "loaded"
+            t = "launchd:local:%s" % label.lower()
+            if label and (t in watch or not _launchd_skip(label)):
+                out[t] = "loaded"
     d = env.probe("launchd-disabled")
     if d is not None and d[0] == 0:
         for m in _DISABLED_RE.finditer(d[1]):
             label, val = m.group(1), m.group(2)
-            if _launchd_skip(label):
-                continue
             t = "launchd:local:%s" % label.lower()
+            if t not in watch and _launchd_skip(label):
+                continue
             base = out.get(t, "absent")
             out[t] = base + ",disabled" if val in ("disabled", "true") else base
     return out
@@ -359,7 +362,7 @@ def alf_state(env: Env):
 def program_states(env: Env, watched) -> tuple:
     """(states, sources) of the probed sources."""
     states, sources = {}, {}
-    lst = launchd_states(env)
+    lst = launchd_states(env, watched)
     sources["launchd"] = "ok" if lst is not None else "unavailable"
     states.update(lst or {})
     cs = cron_state(env)
@@ -437,8 +440,11 @@ def add_point(env: Env, rec: dict, targets, cwd) -> bool:
             rec["baseline"].setdefault(t, file_state(env, t[len("file:local:"):]))
         others = [t for t in new_t if not t.startswith("file:local:")]
         if others:
-            states, _src = program_states(env, rec["watched"])
+            states, src = program_states(env, rec["watched"])
+            unseen = rec.setdefault("unseen", [])
             for t in others:
+                if src.get(source_of(t) or "") != "ok" and t not in unseen:
+                    unseen.append(t)    # its source was down when it was added: never "compared" from here
                 rec["baseline"].setdefault(t, states.get(t, "absent"))
         changed = True
     return changed
@@ -522,8 +528,15 @@ def compared(rec: dict, states: dict, sources: dict) -> list:
         if src is None:
             if t in states:
                 out.append(t)
-        elif rsrc.get(src) == "ok" and sources.get(src) == "ok":
-            out.append(t)
+        elif rsrc.get(src) == "ok" and sources.get(src) == "ok" and t not in (rec.get("unseen") or []):
+            # Only a target an ok snapshot really saw (review W5 r2 M1): a system-domain daemon,
+            # another user's crontab, a prune target or a csf rule reads "absent" at both points
+            # because the source cannot report it, which is not "unchanged".
+            ack = (rec.get("acknowledged") or {}).get(t)
+            seen = [(rec.get("baseline") or {}).get(t, "absent"), states.get(t, "absent"),
+                    ack.get("state") if isinstance(ack, dict) else "absent"]
+            if any(isinstance(x, str) and x != "absent" for x in seen):
+                out.append(t)
     return out
 
 
