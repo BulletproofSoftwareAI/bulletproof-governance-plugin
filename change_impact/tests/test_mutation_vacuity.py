@@ -464,6 +464,15 @@ def logic_mutants() -> List[Mutant]:
         Sub(CL, "OPTS = r\"(?:%s%s){0,12}\" % (OPT, SEP)", "OPTS = r\"(?:-\\S+%s)*\" % SEP"),
         Sub(CL, "LOPTS = r\"(?:-[^\\s'\\\",\\[\\]]+%s){0,12}\" % SEP", "LOPTS = r\"(?:--?\\S+%s)*\" % SEP"),
         Sub(CL, "GAP = r\"[^\\n;&|]{0,400}?\"", "GAP = r\"[^\\n;&|]*?\""), timing=True)
+    # CH-7a1abef STRIDE-D-001: the exponential ssh lead and the quadratic sed w-file scan restored.
+    add("M-REDOS-SSH", "the backtracking ssh run-payload regex restored", "§16 H-8",
+        Sub(CL, "    return bool(_SH_EVAL_LEAD.search(c, lo, hi)) or _ssh_lead(c, lo, hi)",
+            "    return bool(re.compile(r\"(?:(?:^|[\\s;&|(/])(?:(?:ba|z|da|k)?sh(?:[ \\t]+-[^\\sc]\\S*)*[ \\t]+-c|eval)"
+            "|(?:^|[\\s;&|(])ssh(?:[ \\t]+-\\S+(?:[ \\t]+\\S+)?)*[ \\t]+\\S+)[ \\t]+$\").search(c, lo, hi))"),
+        timing=True)
+    add("M-REDOS-SED", "the quadratic sed w-file regex restored", "§16 H-8",
+        Sub(CL, "_SED_WFILE = re.compile(r\"(?:^|(?<![ \\t])[ \\t]|(?![ \\t])\\s|[;{}!$\\d]|/[gpiImMe0-9]*)",
+            "_SED_WFILE = re.compile(r\"(?:^|[\\s;{}!$\\d]|/[gpiImMe0-9]*)"), timing=True)
     add("M-H8b", "keyword fail-closed replaced by fail-open (classifier)", "§16 H-8",
         Sub(CL, "        if cls:\n            return [unclassifiable_hit(cls)], None\n",
             "        if False:\n            return [unclassifiable_hit(cls)], None\n"))
@@ -1068,7 +1077,7 @@ REGEXES = ("TAMPER_PATH_RE", "DOTENV_EXCLUDE_RE", "SETTINGS_ANY_RE", "_MESH_RE",
            "_DEC_IN_SUBST", "_RUN_NOEXEC", "_OPQ_BRACE", "_OPQ_PARAM_OP", "_ANSI_ANY", "_HELP_RE", "_SSH_LIT",
            "_DAEMON_RX", "_PGREP_RX", "_KILL_WORD", "_USERS_PATH", "_SYMBOLIC_MODE", "_REMOTE_SPEC",
            "_PATH_TOKEN_RE", "_INTERP_SCRIPT_ARG", "_ECHO_STR_OPEN", "_VERSION_TOK", "_FOR_LIST", "_VAR_LIST",
-           "_RUN_PAYLOAD_LEAD", "_ASSIGN_ANY", "_FIND_PATTERN_OPT", "_PY_RUNS_SHELL", "_REMOTE_PY_DOC",
+           "_SH_EVAL_LEAD", "_ASSIGN_ANY", "_FIND_PATTERN_OPT", "_PY_RUNS_SHELL", "_REMOTE_PY_DOC",
            "_HEREDOC_OPEN_Q", "_QUALIFIED_HEAD", "_SEG_REDIR_TGT", "_CAT_HEREDOC_SUB", "_UNIT_NAME_CTX",
            "_PKILL_CLIENT_REST", "_DOCKER_MAKES", "_COMPOSE_PROJ", "_RUN_ARG", "_RUN_CMDPOS", "_CD_AT",
            "_ASSIGN_AT", "_VAR_TOK", "_KILL_PROBE", "_PIDFILE_TOK", "_PKILL_PROBE", "_KILLALL_LIST")

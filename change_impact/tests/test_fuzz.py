@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 import random
+import re
 import sys
 import time
 
@@ -113,6 +114,14 @@ ADVERSARIAL = [
     ("npm option runs 64k", ("npm " + "--a " * 30 + "x; ") * 500),
     ("corepack option run", "launchctl bootout gui/501/com.x; corepack " + "--a " * 40 + "x"),
     ("systemctl option run", "systemctl " + "--a " * 40 + "x"),
+    # [CH-7a1abef STRIDE-D-001]: the ssh branch of the run-payload lead backtracked
+    # exponentially (8.19 s at 128 chars, about 2.5x per two more words; the window is 200)
+    ("ssh option run before a quoted var", 'x=1; ssh ' + '-a ' * 60 + '-a"echo $x"'),
+    ("ssh option run, blank before the quote", 'x=1; ssh ' + '-a ' * 60 + '"echo $x"'),
+    # [CH-7a1abef STRIDE-D-001]: the sed w-file scan was quadratic on a run of blanks
+    # (5.5 s for 16 KiB of spaces in a double-quoted sed script)
+    ("sed script with a 64k blank run", 'sed -i "s/a/b/' + " " * 65000 + 'x" f.txt'),
+    ("sed script with a 64k blank run, single-quoted", "sed -i 's/a/b/" + " " * 65000 + "x' f.txt"),
 ]
 
 
@@ -153,6 +162,49 @@ def _random_tools_case():
             _within_budget(tool, inp, "%s slow on input %d" % (tool, i))
 
 
+# The CH-7a1abef ReDoS fixes must not change what the two patterns accept. The old forms are
+# kept here and compared on seeded short inputs (short enough that the old forms stay fast).
+_OLD_RUN_PAYLOAD_LEAD = re.compile(
+    r"(?:(?:^|[\s;&|(/])(?:(?:ba|z|da|k)?sh(?:[ \t]+-[^\sc]\S*)*[ \t]+-c|eval)|(?:^|[\s;&|(])ssh"
+    r"(?:[ \t]+-\S+(?:[ \t]+\S+)?)*[ \t]+\S+)[ \t]+$")
+_OLD_SED_WFILE = re.compile(r"(?:^|[\s;{}!$\d]|/[gpiImMe0-9]*)[ \t]*[wW][ \t]+([^\n]+)")
+
+
+def _short_inputs(rng, atoms, n):
+    seps = [" ", "  ", "\t", " \t", "\n", ";", "|", "(", "&", "/", "", "\x0b", "\xa0"]
+    for _ in range(n):
+        yield "".join(rng.choice(atoms) + rng.choice(seps) for _ in range(rng.randint(0, 9)))
+
+
+def _run_payload_lead_unchanged():
+    rng = random.Random(20261123)
+    atoms = ["ssh", "sh", "bash", "zsh", "eval", "-c", "-a", "-o", "-", "--", "host", "x", "-p22",
+             "ssh-x", "sshd", "a=1", '"', "'"]
+    bad = []
+    for s in _short_inputs(rng, atoms, 20000):
+        for lo in sorted({0, 1, max(0, len(s) - 12)}):
+            for hi in sorted({len(s), max(lo, len(s) - 1)}):
+                old = bool(_OLD_RUN_PAYLOAD_LEAD.search(s, lo, hi))
+                new = C._run_payload_lead(s, lo, hi)
+                if old != new:
+                    bad.append((s, lo, hi, old, new))
+    check(not bad, "run-payload lead differs from the old regex: %r" % bad[:5])
+
+
+def _sed_wfile_unchanged():
+    rng = random.Random(20261124)
+    atoms = ["w", "W", "x", "s/a/b/", "/g", "/gw", "1", "{", "}", "!", "$", ";", "p", "f.txt", " "]
+    bad = []
+    for s in _short_inputs(rng, atoms, 20000):
+        old = [m.group(1) for m in _OLD_SED_WFILE.finditer(s)]
+        new = [m.group(1) for m in C._SED_WFILE.finditer(s)]
+        if old != new:
+            bad.append((s, old, new))
+    check(not bad, "sed w-file matches differ from the old regex: %r" % bad[:5])
+
+
+CASES.append(("redos_fix_run_payload_lead_unchanged", _run_payload_lead_unchanged))
+CASES.append(("redos_fix_sed_wfile_unchanged", _sed_wfile_unchanged))
 CASES.append(("fuzz_random_bash_2000", _random_case))
 CASES.append(("fuzz_random_other_tools", _random_tools_case))
 
