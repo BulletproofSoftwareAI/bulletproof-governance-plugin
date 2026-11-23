@@ -136,7 +136,7 @@ fresh-session probe, never as a batch:
 | Hook | Event and matcher | Notes |
 |---|---|---|
 | `pre_tool_security_wrapper.sh` | `PreToolUse`, `""` | Guardian threat detection. Needs `GOVERNANCE_PYTHON` pointing at an interpreter with `qdrant_client`, and `QDRANT_API_KEY` (or `GOVERNANCE_SECRETS_HELPER`). Fails CLOSED on policy errors; measure its latency before arming. |
-| `memory_integrity_hook.py` | `PreToolUse`, your memory-store MCP tool (for example `mcp__claude-memory__memory_store`) | |
+| `memory_integrity_hook.py` | `PreToolUse`, your memory-store MCP tool (for example `mcp__claude-memory__memory_store`) | Needs `session_start.py` registered too: without the session id it records, every memory write is blocked ("Missing provenance fields"). |
 | `post_tool_metrics.py`, `post_tool_security.py`, `post_task_cleanup.py` | `PostToolUse` | Harmless in principle but unmeasured, so they stay out of the default. |
 | `session_start.py` | `SessionStart` | Skip it if another plugin already injects session-start context, or the context is duplicated. |
 

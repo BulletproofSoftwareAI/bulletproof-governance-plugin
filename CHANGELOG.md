@@ -7,6 +7,20 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 ## Unreleased
 
 ### Fixed
+- **The memory integrity hook checks memory writes again.** Since 0.3.4 a function-local
+  `from datetime import ...` in `memory_integrity_hook.main()` made `datetime` local to the
+  whole function, so every `memory_store` call with content and no `timestamp` raised
+  `UnboundLocalError` before the pipeline ran. The fail-open handler allowed the write, and
+  its log line hit the same error, so `memory-integrity-errors.log` stayed empty. The local
+  import is gone. A test now fails any function in `hooks/`, `governance/lib`, `guards/`,
+  `scripts/` or `change_impact/` that binds a module-level or builtin name locally and reads
+  it where no binding has surely run first (the pyflakes F823 class). The error handler
+  also no longer raises when the log directory cannot be created. The hook is opt-in (not
+  in `hooks/hooks.json`).
+  **Upgrade note:** if you registered `memory_integrity_hook.py`, it now really runs the
+  four-stage pipeline, so memory writes it used to allow can be blocked or quarantined.
+  Register `hooks/session_start.py` too: without the session id it records, every memory
+  write is blocked with "Missing provenance fields: ['session_id']".
 - **A security config that cannot be loaded is logged.** `load_security_config` dropped an
   unreadable `security-config.yaml` or host allowlist silently and used the defaults. It
   now logs a warning naming the file and the error type (never the content).
