@@ -2,15 +2,23 @@
 the HITL API (Code Hardener scan of 7a1abef, keploy KEPLOY-004 rows; triage in lane 5's
 governance/review/ch-triage/sec-keploy.md).
 
-Each route must answer 401 when the credential is missing, malformed, signed with
-another key, expired, or issued by someone else; a valid credential must get past the
-check (positive control, so a 401 is the auth check and not a broken route). PUT
-guardian/config must also refuse (403) a valid token that lacks the required scope.
+Each route must answer 401 when the credential is missing, empty, malformed, unsigned,
+signed with another or an empty key, expired, or issued by someone else; a valid
+credential must reach the handler (positive control: the exact status and detail the
+handler gives with no backend attached, so a 401 is the auth check and not a broken
+route). PUT guardian/config must also refuse (403) a valid token that lacks the required
+scope. Every route of the app is either authenticated and listed here, or on an explicit
+open allowlist.
 """
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import http.client
+import importlib
 import json
+import os
 import threading
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -20,53 +28,86 @@ import pytest
 SECRET = "example-dashboard-secret-0123456789abcdef"
 OTHER = "another-signing-secret-0123456789abcdef"
 
-# Every route that takes Depends(get_current_user), with a body for the write routes.
+
+def _need(module: str):
+    """CI installs requirements-dev.txt, so a missing API dependency there is a failure,
+    not a skip: a skipped file would show green while proving nothing."""
+    if os.environ.get("CI") or os.environ.get("GITHUB_ACTIONS"):
+        return importlib.import_module(module)
+    return pytest.importorskip(module)
+
+
+# Every route that depends on get_current_user: (method, path, body, expected status and
+# body with a valid admin token and no qdrant or audit bus attached).
 JWT_ROUTES = [
-    ("GET", "/api/security/sessions", None),
-    ("GET", "/api/security/sessions/s-1", None),
-    ("GET", "/api/security/threats", None),
-    ("GET", "/api/security/quarantine", None),
-    ("POST", "/api/security/quarantine/q-1", {"action": "reject", "reason": "test"}),
-    ("GET", "/api/security/guardian/actions", None),
-    ("GET", "/api/security/guardian/config", None),
-    ("PUT", "/api/security/guardian/config", {"autonomy_level": "ADVISORY"}),
-    ("GET", "/api/security/scores/agent-1", None),
-    ("GET", "/api/security/identities", None),
-    ("GET", "/api/security/forensic/s-1", None),
-    ("POST", "/api/security/compliance/soc2", {}),
-    ("POST", "/api/security/compliance/doi", {}),
+    ("GET", "/api/security/sessions", None, 200, []),
+    ("GET", "/api/security/sessions/s-1", None, 404, {"detail": "Session not found"}),
+    ("GET", "/api/security/threats", None, 200, []),
+    ("GET", "/api/security/quarantine", None, 200, []),
+    ("POST", "/api/security/quarantine/q-1", {"action": "reject", "reason": "test"},
+     500, {"detail": "Qdrant not available"}),
+    ("GET", "/api/security/guardian/actions", None, 200, []),
+    ("GET", "/api/security/guardian/config", None, 200, None),
+    ("PUT", "/api/security/guardian/config", {"autonomy_level": "ADVISORY"},
+     200, {"status": "ok", "autonomy_level": "ADVISORY"}),
+    ("GET", "/api/security/scores/agent-1", None, 200, {"css": [], "tue": []}),
+    ("GET", "/api/security/identities", None, 200, []),
+    ("GET", "/api/security/forensic/s-1", None, 500, {"detail": "Backend not available"}),
+    ("POST", "/api/security/compliance/soc2", {}, 500, {"detail": "Audit bus not available"}),
+    ("POST", "/api/security/compliance/doi", {}, 500, {"detail": "Audit bus not available"}),
 ]
+ROUTE_IDS = [r[0] + " " + r[1] for r in JWT_ROUTES]
+# Routes that are deliberately reachable without a dashboard JWT.
+OPEN_ROUTES = {("GET", "/api/security/health"), ("POST", "/api/security/token")}
+PATH_PARAMS = {"s-1": "{session_id}", "q-1": "{entry_id}", "agent-1": "{agent_id}"}
+
+
+def _b64(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def _claims(issuer=None, exp_delta=timedelta(hours=1), scope=None) -> dict:
+    from governance.lib.security import dashboard_api
+
+    now = int(datetime.now(timezone.utc).timestamp())
+    return {"sub": "operator", "iss": issuer or dashboard_api.JWT_ISSUER, "iat": now,
+            "exp": now + int(exp_delta.total_seconds()), "scope": scope or ["security_dashboard"]}
 
 
 def _jwt(secret=SECRET, issuer=None, exp_delta=timedelta(hours=1), scope=None):
-    jwt = pytest.importorskip("jwt")
+    jwt = _need("jwt")
     from governance.lib.security import dashboard_api
 
-    now = datetime.now(timezone.utc)
-    payload = {
-        "sub": "operator",
-        "iss": issuer or dashboard_api.JWT_ISSUER,
-        "iat": now,
-        "exp": now + exp_delta,
-        "scope": scope or ["security_dashboard"],
-    }
-    return jwt.encode(payload, secret, algorithm=dashboard_api.JWT_ALGORITHM)
+    return jwt.encode(_claims(issuer, exp_delta, scope), secret, algorithm=dashboard_api.JWT_ALGORITHM)
+
+
+def _forged(key: bytes, alg="HS256") -> str:
+    """A token built by hand: PyJWT refuses to sign with an empty key or with alg none."""
+    head = _b64(json.dumps({"alg": alg, "typ": "JWT"}).encode())
+    body = _b64(json.dumps(_claims(scope=["security_dashboard", "security_admin"])).encode())
+    if alg == "none":
+        return head + "." + body + "."
+    sig = hmac.new(key, (head + "." + body).encode(), hashlib.sha256).digest()
+    return head + "." + body + "." + _b64(sig)
+
+
+def _guardian_cfg():
+    return SimpleNamespace(guardian=SimpleNamespace(
+        autonomy_level="SEMI_AUTONOMOUS", webhook_url="", max_notification_delay_seconds=60,
+        required_scope="security_admin"))
 
 
 @pytest.fixture
 def api(monkeypatch):
-    pytest.importorskip("fastapi")
-    pytest.importorskip("httpx")
+    _need("fastapi")
+    _need("httpx")
     from fastapi.testclient import TestClient
 
     from governance.lib.security import dashboard_api
 
     monkeypatch.setattr(dashboard_api, "JWT_SECRET", SECRET)
-    cfg = SimpleNamespace(guardian=SimpleNamespace(
-        autonomy_level="SEMI_AUTONOMOUS", webhook_url="", max_notification_delay_seconds=60,
-        required_scope="security_admin"))
+    cfg = _guardian_cfg()
     app = dashboard_api.create_app(config=cfg)
-    # No qdrant or audit bus: a route that gets past auth may answer 200 or 5xx, never 401/403.
     return TestClient(app, raise_server_exceptions=False), cfg
 
 
@@ -76,57 +117,76 @@ def _call(client, method, path, body, headers):
 
 BAD_CREDENTIALS = {
     "missing": lambda: {},
+    "empty bearer": lambda: {"Authorization": "Bearer "},
     "not a bearer scheme": lambda: {"Authorization": "Basic " + SECRET},
     "malformed token": lambda: {"Authorization": "Bearer not-a-jwt"},
+    "alg none": lambda: {"Authorization": "Bearer " + _forged(b"", alg="none")},
+    "signed with an empty key": lambda: {"Authorization": "Bearer " + _forged(b"")},
     "signed with another key": lambda: {"Authorization": "Bearer " + _jwt(secret=OTHER)},
     "expired": lambda: {"Authorization": "Bearer " + _jwt(exp_delta=timedelta(seconds=-60))},
     "wrong issuer": lambda: {"Authorization": "Bearer " + _jwt(issuer="someone-else")},
 }
 
 
-@pytest.mark.parametrize("method,path,body", JWT_ROUTES, ids=[m + " " + p for m, p, _ in JWT_ROUTES])
+@pytest.mark.parametrize("method,path,body,status,expect", JWT_ROUTES, ids=ROUTE_IDS)
 @pytest.mark.parametrize("case", sorted(BAD_CREDENTIALS))
-def test_jwt_route_rejects_bad_credentials(api, method, path, body, case):
+def test_jwt_route_rejects_bad_credentials(api, method, path, body, status, expect, case):
     client, _ = api
     r = _call(client, method, path, body, BAD_CREDENTIALS[case]())
     assert r.status_code == 401, (case, r.status_code, r.text)
 
 
-@pytest.mark.parametrize("method,path,body", JWT_ROUTES, ids=[m + " " + p for m, p, _ in JWT_ROUTES])
-def test_jwt_route_accepts_valid_token(api, method, path, body):
-    """Positive control: a valid token is not refused by the auth check."""
+@pytest.mark.parametrize("method,path,body,status,expect", JWT_ROUTES, ids=ROUTE_IDS)
+def test_jwt_route_accepts_valid_token(api, method, path, body, status, expect):
+    """Positive control: a valid token reaches the handler, which gives its own answer."""
     client, _ = api
     scope = ["security_dashboard", "security_admin"]
     r = _call(client, method, path, body, {"Authorization": "Bearer " + _jwt(scope=scope)})
-    assert r.status_code not in (401, 403), (r.status_code, r.text)
+    assert r.status_code == status, (r.status_code, r.text)
+    if expect is not None:
+        assert r.json() == expect
 
 
 def test_jwt_routes_refuse_every_token_when_secret_unset(api, monkeypatch):
+    """With no signing secret configured, no token is accepted: neither one signed with
+    the old secret nor one forged with the empty key the unset secret would imply."""
     from governance.lib.security import dashboard_api
 
     client, _ = api
-    token = _jwt()
+    tokens = {"old secret": _jwt(), "empty key": _forged(b"")}
     monkeypatch.setattr(dashboard_api, "JWT_SECRET", "")
-    for method, path, body in JWT_ROUTES:
-        r = _call(client, method, path, body, {"Authorization": "Bearer " + token})
-        assert r.status_code == 401, (method, path, r.status_code)
+    for name, token in tokens.items():
+        for method, path, body, _, _ in JWT_ROUTES:
+            r = _call(client, method, path, body, {"Authorization": "Bearer " + token})
+            assert r.status_code == 401, (name, method, path, r.status_code)
 
 
-def test_jwt_route_list_covers_every_authenticated_route(api):
-    """A new route that takes get_current_user must be added to JWT_ROUTES."""
+def _depends_on(dependant, target) -> bool:
+    return any(d.call is target or _depends_on(d, target) for d in dependant.dependencies)
+
+
+def test_every_route_is_authenticated_and_listed_or_explicitly_open(api):
+    """A new route must either depend on get_current_user (at any depth) and be listed in
+    JWT_ROUTES, or be added to OPEN_ROUTES on purpose."""
+    from fastapi.routing import APIRoute
+
     from governance.lib.security import dashboard_api
 
     client, _ = api
-    authed = set()
+    authed, unauthed = set(), set()
     for route in client.app.routes:
-        dependant = getattr(route, "dependant", None)
-        if dependant and any(d.call is dashboard_api.get_current_user for d in dependant.dependencies):
-            for m in route.methods:
-                authed.add((m, route.path))
-    listed = {(m, p) for m, p, _ in JWT_ROUTES}
-    templated = {(m, p.replace("s-1", "{session_id}").replace("q-1", "{entry_id}")
-                  .replace("agent-1", "{agent_id}")) for m, p in listed}
-    assert authed == templated
+        if not isinstance(route, APIRoute):
+            continue
+        for m in route.methods:
+            (authed if _depends_on(route.dependant, dashboard_api.get_current_user) else unauthed).add(
+                (m, route.path))
+    listed = set()
+    for m, p, *_ in JWT_ROUTES:
+        for concrete, template in PATH_PARAMS.items():
+            p = p.replace(concrete, template)
+        listed.add((m, p))
+    assert authed == listed
+    assert unauthed == OPEN_ROUTES
 
 
 def test_guardian_config_put_needs_admin_scope(api):
@@ -186,27 +246,32 @@ def _hitl_get(port, path, headers):
 @pytest.mark.parametrize("path", HITL_PATHS)
 @pytest.mark.parametrize("headers", [
     {},
+    {"Authorization": "Bearer "},
     {"Authorization": "Bearer wrong-token"},
     {"Authorization": HITL_TOKEN},
     {"Authorization": "Basic " + HITL_TOKEN},
-], ids=["missing", "wrong token", "no scheme", "basic scheme"])
+], ids=["missing", "empty bearer", "wrong token", "no scheme", "basic scheme"])
 def test_hitl_rejects_bad_credentials(hitl, path, headers):
     status, body = _hitl_get(hitl, path, headers)
     assert status == 401, (status, body)
     assert body == {"error": "unauthorized"}
 
 
-def test_hitl_rejects_everything_when_token_unset(hitl, monkeypatch):
+@pytest.mark.parametrize("presented", [HITL_TOKEN, ""], ids=["old token", "empty bearer"])
+def test_hitl_rejects_everything_when_token_unset(hitl, monkeypatch, presented):
     monkeypatch.delenv("GOVERNANCE_HITL_TOKEN")
     for path in HITL_PATHS:
-        status, _ = _hitl_get(hitl, path, {"Authorization": "Bearer " + HITL_TOKEN})
+        status, _ = _hitl_get(hitl, path, {"Authorization": "Bearer " + presented})
         assert status == 401, path
 
 
-def test_hitl_accepts_valid_token(hitl):
-    """Positive control: the right bearer token gets past the check."""
-    status, body = _hitl_get(hitl, "/hitl/health", {"Authorization": "Bearer " + HITL_TOKEN})
-    assert status == 200, body
-    assert body["status"] in ("ok", "unavailable")
-    status, _ = _hitl_get(hitl, "/hitl/no-such-path", {"Authorization": "Bearer " + HITL_TOKEN})
-    assert status == 404
+@pytest.mark.parametrize("path,status", [
+    ("/hitl/health", 200), ("/hitl/gates", 503), ("/hitl/pending", 503), ("/hitl/no-such-path", 404),
+])
+def test_hitl_accepts_valid_token(hitl, path, status):
+    """Positive control: the right bearer token reaches the handler. With no audit DB,
+    health reports unavailable and the two list routes answer 503."""
+    got, body = _hitl_get(hitl, path, {"Authorization": "Bearer " + HITL_TOKEN})
+    assert got == status, (got, body)
+    if path == "/hitl/health":
+        assert body["status"] == "unavailable"
