@@ -478,7 +478,8 @@ def logic_mutants() -> List[Mutant]:
             "_SED_WE = re.compile(r\"(?:^|[\\s;{}!$\\d]|/[gpiImMe0-9]*)"), timing=True)
     # The ssh lead's word rules, each guarded by the differential case in test_fuzz.
     add("M-SSH-OPT1", "a one-character `-` counts as an ssh option", "§16 H-8",
-        Sub(CL, "words[i].startswith(\"-\") and len(words[i]) > 1", "words[i].startswith(\"-\")"))
+        Sub(CL, "if reach[i] and words[i].startswith(\"-\") and len(words[i]) > 1",
+            "if reach[i] and words[i].startswith(\"-\")"))
     add("M-SSH-NOARG", "an ssh option may not take an argument", "§16 H-8",
         Sub(CL, "                if i + 2 < len(words):\n                    reach[i + 2] = True\n", ""))
     add("M-SSH-BOUND", "the ssh separator may lie before the window", "§16 H-8",
