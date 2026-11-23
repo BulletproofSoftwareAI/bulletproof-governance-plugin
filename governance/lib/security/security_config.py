@@ -5,6 +5,7 @@ Supports per-metric, per-agent-class overrides. Config changes require
 no code modifications — edit YAML and restart.
 """
 
+import logging
 import os
 import re
 import unicodedata
@@ -13,6 +14,8 @@ from pathlib import Path
 from typing import Any, Optional
 
 import yaml
+
+logger = logging.getLogger("governance.security.security_config")
 
 
 # ---------------------------------------------------------------------------
@@ -223,8 +226,16 @@ def load_security_config() -> SecurityConfig:
         try:
             with open(config_path) as f:
                 raw = yaml.safe_load(f) or {}
-        except Exception:
-            pass
+        except Exception as e:
+            # Name the file and the error type only: a YAML error message can
+            # quote file content (thresholds, webhook URLs).
+            logger.warning("security config %s not loaded (%s); using defaults",
+                           config_path, type(e).__name__)
+            raw = {}
+        if not isinstance(raw, dict):
+            logger.warning("security config %s is not a mapping (%s); using defaults",
+                           config_path, type(raw).__name__)
+            raw = {}
 
     # Parse behavioral_monitor metrics
     bm_raw = raw.get("behavioral_monitor", {}).get("metrics", {})
@@ -292,9 +303,22 @@ def load_security_config() -> SecurityConfig:
             if full_path.exists():
                 with open(full_path) as f:
                     data = yaml.safe_load(f) or {}
-                config.host_allowlist = data.get("allowed_hosts", [])
-        except Exception:
-            pass
+                hosts = data.get("allowed_hosts", [])
+                if isinstance(hosts, list) and all(isinstance(h, str) for h in hosts):
+                    config.host_allowlist = hosts
+                else:
+                    logger.warning("host allowlist in %s is not a list of strings (%s); "
+                                   "allowlist is empty", full_path, type(hosts).__name__)
+                    config.host_allowlist = []
+        except Exception as e:
+            # Never rebuild the path here: a non-string host_allowlist_path is what made
+            # the try fail, and raising again would escape load_security_config. Only a
+            # string is shown (cut before repr, so no large value is expanded).
+            shown = repr(allowlist_path[:200]) if isinstance(allowlist_path, str) \
+                else "<%s>" % type(allowlist_path).__name__
+            logger.warning("host allowlist %s (from %s) not loaded (%s); allowlist is empty",
+                           shown, config_path, type(e).__name__)
+            config.host_allowlist = []
 
     return config
 

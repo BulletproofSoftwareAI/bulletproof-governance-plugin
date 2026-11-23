@@ -71,7 +71,7 @@ BACKUP="$BK/managed-settings.json.pre-hook-env"
 # these against the repo commit before running with sudo.
 PINS="$SRCDIR/disable_all_hooks_tripwire.py c2262e00a7bb085c4f1ac2b834c950171b63020c002be855d0357a9dcce9e6cd
 $SRCDIR/verified_run.py d7933f375b8738dfb25b305e2e891f11a899fa016203db857e435c7720d406bd
-$SRCDIR/hook_env_wrap.py 295fd50ad76108ab21e7cffb9430cdf99510e1d3a28be13cfa72611f71775c79
+$SRCDIR/hook_env_wrap.py beb3982a0dca3485d686b06d32e3b1d8351fa1e727fda901c8c2b026bae4e8ba
 $SRCDIR/governance_pycache.py c7e715231c1e24e8418ddaed256899b2c9e948589824a43e433c29c8cf550d0f
 $USCRIPTS/memory-first-gate.sh cd6b4eaa69209e0e1c3d16328f861d6a90f01811b43ac2159a4fc906687be72d
 $USCRIPTS/block_manual_memory_writes.sh bd29f5211d773b862d44446f1c0e682ebfe1ef47494121f1fccbec4e55d42a28

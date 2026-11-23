@@ -6,8 +6,9 @@ Each route must answer 401 when the credential is missing, empty, malformed, uns
 signed with another or an empty key, expired, or issued by someone else; a valid
 credential must reach the handler (positive control: the exact status and detail the
 handler gives with no backend attached, so a 401 is the auth check and not a broken
-route). PUT guardian/config and POST quarantine/{id} (promote or reject) must also refuse
-(403) a valid token that lacks the required scope, or whose scope is not a list. Every
+route). PUT guardian/config, POST quarantine/{id} (promote or reject) and the two POST
+compliance report routes must also refuse (403) a valid token that lacks the required
+scope, or whose scope is not a list. Every
 route of the app is either authenticated and listed here, or on an explicit open
 allowlist.
 """
@@ -158,17 +159,76 @@ def test_quarantine_review_needs_admin_scope(api, action):
     assert r.status_code == 500 and r.json() == {"detail": "Qdrant not available"}, r.text
 
 
-@pytest.mark.parametrize("scope", ["xsecurity_adminx", "security_admin", 7, {"security_admin": 1}],
-                         ids=["substring", "bare-string", "number", "dict"])
-@pytest.mark.parametrize("method,path,body", [
+ADMIN_ROUTES = [
     ("POST", "/api/security/quarantine/q-1", {"action": "promote", "reason": "t"}),
     ("PUT", "/api/security/guardian/config", {"autonomy_level": 1}),
-], ids=["quarantine", "guardian-config"])
+    ("POST", "/api/security/compliance/soc2", {"period_start": "", "period_end": ""}),
+    ("POST", "/api/security/compliance/doi", {"period_start": "", "period_end": ""}),
+]
+ADMIN_IDS = ["quarantine", "guardian-config", "soc2", "doi"]
+
+
+@pytest.mark.parametrize("scope", ["xsecurity_adminx", "security_admin", 7, {"security_admin": 1}],
+                         ids=["substring", "bare-string", "number", "dict"])
+@pytest.mark.parametrize("method,path,body", ADMIN_ROUTES, ids=ADMIN_IDS)
 def test_scope_must_be_a_list(api, method, path, body, scope):
     """A scope that is not a list is refused (403), never a substring match or a 500."""
     client, _ = api
     r = _call(client, method, path, body, {"Authorization": "Bearer " + _jwt(scope=scope)})
     assert r.status_code == 403, r.text
+
+
+@pytest.mark.parametrize("path", ["/api/security/compliance/soc2", "/api/security/compliance/doi"],
+                         ids=["soc2", "doi"])
+def test_compliance_reports_need_admin_scope(api, path):
+    """A report writes an audit event, so it needs the admin scope, checked before the body."""
+    client, _ = api
+    dash = {"Authorization": "Bearer " + _jwt(scope=["security_dashboard"])}
+    r = client.post(path, json={"period_start": "", "period_end": ""}, headers=dash)
+    assert r.status_code == 403, r.text
+    r = client.post(path, content=b"{", headers=dict(dash, **{"Content-Type": "application/json"}))
+    assert r.status_code == 403, r.text
+    # Positive control: the admin scope passes the check (no audit bus is attached here).
+    r = client.post(path, json={"period_start": "", "period_end": ""},
+                    headers={"Authorization": "Bearer " + _jwt(scope=["security_admin"])})
+    assert r.status_code == 500 and r.json() == {"detail": "Audit bus not available"}, r.text
+
+
+@pytest.mark.parametrize("method,path,body", ADMIN_ROUTES, ids=ADMIN_IDS)
+def test_admin_routes_use_the_configured_scope(monkeypatch, method, path, body):
+    """The scope comes from guardian.required_scope, not a hard-coded security_admin."""
+    _need("fastapi")
+    _need("httpx")
+    from fastapi.testclient import TestClient
+
+    from governance.lib.security import dashboard_api
+
+    monkeypatch.setattr(dashboard_api, "JWT_SECRET", SECRET)
+    cfg = _guardian_cfg()
+    cfg.guardian.required_scope = "ops_admin"
+    client = TestClient(dashboard_api.create_app(config=cfg), raise_server_exceptions=False)
+    r = _call(client, method, path, body, {"Authorization": "Bearer " + _jwt(scope=["security_admin"])})
+    assert r.status_code == 403 and "ops_admin" in r.text, r.text
+    r = _call(client, method, path, body, {"Authorization": "Bearer " + _jwt(scope=["ops_admin"])})
+    assert r.status_code != 403, r.text
+
+
+@pytest.mark.parametrize("path", ["/api/security/compliance/soc2", "/api/security/compliance/doi"],
+                         ids=["soc2", "doi"])
+def test_compliance_without_config_requires_security_admin(monkeypatch, path):
+    _need("fastapi")
+    _need("httpx")
+    from fastapi.testclient import TestClient
+
+    from governance.lib.security import dashboard_api
+
+    monkeypatch.setattr(dashboard_api, "JWT_SECRET", SECRET)
+    client = TestClient(dashboard_api.create_app(config=None), raise_server_exceptions=False)
+    body = {"period_start": "", "period_end": ""}
+    r = _call(client, "POST", path, body, {"Authorization": "Bearer " + _jwt(scope=["security_dashboard"])})
+    assert r.status_code == 403, r.text
+    r = _call(client, "POST", path, body, {"Authorization": "Bearer " + _jwt(scope=["security_admin"])})
+    assert r.status_code == 500 and r.json() == {"detail": "Audit bus not available"}, r.text
 
 
 def test_quarantine_scope_checked_before_body(api):

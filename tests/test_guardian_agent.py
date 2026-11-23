@@ -221,3 +221,24 @@ class TestConfigChange:
         manifest = {"permitted_tools": ["security_admin"]}
         result = guardian.set_autonomy_level("INVALID", manifest)
         assert result is False
+
+    @pytest.mark.parametrize("permitted", ["xsecurity_adminx", "security_admin",
+                                           {"security_admin": 1}, None],
+                             ids=["substring", "bare-string", "dict", "missing"])
+    def test_scope_must_be_a_list(self, guardian, permitted):
+        """permitted_tools that is not a list never grants the scope (no substring match)."""
+        manifest = {"permitted_tools": permitted, "agent_id": "x", "audit_session_id": "s"}
+        before = guardian.autonomy_level
+        assert guardian.set_autonomy_level("ADVISORY", manifest) is False
+        assert guardian.autonomy_level == before
+        guardian._global_lockdown = True
+        assert guardian.lift_global_lockdown(manifest) is False
+        assert guardian._global_lockdown is True
+
+    def test_lift_lockdown_with_correct_scope(self, guardian):
+        """Positive control: a list holding security_admin lifts the lockdown."""
+        manifest = {"permitted_tools": ["Read", "security_admin"],
+                    "agent_id": "admin", "audit_session_id": "session-1"}
+        guardian._global_lockdown = True
+        assert guardian.lift_global_lockdown(manifest) is True
+        assert guardian._global_lockdown is False
