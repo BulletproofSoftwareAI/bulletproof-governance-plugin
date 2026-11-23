@@ -16,17 +16,27 @@
 
 set -uo pipefail
 
-if [ "${GOVERNANCE_POLICY_DIR+set}" = set ]; then
-    # Root-owned policy mode: the code is this script's own plugin, never CLAUDE_PLUGIN_ROOT.
-    PLUGIN_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-else
-    PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
-fi
 # Configuration (all optional; see docs/CONFIGURATION.md):
 #   GOVERNANCE_SECRETS_HELPER  a bash file defining vault_export_secrets NAME..., sourced to
 #                              resolve QDRANT_API_KEY when it is not already in the env
 #   GOVERNANCE_PYTHON          interpreter with requirements.txt installed
-VAULT_ENV="${GOVERNANCE_SECRETS_HELPER:-$HOME/.claude/scripts/vault-env.sh}"
+if [ "${GOVERNANCE_POLICY_DIR+set}" = set ]; then
+    # Root-owned policy mode: nothing in the environment picks code. PATH is fixed before
+    # any command runs (dirname, cat, date and mkdir would otherwise come from it), the
+    # loader and macOS toolchain selectors are dropped (the /usr/bin/python3 stub honours
+    # DEVELOPER_DIR), the code is this script's own plugin (never CLAUDE_PLUGIN_ROOT), and
+    # the secrets helper is a fixed file in the policy dir (never GOVERNANCE_SECRETS_HELPER).
+    PATH=/usr/bin:/bin
+    export PATH
+    unset DEVELOPER_DIR SDKROOT TOOLCHAINS LD_PRELOAD LD_AUDIT LD_LIBRARY_PATH GCONV_PATH
+    _gov_self="${BASH_SOURCE[0]}"
+    case "$_gov_self" in */*) _gov_dir="${_gov_self%/*}" ;; *) _gov_dir=. ;; esac
+    PLUGIN_ROOT="$(CDPATH='' cd -P -- "$_gov_dir/.." && pwd -P)"
+    VAULT_ENV="${GOVERNANCE_POLICY_DIR}/secrets-helper.sh"
+else
+    PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+    VAULT_ENV="${GOVERNANCE_SECRETS_HELPER:-$HOME/.claude/scripts/vault-env.sh}"
+fi
 DEFAULT_VENV_PY="/usr/local/governance-venv/bin/python3"
 # Logs live in the per-user data dir, outside the versioned plugin directory, so they
 # survive plugin updates (hooks/lib/data-dir.sh, governance/lib/paths.py).

@@ -55,6 +55,52 @@ def _exe(path: Path, body: str):
     return path
 
 
+# ---- a plugin copy with a trusted interpreter, so policy-mode cases can fail -----------
+@pytest.fixture
+def plugin(tmp_path, request, monkeypatch):
+    """A copy of the plugin whose loader also trusts the test uid (a child process trusts
+    only uid 0, and a test cannot create root-owned files), with a test venv as its
+    governance venv. In policy mode its wrappers therefore always find a trusted
+    interpreter and run the hook, on any host; a revert of any fix can then fail a test.
+    The copy is made from the working tree at test time."""
+    from governance.lib import paths
+    if not os.access("/usr/bin/python3", os.X_OK):
+        pytest.fail("policy-mode tests need /usr/bin/python3 (the wrappers' trust check)")
+    monkeypatch.setattr(paths, "POLICY_OWNER_UID", os.getuid())
+    base = _safe_base(tmp_path, request)
+    plug = base / "plugin"
+    for d in ("hooks", "governance", "state", "guards"):
+        shutil.copytree(ROOT / d, plug / d, ignore=shutil.ignore_patterns("__pycache__"))
+    pp = plug / "governance" / "lib" / "paths.py"
+    text = pp.read_text()
+    assert "POLICY_OWNER_UID = 0" in text
+    pp.write_text(text.replace("POLICY_OWNER_UID = 0", "POLICY_OWNER_UID = %d" % os.getuid(), 1))
+    venv = base / "venv"
+    # Built from the root-owned system interpreter: a base install the test uid owns in a
+    # group-writable tree (Homebrew's Cellar is 0775) is rightly refused.
+    subprocess.run(["/usr/bin/python3", "-m", "venv", "--without-pip", str(venv)], check=True,
+                   timeout=120, capture_output=True)
+    import yaml
+    for sp in venv.glob("lib/python*/site-packages"):
+        (sp / "_test_yaml.pth").write_text(str(Path(yaml.__file__).resolve().parent.parent) + "\n")
+    for w in WRAPPERS:
+        f = plug / "hooks" / ("%s.sh" % w)
+        t = f.read_text()
+        assert '"/usr/local/governance-venv/bin/python3"' in t
+        f.write_text(t.replace('"/usr/local/governance-venv/bin/python3"',
+                               '"%s"' % (venv / "bin" / "python3")))
+    py = str(venv / "bin" / "python3")
+    why = subprocess.run(["/usr/bin/python3", "-I", str(plug / "hooks" / "lib" / "trust_check.py"),
+                          "interpreter", py], capture_output=True, text=True, timeout=60)
+    assert why.returncode == 0, ("test venv not trusted", why.stdout)
+    return plug
+
+
+def _ran_the_hook(p) -> bool:
+    """Policy mode reached a hook (it did not stop at the no-interpreter branch)."""
+    return "NOT evaluating" not in p.stderr and "cannot load the governance library" not in p.stderr
+
+
 # ---- CLAUDE_PLUGIN_ROOT picks the code --------------------------------------------------
 def _evil_root(tmp_path, mark: Path) -> Path:
     """A full copy of the plugin (so every check a wrapper runs from its root still works)
@@ -70,56 +116,90 @@ def _evil_root(tmp_path, mark: Path) -> Path:
 
 @pytest.mark.parametrize("wrapper", WRAPPERS)
 @pytest.mark.parametrize("policy", [True, False], ids=["policy", "unset-control"])
-def test_plugin_root_env_does_not_pick_the_code(tmp_path, wrapper, policy):
+def test_plugin_root_env_does_not_pick_the_code(tmp_path, plugin, wrapper, policy):
     mark = tmp_path / "MARK"
     evil = _evil_root(tmp_path, mark)
     env = _env(tmp_path, policy, CLAUDE_PLUGIN_ROOT=evil, GOVERNANCE_PYTHON=sys.executable)
-    p = _run(["/bin/bash", "-p", str(HOOKS / ("%s.sh" % wrapper))], env)
+    p = _run(["/bin/bash", "-p", str(plugin / "hooks" / ("%s.sh" % wrapper))], env)
     assert p.returncode == 0, p.stderr[-600:]
     assert mark.exists() is (not policy), (policy, p.stderr[-600:])
+    assert _ran_the_hook(p), p.stderr[-600:]
 
 
 # ---- GOVERNANCE_PYTHON picks the interpreter --------------------------------------------
 @pytest.mark.parametrize("wrapper", WRAPPERS)
 @pytest.mark.parametrize("policy", [True, False], ids=["policy", "unset-control"])
-def test_governance_python_env_is_ignored(tmp_path, wrapper, policy):
+def test_governance_python_env_is_ignored(tmp_path, plugin, wrapper, policy):
     mark = tmp_path / "MARK"
     fake = _exe(tmp_path / "fake-python",
                 "#!/bin/sh\necho ran >> %s\nexec %s \"$@\"\n" % (mark, sys.executable))
     env = _env(tmp_path, policy, GOVERNANCE_PYTHON=fake)
-    p = _run(["/bin/bash", "-p", str(HOOKS / ("%s.sh" % wrapper))], env)
+    p = _run(["/bin/bash", "-p", str(plugin / "hooks" / ("%s.sh" % wrapper))], env)
     assert p.returncode == 0, p.stderr[-600:]
     assert mark.exists() is (not policy), (policy, p.stderr[-600:])
+    assert _ran_the_hook(p), p.stderr[-600:]
 
 
 # ---- PYTHONPATH (sitecustomize) reaches the hook interpreter ---------------------------
 @pytest.mark.parametrize("wrapper", WRAPPERS)
 @pytest.mark.parametrize("policy", [True, False], ids=["policy", "unset-control"])
-def test_pythonpath_sitecustomize_does_not_run(tmp_path, wrapper, policy):
+def test_pythonpath_sitecustomize_does_not_run(tmp_path, plugin, wrapper, policy):
     mark = tmp_path / "MARK"
     site = tmp_path / "evil-site"
     site.mkdir()
     (site / "sitecustomize.py").write_text("open(%r, 'a').write('site ran\\n')\n" % str(mark))
     env = _env(tmp_path, policy, PYTHONPATH=site, GOVERNANCE_PYTHON=sys.executable)
-    p = _run(["/bin/bash", "-p", str(HOOKS / ("%s.sh" % wrapper))], env)
+    p = _run(["/bin/bash", "-p", str(plugin / "hooks" / ("%s.sh" % wrapper))], env)
     assert p.returncode == 0, p.stderr[-600:]
     assert mark.exists() is (not policy), (policy, p.stderr[-600:])
+    assert _ran_the_hook(p), p.stderr[-600:]
 
 
-# ---- GOVERNANCE_SECRETS_HELPER is sourced (code execution) ------------------------------
+# ---- PATH picks the commands the wrapper runs (dirname decides the code root) ----------
 @pytest.mark.parametrize("wrapper", WRAPPERS)
 @pytest.mark.parametrize("policy", [True, False], ids=["policy", "unset-control"])
-def test_secrets_helper_is_sourced_only_when_root_owned(tmp_path, wrapper, policy):
+def test_path_decoys_do_not_run(tmp_path, plugin, wrapper, policy):
+    mark = tmp_path / "MARK"
+    evil_bin = tmp_path / "evil-bin"
+    evil_bin.mkdir()
+    for name in ("dirname", "cat", "date", "mkdir"):
+        real = shutil.which(name, path="/usr/bin:/bin")
+        _exe(evil_bin / name, "#!/bin/sh\necho %s >> %s\nexec %s \"$@\"\n" % (name, mark, real))
+    env = _env(tmp_path, policy, GOVERNANCE_PYTHON=sys.executable)
+    env["PATH"] = "%s:/usr/bin:/bin" % evil_bin
+    p = _run(["/bin/bash", "-p", str(plugin / "hooks" / ("%s.sh" % wrapper))], env)
+    assert p.returncode == 0, p.stderr[-600:]
+    assert mark.exists() is (not policy), (policy, mark.read_text() if mark.exists() else "")
+    assert _ran_the_hook(p), p.stderr[-600:]
+
+
+# ---- the secrets helper is sourced code -------------------------------------------------
+@pytest.mark.parametrize("wrapper", WRAPPERS)
+@pytest.mark.parametrize("policy", [True, False], ids=["policy", "unset-control"])
+def test_secrets_helper_env_is_ignored_and_the_fixed_one_must_be_root_owned(
+        tmp_path, plugin, wrapper, policy):
+    """Policy mode ignores GOVERNANCE_SECRETS_HELPER and sources only
+    <policy dir>/secrets-helper.sh, and only when root owns it (here the test uid owns it,
+    and a child trusts only uid 0... but this plugin copy trusts the test uid, so the
+    fixed helper is made group-writable to be refused)."""
     mark = tmp_path / "MARK"
     helper = tmp_path / "helper.sh"
-    helper.write_text("echo sourced >> %s\nvault_export_secrets() { return 1; }\n" % mark)
+    helper.write_text("echo env-helper >> %s\nvault_export_secrets() { return 1; }\n" % mark)
+    pol = tmp_path / "no-policy-dir"
+    pol.mkdir()
+    fixed = pol / "secrets-helper.sh"
+    fixed.write_text("echo fixed-helper >> %s\nvault_export_secrets() { return 1; }\n" % mark)
+    os.chmod(fixed, 0o664)
     env = _env(tmp_path, policy, GOVERNANCE_SECRETS_HELPER=helper,
                GOVERNANCE_PYTHON=sys.executable)
-    p = _run(["/bin/bash", "-p", str(HOOKS / ("%s.sh" % wrapper))], env)
+    p = _run(["/bin/bash", "-p", str(plugin / "hooks" / ("%s.sh" % wrapper))], env)
     assert p.returncode == 0, p.stderr[-600:]
-    assert mark.exists() is (not policy), (policy, p.stderr[-600:])
+    got = mark.read_text() if mark.exists() else ""
     if policy:
+        assert got == "", got
         assert "secrets helper not used" in p.stderr, p.stderr[-600:]
+    else:
+        assert got == "env-helper\n", got
 
 
 # ---- BASH_ENV, and `bash` from PATH: hooks.json runs /bin/bash -p ----------------------

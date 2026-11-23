@@ -363,8 +363,24 @@ def trusted_interpreter(py) -> Optional[str]:
             if why:
                 return why
     cfg = real / "pyvenv.cfg"
-    if os.path.lexists(str(cfg)):
-        return trusted_root_file(cfg)
+    if not os.path.lexists(str(cfg)):
+        return None
+    why = trusted_root_file(cfg)
+    if why:
+        return why
+    # The base installation the venv runs on (its stdlib): `home` and the lib dirs beside it.
+    try:
+        home = next((ln.split("=", 1)[1].strip() for ln in open(str(cfg), encoding="utf-8")
+                     if ln.split("=", 1)[0].strip() == "home"), None)
+    except (OSError, UnicodeDecodeError) as e:
+        return "%s refused (%s)" % (cfg, type(e).__name__)
+    if home:
+        h = Path(home)
+        for d in [h] + sorted(h.parent.glob("lib/python3*")):
+            if d.is_absolute() and d.exists():
+                _, why = _resolve_policy_dir(d)
+                if why:
+                    return why
     return None
 
 
