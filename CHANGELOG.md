@@ -29,6 +29,9 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   `guardian.required_scope` (default `security_admin`), as `PUT /api/security/guardian/config`
   already did. Tokens from `POST /api/security/token` carry only `security_dashboard`, so
   they can no longer promote or reject; mint an admin token outside the API for that.
+- **Compliance reports need the Guardian admin scope.** `POST /api/security/compliance/soc2`
+  and `/doi` write an audit event, and took any valid token. They now answer 403 without
+  `guardian.required_scope`, checked before the body is read.
 - **A token's scope must be a list.** A string scope matched by substring
   (`"xsecurity_adminx"` passed the admin check), a dict by key, and a number gave a 500;
   all now get 403. A hand-minted token whose scope is the bare string `"security_admin"`

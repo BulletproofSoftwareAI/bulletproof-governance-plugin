@@ -144,6 +144,14 @@ def create_app(qdrant=None, audit_bus=None, config=None) -> FastAPI:
     app.state.audit_bus = audit_bus
     app.state.config = config
 
+    def _require_admin(user: dict) -> None:
+        """403 unless the token holds the Guardian admin scope (security_admin when no
+        config is loaded). Used by every route that changes state or writes audit."""
+        cfg = app.state.config
+        required = cfg.guardian.required_scope if cfg else "security_admin"
+        if not _has_scope(user, required):
+            raise HTTPException(403, f"Requires {required} scope")
+
     # ------------------------------------------------------------------
     # Health check (no auth required)
     # ------------------------------------------------------------------
@@ -298,11 +306,8 @@ def create_app(qdrant=None, audit_bus=None, config=None) -> FastAPI:
     ):
         """Promote or reject a quarantined entry (requires the Guardian admin scope)."""
         # Promoting quarantined memory is as privileged as changing the Guardian config,
-        # so it takes the same scope; without a config the default is security_admin.
-        cfg = app.state.config
-        required = cfg.guardian.required_scope if cfg else "security_admin"
-        if not _has_scope(user, required):
-            raise HTTPException(403, f"Requires {required} scope")
+        # so it takes the same scope.
+        _require_admin(user)
         body = await request.json()
         action = body.get("action", "")
         reason = body.get("reason", "")
@@ -464,7 +469,9 @@ def create_app(qdrant=None, audit_bus=None, config=None) -> FastAPI:
         request: Request,
         user: dict = Depends(get_current_user),
     ):
-        """Generate SOC 2 Type II report."""
+        """Generate SOC 2 Type II report (requires the Guardian admin scope)."""
+        # Generating a report writes an audit event, so it takes the admin scope.
+        _require_admin(user)
         body = await request.json()
         period_start = body.get("period_start", "")
         period_end = body.get("period_end", "")
@@ -490,7 +497,8 @@ def create_app(qdrant=None, audit_bus=None, config=None) -> FastAPI:
         request: Request,
         user: dict = Depends(get_current_user),
     ):
-        """Generate DOI disclosure report."""
+        """Generate DOI disclosure report (requires the Guardian admin scope)."""
+        _require_admin(user)
         body = await request.json()
         period_start = body.get("period_start", "")
         period_end = body.get("period_end", "")

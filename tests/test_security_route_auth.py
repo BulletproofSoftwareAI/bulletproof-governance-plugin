@@ -6,8 +6,9 @@ Each route must answer 401 when the credential is missing, empty, malformed, uns
 signed with another or an empty key, expired, or issued by someone else; a valid
 credential must reach the handler (positive control: the exact status and detail the
 handler gives with no backend attached, so a 401 is the auth check and not a broken
-route). PUT guardian/config and POST quarantine/{id} (promote or reject) must also refuse
-(403) a valid token that lacks the required scope, or whose scope is not a list. Every
+route). PUT guardian/config, POST quarantine/{id} (promote or reject) and the two POST
+compliance report routes must also refuse (403) a valid token that lacks the required
+scope, or whose scope is not a list. Every
 route of the app is either authenticated and listed here, or on an explicit open
 allowlist.
 """
@@ -169,6 +170,22 @@ def test_scope_must_be_a_list(api, method, path, body, scope):
     client, _ = api
     r = _call(client, method, path, body, {"Authorization": "Bearer " + _jwt(scope=scope)})
     assert r.status_code == 403, r.text
+
+
+@pytest.mark.parametrize("path", ["/api/security/compliance/soc2", "/api/security/compliance/doi"],
+                         ids=["soc2", "doi"])
+def test_compliance_reports_need_admin_scope(api, path):
+    """A report writes an audit event, so it needs the admin scope, checked before the body."""
+    client, _ = api
+    dash = {"Authorization": "Bearer " + _jwt(scope=["security_dashboard"])}
+    r = client.post(path, json={"period_start": "", "period_end": ""}, headers=dash)
+    assert r.status_code == 403, r.text
+    r = client.post(path, content=b"{", headers=dict(dash, **{"Content-Type": "application/json"}))
+    assert r.status_code == 403, r.text
+    # Positive control: the admin scope passes the check (no audit bus is attached here).
+    r = client.post(path, json={"period_start": "", "period_end": ""},
+                    headers={"Authorization": "Bearer " + _jwt(scope=["security_admin"])})
+    assert r.status_code == 500 and r.json() == {"detail": "Audit bus not available"}, r.text
 
 
 def test_quarantine_scope_checked_before_body(api):
