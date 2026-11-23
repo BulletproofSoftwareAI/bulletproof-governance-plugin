@@ -46,6 +46,9 @@ def _validate_jwt(token: str) -> dict:
             JWT_SECRET,
             algorithms=[JWT_ALGORITHM],
             issuer=JWT_ISSUER,
+            # A token without exp would never expire; create_token always sets it, so
+            # only a hand-made token lacks it (Code Hardener triage of 7a1abef).
+            options={"require": ["exp"]},
         )
         return payload
     except jwt.ExpiredSignatureError:
@@ -61,6 +64,17 @@ async def get_current_user(
     if not credentials:
         raise HTTPException(401, "Missing authorization token")
     return _validate_jwt(credentials.credentials)
+
+
+def _has_scope(user: dict, required: str) -> bool:
+    """True only when the token's scope is a list that contains `required`.
+
+    A non-list scope is refused: a string would make `in` a substring test
+    ("xsecurity_adminx" would pass), a dict a key test, and a number would raise.
+    An empty `required` refuses every token.
+    """
+    scope = user.get("scope")
+    return isinstance(scope, list) and bool(required) and required in scope
 
 
 def create_token(subject: str, scope: list[str] = None) -> str:
@@ -282,7 +296,13 @@ def create_app(qdrant=None, audit_bus=None, config=None) -> FastAPI:
         request: Request,
         user: dict = Depends(get_current_user),
     ):
-        """Promote or reject a quarantined entry."""
+        """Promote or reject a quarantined entry (requires the Guardian admin scope)."""
+        # Promoting quarantined memory is as privileged as changing the Guardian config,
+        # so it takes the same scope; without a config the default is security_admin.
+        cfg = app.state.config
+        required = cfg.guardian.required_scope if cfg else "security_admin"
+        if not _has_scope(user, required):
+            raise HTTPException(403, f"Requires {required} scope")
         body = await request.json()
         action = body.get("action", "")
         reason = body.get("reason", "")
@@ -346,12 +366,11 @@ def create_app(qdrant=None, audit_bus=None, config=None) -> FastAPI:
         user: dict = Depends(get_current_user),
     ):
         """Update Guardian configuration (requires security_admin scope)."""
-        scope = user.get("scope", [])
         cfg = app.state.config
         if not cfg:
             raise HTTPException(500, "Config not loaded")
 
-        if cfg.guardian.required_scope not in scope:
+        if not _has_scope(user, cfg.guardian.required_scope):
             raise HTTPException(403, f"Requires {cfg.guardian.required_scope} scope")
 
         body = await request.json()
