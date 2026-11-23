@@ -163,9 +163,25 @@ def load_classification_patterns(path: Optional[Path] = None) -> dict:
     """Load content classification patterns from YAML."""
     if path is None:
         from governance.lib import paths
-        path = paths.state_file("classification-patterns.yaml")
+        r = paths.read_policy("classification-patterns.yaml")
+        if r.text is None:
+            # {} would classify everything as public (fail open), so the strict default
+            # in policy mode sends every write down the confidential (review) path.
+            return dict(STRICT_CLASSIFICATION_PATTERNS) if r.strict else {}
+        try:
+            data = yaml.safe_load(r.text) or {}
+        except Exception:
+            data = None
+        if not isinstance(data, dict):
+            return dict(STRICT_CLASSIFICATION_PATTERNS) if r.policy_mode else {}
+        return data
     try:
         with open(path) as f:
             return yaml.safe_load(f) or {}
     except Exception:
         return {}
+
+
+# The strict default when a root-owned classification file is refused: every content
+# matches "confidential" (queued for review), never "public".
+STRICT_CLASSIFICATION_PATTERNS = {"confidential": [r"(?s)^"]}

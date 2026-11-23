@@ -125,6 +125,22 @@ def load_static_manifest(agent_id: str) -> Optional[dict]:
     except (ValueError, OSError):
         return None
 
+    from governance.lib import paths
+    if paths.policy_dir() is not None:
+        # Root-owned policy dir: only a file that passes the ownership checks is used;
+        # anything else is None, so the caller falls back to the restrictive default.
+        r = paths.read_policy("manifests/%s.yaml" % agent_id)
+        if r.text is None:
+            return None
+        try:
+            manifest = yaml.safe_load(r.text)
+        except Exception:
+            return None
+        if not isinstance(manifest, dict):
+            return None
+        manifest["manifest_hash"] = _hash_manifest(manifest)
+        return manifest
+
     if not path.exists():
         return None
     try:
@@ -143,6 +159,14 @@ def load_all_static_manifests() -> list[dict]:
     manifests_dir = _get_manifests_dir()
     if not manifests_dir.exists():
         return []
+    from governance.lib import paths
+    if paths.policy_dir() is not None:
+        out = []
+        for path in sorted(manifests_dir.glob("*.yaml")):
+            m = load_static_manifest(path.stem)
+            if m is not None:
+                out.append(m)
+        return out
     result = []
     for path in sorted(manifests_dir.glob("*.yaml")):
         try:

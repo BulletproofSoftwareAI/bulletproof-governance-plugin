@@ -83,8 +83,14 @@ def main():
             msg += (f" {len(invalid)} invalid "
                     f"(using restrictive defaults): {names}")
 
-        # Output empty JSON — systemMessage stdout gets displayed to user
-        print('{}')
+        # A refused root-owned policy file is shown to the user (systemMessage) and was
+        # logged to <data>/logs/policy-errors.log by read_policy; otherwise stay quiet.
+        from governance.lib import paths as _paths
+        warnings = _paths.policy_warnings()
+        if warnings:
+            print(json.dumps({"systemMessage": "\n".join(warnings)}))
+        else:
+            print('{}')
 
     except Exception:
         # Never block session start

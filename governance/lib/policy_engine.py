@@ -181,7 +181,16 @@ def load_tool_tiers(path: Optional[Path] = None) -> dict:
     """Load tool tier configuration from YAML file."""
     if path is None:
         from governance.lib import paths
-        path = paths.state_file("tool-tiers.yaml")
+        # Through the policy reader: with GOVERNANCE_POLICY_DIR set a refused file gives
+        # {} (strict: every tool is "elevated" and needs the manifest's permission).
+        r = paths.read_policy("tool-tiers.yaml")
+        if r.text is None:
+            return {}
+        try:
+            data = yaml.safe_load(r.text) or {}
+        except Exception:
+            return {}
+        return data if isinstance(data, dict) else {}
     try:
         with open(path) as f:
             return yaml.safe_load(f) or {}
