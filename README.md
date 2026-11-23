@@ -31,12 +31,19 @@ Claude Code plugin with pre/post-tool hooks.
   hard stop runs only when `CLAUDE_DATA_CLASSIFICATION_GATE=1` is in the environment
   Claude Code starts with: it applies to the whole session, not per skill, because a
   skill cannot set a hook's environment. ([CONFIGURATION.md](docs/CONFIGURATION.md#approval-gate-and-the-approver))
+  The approver is Telegram (`guards/telegram_approval.py`) and, since 0.3.7, a `web` backend
+  (`guards/web_approval.py`) for an approver who works in a local web page run by another
+  account; when both are configured, both are asked and the first decision wins. The `web`
+  backend is off unless a config file selects it, never the environment.
+  ([CONFIGURATION.md](docs/CONFIGURATION.md#the-web-approver-since-037))
 - **Change-impact gate** — risky changes (keys, ssh, hooks/settings, launchd/systemd,
   cron, firewall, destructive docker...) are denied until a ledger entry records what
   depends on the target. ([change_impact/docs/spec.md](change_impact/docs/spec.md))
 - **Opt-in guards** — destructive-action, credential-write, secret-output redaction,
-  self-kill, estate-constraint, dead-end and open-ended-question gates you register
-  one at a time. ([guards/README.md](guards/README.md))
+  self-kill, estate-constraint, dead-end and open-ended-question gates, and (since 0.3.8)
+  the install gate, which you register one at a time. Since 0.3.11 the secret-output guard
+  also wraps and redacts reads of a container's `/secrets` mount, and fails closed when its
+  redactor is missing. ([guards/README.md](guards/README.md))
 
 ### Two tiers
 
@@ -103,6 +110,16 @@ data directory, and that copy is the one to edit (updates never overwrite it):
   — your private estate/wording files, read from beside the code (examples ship as
   `*.example.*`). See [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
+**Root-owned policy mode (since 0.3.13).** With `GOVERNANCE_POLICY_DIR` set (set it only
+through a root-owned source, such as managed settings: the plugin does not check where it came
+from), the four policy YAMLs and the agent manifests are read from that directory, not the
+data directory, and only when it, every parent and the file are root-owned with no group or
+other write. Anything else is refused and the guard uses its strict default. In that mode the
+environment no longer chooses the hooks' code, interpreter, secrets helper or kill switches,
+provided the installed plugin copy is root-owned too. Some settings are still read from the
+environment; CONFIGURATION.md lists them.
+([CONFIGURATION.md](docs/CONFIGURATION.md#root-owned-policy-directory-governance_policy_dir))
+
 ## Security collections
 
 `scripts/create_security_collections.py` provisions the Qdrant collections the
@@ -167,6 +184,31 @@ minor spelling artifacts.
 - **Installed hardened copies differ from the 0.3.5 pins until reinstalled.** Five pinned files changed, the tripwire among them (see `CHANGELOG.md`, 0.3.5, Upgrade notes).
 - **OpenSSF Scorecard has not run.** The workflow now uses `scorecard-action` v2.5.0 and is skipped while the repository is private, because it uploads to code scanning. An actual run is unverified until the repository is public.
 - **The timing yardstick's reference is derived, not measured on a quiet machine.** The tests scale their timing bounds by how much slower the machine runs a fixed yardstick than `YARDSTICK_REF_MS` (1.2 ms), a value computed from a run in low-power mode (`change_impact/tests/_harness.py` says how). It should be re-measured on a quiet machine.
+
+## Place in the Bulletproof suite
+
+governance is one of the Claude Code plugins in release one of the
+[Bulletproof suite](https://github.com/BulletproofSoftwareAI/bulletproofsoftware). Release one
+is in progress and has no tag yet. What the suite's `main` records today:
+
+- `components.lock` pins this repository at tag `governance--v0.3.13`, commit
+  `5cc1831bc81a992144d0b24cd6aab017b4741a65` (this repository's `main`), for the
+  `workspace` image.
+- `build/components/governance.files` lists the paths copied into that image. `tests/`,
+  `media/`, `docs/media/`, `.github/`, `launchd/` (macOS only) and the development files are
+  left out.
+- The plugin is installed from the suite's own local marketplace, `bulletproof`
+  (`build/components/claude-seed.json`). The seed settings set `GOVERNANCE_DATA_DIR` to
+  `/data/claude/governance`, outside the plugin data directory that an uninstall removes.
+- The suite's managed settings set `GOVERNANCE_POLICY_DIR` to `/opt/bp/etc/governance/policy`,
+  so the plugin runs in its root-owned policy mode (0.3.13, see Configuration). The image
+  copies this plugin's own policy templates and manifests there, root-owned and read-only
+  (`images/workspace/Dockerfile`).
+- Four of the opt-in guards are registered through those managed settings, not through this
+  plugin's `hooks/hooks.json`: destructive-action, credential-write, secret-output and the
+  install gate. Each runs from a root-owned copy through the suite's launcher
+  (`images/workspace/rootfs/etc/claude-code/managed-settings.json`,
+  `images/workspace/rootfs/opt/bp/libexec/bp-guard-run`).
 
 ## Security
 
