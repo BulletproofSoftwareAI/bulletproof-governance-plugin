@@ -303,12 +303,21 @@ def load_security_config() -> SecurityConfig:
             if full_path.exists():
                 with open(full_path) as f:
                     data = yaml.safe_load(f) or {}
-                config.host_allowlist = data.get("allowed_hosts", [])
+                hosts = data.get("allowed_hosts", [])
+                if isinstance(hosts, list) and all(isinstance(h, str) for h in hosts):
+                    config.host_allowlist = hosts
+                else:
+                    logger.warning("host allowlist in %s is not a list of strings (%s); "
+                                   "allowlist is empty", full_path, type(hosts).__name__)
+                    config.host_allowlist = []
         except Exception as e:
             # Never rebuild the path here: a non-string host_allowlist_path is what made
-            # the try fail, and raising again would escape load_security_config.
-            logger.warning("host allowlist %.200r (from %s) not loaded (%s); allowlist is empty",
-                           allowlist_path, config_path, type(e).__name__)
+            # the try fail, and raising again would escape load_security_config. Only a
+            # string is shown (cut before repr, so no large value is expanded).
+            shown = repr(allowlist_path[:200]) if isinstance(allowlist_path, str) \
+                else "<%s>" % type(allowlist_path).__name__
+            logger.warning("host allowlist %s (from %s) not loaded (%s); allowlist is empty",
+                           shown, config_path, type(e).__name__)
             config.host_allowlist = []
 
     return config

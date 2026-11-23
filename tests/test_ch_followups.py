@@ -71,6 +71,25 @@ def test_non_string_allowlist_path_is_logged_not_raised(monkeypatch, tmp_path, c
     assert len(msgs) == 1 and "allowlist is empty" in msgs[0], msgs
 
 
+@pytest.mark.parametrize("hosts", ['"example.com"', "null", "[a, 1]", "{a: 1}"])
+def test_allowed_hosts_must_be_a_list_of_strings(monkeypatch, tmp_path, caplog, hosts):
+    cfg_file = tmp_path / "security-config.yaml"
+    cfg_file.write_text("host_allowlist_path: hosts.yaml\n")
+    (tmp_path / "hosts.yaml").write_text("allowed_hosts: %s\n" % hosts)
+    with caplog.at_level(logging.WARNING, logger="governance.security.security_config"):
+        cfg = _load_config(monkeypatch, cfg_file)
+    assert cfg.host_allowlist == []
+    msgs = [r.getMessage() for r in caplog.records if r.name == "governance.security.security_config"]
+    assert len(msgs) == 1 and "not a list of strings" in msgs[0], msgs
+
+
+def test_allowed_hosts_list_is_kept(monkeypatch, tmp_path):
+    cfg_file = tmp_path / "security-config.yaml"
+    cfg_file.write_text("host_allowlist_path: hosts.yaml\n")
+    (tmp_path / "hosts.yaml").write_text("allowed_hosts: [a.example, b.example]\n")
+    assert _load_config(monkeypatch, cfg_file).host_allowlist == ["a.example", "b.example"]
+
+
 @pytest.mark.parametrize("body", ["- a\n- b\n", "just a string\n", "42\n"])
 def test_config_that_is_not_a_mapping_uses_defaults(monkeypatch, tmp_path, caplog, body):
     cfg_file = tmp_path / "security-config.yaml"
@@ -140,11 +159,21 @@ for cmd in ("/usr/bin/python3 /x/not-launched.py",  # governance command not via
         W.validate_transform(o, d, prof)
     except AssertionError:
         refused += 1
+# "not in canonical wrapped form": unwrap succeeds but wrapping it again differs.
+W.unwrap = lambda c, prof: c.rstrip()
+d = {"env": dict(W.ENV_PINS), "hooks": {"Stop": [{"hooks": [{"type": "command",
+                                                             "command": prof.launcher + " x "}]}]}}
+cases.append(d)
+try:
+    W.validate_transform({"hooks": {"Stop": [{"hooks": [{"type": "command",
+                                                         "command": prof.launcher + " x"}]}]}}, d, prof)
+except AssertionError as e:
+    refused += "canonical" in str(e)
 print("optimize=%d refused=%d/%d" % (sys.flags.optimize, refused, len(cases)))
 """
     r = _run_optimized(code)
     assert r.returncode == 0, r.stderr
-    assert r.stdout.strip() == "optimize=1 refused=5/5", r.stdout + r.stderr
+    assert r.stdout.strip() == "optimize=1 refused=6/6", r.stdout + r.stderr
 
 
 def test_outbound_surface_tier_check_survives_python_O():
