@@ -2,7 +2,8 @@
 """Memory Integrity PreToolUse hook — 4-stage pipeline for memory writes.
 
 Matches: mcp__claude-memory__memory_store
-Runs BEFORE pre_tool_check.py. FAIL CLOSED on exception.
+Runs BEFORE pre_tool_check.py. FAIL OPEN on an exception (logged to
+memory-integrity-errors.log); a pipeline verdict and a use-policy rejection block.
 
 Pipeline: provenance -> semantic consistency -> fact verification -> anomaly scoring.
 On failure: quarantine or reject, then block the write.
@@ -192,8 +193,8 @@ def main():
         except Exception:  # never let the error path raise
             log_dir = Path(os.environ.get("CLAUDE_CONFIG_DIR",
                                           str(Path.home() / ".claude"))) / "governance" / "logs"
-        log_dir.mkdir(parents=True, exist_ok=True)
         try:
+            log_dir.mkdir(parents=True, exist_ok=True)
             with open(log_dir / "memory-integrity-errors.log", "a") as f:
                 f.write(f"{datetime.now(timezone.utc).isoformat()} {type(e).__name__}: {e}\n")
                 traceback.print_exc(file=f)

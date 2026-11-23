@@ -12,9 +12,14 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   whole function, so every `memory_store` call with content and no `timestamp` raised
   `UnboundLocalError` before the pipeline ran. The fail-open handler allowed the write, and
   its log line hit the same error, so `memory-integrity-errors.log` stayed empty. The local
-  import is gone; a test now fails any function that reads a module name it rebinds later
-  (the pyflakes F823 class) across `hooks/`, `governance/lib`, `guards/`, `scripts/` and
-  `change_impact/`. The hook is opt-in (not in `hooks/hooks.json`).
+  import is gone. A test now fails any function in `hooks/`, `governance/lib`, `guards/`,
+  `scripts/` or `change_impact/` that binds a module-level or builtin name locally and reads
+  it where no binding has surely run first (the pyflakes F823 class). The error handler
+  also no longer raises when the log directory cannot be created. The hook is opt-in (not
+  in `hooks/hooks.json`).
+  **Upgrade note:** if you registered `memory_integrity_hook.py`, it now really runs the
+  four-stage pipeline, so memory writes it used to allow can be blocked or quarantined
+  (for example "Missing provenance fields" when a write has no session).
 
 ### Changed
 - **The security dashboard refuses a JWT without `exp`.** Such a token never expired.

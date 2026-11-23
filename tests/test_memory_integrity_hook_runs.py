@@ -28,6 +28,9 @@ def _run(tmp_path, tool_input, config=None):
         "CLAUDE_PLUGIN_ROOT": str(ROOT),
         "PYTHONPATH": str(ROOT),
         "PYTHONDONTWRITEBYTECODE": "1",
+        # Nothing reachable: a test must never touch a real Qdrant or Ollama.
+        "QDRANT_URL": "http://127.0.0.1:9",
+        "OLLAMA_URL": "http://127.0.0.1:9",
         # By default no such file: the built-in defaults are used.
         "SECURITY_CONFIG_PATH": str(config or tmp_path / "no-security-config.yaml"),
     }
