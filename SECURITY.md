@@ -288,6 +288,19 @@ What the default tier does guarantee since the 2026-11-10 review fixes:
   too: without the session id that hook records, every memory write is blocked with
   "Missing provenance fields: ['session_id']".
 
+With `GOVERNANCE_POLICY_DIR` set (a root-owned directory, delivered only through a
+root-owned source such as managed settings), the four policy YAMLs and the agent
+manifests are read only from that directory, after an ownership check of every
+directory and symlink on the way to it and of each file. A refused file gives its strict
+default, loudly (session-start message and `<data>/logs/policy-errors.log`). The
+environment overrides that could loosen the guard are then ignored, and an entry in the
+agent-writable manifest registry can only narrow the policy manifest. Known limitations
+of that mode: the session can delete its registry entry or change its session id, so
+per-delegation narrowing is advisory (never beyond the policy manifest); the service
+endpoints (`OLLAMA_URL`, `QDRANT_URL`, `OLLAMA_MODEL`, `SECURITY_DASHBOARD_PORT`) are
+still read from the environment; the hook wrappers' own environment is the second
+hardening step.
+
 To take the approver's identity and the gate code out of the session's reach, install
 them root-owned ([docs/HARDENED-MODE.md](docs/HARDENED-MODE.md)). Reports that depend on
 the session rewriting files its own user owns on a plugin-only install are known

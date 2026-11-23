@@ -597,3 +597,52 @@ def test_unset_mode_reads_a_large_file(policy, monkeypatch):
     f = policy.parent / "data" / "classification-patterns.yaml"
     f.write_text("restricted:\n  - 'zebra-marker'\n# " + "x" * (paths.POLICY_MAX_BYTES + 10) + "\n")
     assert load_classification_patterns() == {"restricted": ["zebra-marker"]}
+
+
+# ---- re-review 3 (LOW): the link-owner and link-count branches -----------------------
+def test_untrusted_link_inside_a_link_target_is_refused(policy, monkeypatch):
+    """The inner link sits in a safe dir but its owner is not trusted. lstat is
+    monkeypatched for that one link only, so its uid reads as another user."""
+    from governance.lib import paths
+    link = _two_level(policy, 0o755)
+    inner = str(policy.parent / "agent-volume" / "inner")
+    real_lstat = os.lstat
+
+    class _St:
+        def __init__(self, st):
+            self._st = st
+
+        def __getattr__(self, k):
+            return 54321 if k == "st_uid" else getattr(self._st, k)
+
+    monkeypatch.setattr(paths.os, "lstat",
+                        lambda q, *a, **kw: _St(real_lstat(q)) if str(q) == inner
+                        else real_lstat(q, *a, **kw))
+    monkeypatch.setenv("GOVERNANCE_POLICY_DIR", str(link))
+    assert _cfg().injection_similarity_threshold == 0.85
+    assert any("a symlink not owned by root" in w for w in paths.policy_warnings())
+
+
+def test_symlink_loop_is_refused(policy, monkeypatch):
+    from governance.lib import paths
+    loops = policy.parent / "loops"
+    loops.mkdir()
+    os.chmod(loops, 0o755)
+    os.symlink("b", loops / "a")
+    os.symlink("a", loops / "b")
+    monkeypatch.setenv("GOVERNANCE_POLICY_DIR", str(loops / "a"))
+    assert _cfg().injection_similarity_threshold == 0.85
+    assert any("too many symlinks" in w for w in paths.policy_warnings())
+
+
+def test_chain_of_41_links_is_refused_and_a_short_chain_works(policy, monkeypatch):
+    chain = policy.parent / "chain"
+    chain.mkdir()
+    os.chmod(chain, 0o755)
+    os.symlink(policy, chain / "l0")
+    for i in range(1, 41):
+        os.symlink("l%d" % (i - 1), chain / ("l%d" % i))
+    monkeypatch.setenv("GOVERNANCE_POLICY_DIR", str(chain / "l2"))  # 3 links: works
+    assert _cfg().injection_similarity_threshold == POLICY_INJECTION
+    monkeypatch.setenv("GOVERNANCE_POLICY_DIR", str(chain / "l40"))  # 41 links: refused
+    assert _cfg().injection_similarity_threshold == 0.85
