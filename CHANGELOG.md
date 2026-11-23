@@ -4,7 +4,7 @@ All notable changes to this plugin. Versions follow semver; the version source i
 `.claude-plugin/plugin.json` (mirrored in `plugin.json`, `.claude-plugin/marketplace.json`
 and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
-## Unreleased
+## 0.3.13 — 2026-11-23
 
 ### Fixed
 - **With a root-owned policy dir, the environment no longer picks the hooks' code,

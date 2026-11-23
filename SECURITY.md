@@ -303,6 +303,49 @@ wrappers and hooks also ignore the environment variables that pick code, the int
 the secrets helper or a kill switch (docs/CONFIGURATION.md, "Root-owned policy
 directory"); `/usr/bin/python3` is trusted by its location.
 
+- Known limitations of the hook-environment hardening in 0.3.13, accepted after its second
+  review (2026-11-23; only a High blocks after round two):
+  - **The wrappers unset a fixed list of variables, not everything but an allowlist**
+    (`hooks/pre_tool_check_wrapper.sh`, `hooks/pre_tool_security_wrapper.sh`). A variable
+    an interpreter reads that is not on the list still reaches it; the review named
+    `__PYVENV_LAUNCHER__` on macOS framework builds. Accepted because it was not
+    reproduced: with `/usr/bin/python3` (Command Line Tools 3.9.6) and `-I`, a planted
+    value changed neither `sys.executable` nor `sys.prefix`, and a planted `.pth` did not
+    run. Only that interpreter was tested; a governance venv built on a macOS framework
+    Python (python.org or Homebrew) was not. The shipped workspace is Linux, which has no
+    framework build. A re-exec through
+    `env -i` with an allowlist is planned for the next release.
+  - **The venv's base-install check has gaps** (`governance/lib/paths.py`,
+    `trusted_interpreter`): a venv with no `pyvenv.cfg`, or whose `pyvenv.cfg` has no
+    `home` line or a relative one, is not refused; only the top level of the base
+    `lib/python3*` directories is checked (not `lib-dynload` or the base site-packages);
+    `include-system-site-packages = true` is not refused; the `pyvenv.cfg` handle it
+    opens is not closed (harmless). Accepted because the interpreter itself and its venv
+    directories are checked, and in the workspace image `/usr/local/governance-venv` (a
+    link to the root-owned `/opt/bp/governance/venv`) passed `trusted_interpreter`
+    when run inside the image on 2026-11-23.
+  - **`hooks/hooks.json` names the wrapper through `${CLAUDE_PLUGIN_ROOT}`**, so the
+    wrapper that runs depends on how Claude Code expands it. Accepted because a probe in
+    the workspace container (2026-11-23) set `CLAUDE_PLUGIN_ROOT` to another directory in
+    the settings `env` block, and Claude Code's own value won, both in the hook's
+    environment and in the command it ran; other Claude Code versions were not probed.
+    For a root-owned install, an absolute path in managed hooks avoids the question.
+  - **`QDRANT_URL` is read from the environment** while the root-owned helper resolves
+    `QDRANT_API_KEY`, so an unpinned URL can send the key to an endpoint the session
+    chooses. Accepted when the endpoint is pinned in managed settings, as required above
+    (the plugin does not pin it itself), and because the helper runs as the session's
+    user, so this grants no new privilege.
+  - **If the wrapper cannot resolve its own directory, `PLUGIN_ROOT` is empty** and it
+    reads `/hooks/lib/data-dir.sh`, a path only root can create; it does not stop with an
+    explicit decision. Accepted as not exploitable.
+  - **Test coverage** (`tests/test_hook_env_hardening.py`): no policy-mode case sources a
+    trusted secrets helper; the plugin copy the tests run trusts the test uid, so the
+    "not owned by root" refusal of the helper is covered in-process only; on Linux CI the
+    helper refusal case is refused because of `/tmp`, not the helper's own mode; and the
+    check of the real `/usr/local/governance-venv` skips where it is absent (CI); it was
+    run by hand inside the workspace image (see the venv item above), and a container
+    test for it belongs to the installer.
+
 To take the approver's identity and the gate code out of the session's reach, install
 them root-owned ([docs/HARDENED-MODE.md](docs/HARDENED-MODE.md)). Reports that depend on
 the session rewriting files its own user owns on a plugin-only install are known
