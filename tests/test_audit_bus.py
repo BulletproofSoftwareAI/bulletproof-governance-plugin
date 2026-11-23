@@ -78,11 +78,14 @@ class TestEmit:
         assert e["manifest_id"] == "gov-conductor"
         assert e["trust_level"] == 5
 
-    def test_emit_never_raises(self, sample_manifest):
+    def test_emit_never_raises(self, sample_manifest, tmp_path):
         """Even with a bad db path, emit should not raise."""
         from governance.lib.audit_bus import AuditBus, EventType
         bad_path = Path("/nonexistent/dir/audit.db")
-        buf = Path("/tmp/gov-test-buf.json")
+        # A private per-test path: a fixed /tmp name could be a planted symlink, and a
+        # file left by an earlier run would make the assertion below pass by itself.
+        buf = tmp_path / "gov-test-buf.json"
+        assert not buf.exists()
         bus = AuditBus.__new__(AuditBus)
         bus.db_path = bad_path
         bus.buffer_path = buf
@@ -92,7 +95,7 @@ class TestEmit:
                        tool_name="Read", outcome="allow")
         # Should have buffered
         assert buf.exists()
-        buf.unlink(missing_ok=True)
+        assert json.loads(buf.read_text().splitlines()[-1])["tool_name"] == "Read"
 
 
 class TestQuery:
