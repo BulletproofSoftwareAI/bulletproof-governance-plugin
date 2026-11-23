@@ -240,6 +240,60 @@ def enforce_parent_ceiling(static: dict, parent: dict) -> dict:
     return resolved
 
 
+def _patterns_covered(patterns, ceiling) -> bool:
+    """True when every pattern in patterns is matched by one pattern in ceiling (a
+    pattern is tested as a literal name, so "*" is covered only by "*")."""
+    import fnmatch
+    if not isinstance(patterns, list) or not isinstance(ceiling, list):
+        return False
+    return all(isinstance(p, str) and any(isinstance(c, str) and fnmatch.fnmatchcase(p, c)
+                                          for c in ceiling)
+               for p in patterns)
+
+
+def _int_le(a, b) -> bool:
+    return (isinstance(a, int) and not isinstance(a, bool)
+            and isinstance(b, int) and not isinstance(b, bool) and a <= b)
+
+
+def within_policy(registered: dict, ceiling: dict) -> bool:
+    """True when registered grants nothing that ceiling does not."""
+    try:
+        return (
+            _patterns_covered(registered.get("permitted_tools"),
+                              ceiling.get("permitted_tools"))
+            and _patterns_covered(registered.get("permitted_delegations"),
+                                  ceiling.get("permitted_delegations"))
+            and _int_le(registered.get("trust_level"), ceiling.get("trust_level"))
+            and _int_le(registered.get("max_autonomy_depth"),
+                        ceiling.get("max_autonomy_depth"))
+            and _int_le(registered.get("max_delegation_count"),
+                        ceiling.get("max_delegation_count"))
+            and registered.get("data_classification") in CLASSIFICATION_ORDER
+            and ceiling.get("data_classification") in CLASSIFICATION_ORDER
+            and CLASSIFICATION_ORDER.index(registered["data_classification"])
+            <= CLASSIFICATION_ORDER.index(ceiling["data_classification"])
+            and (registered.get("human_required") is True
+                 or not ceiling.get("human_required"))
+        )
+    except Exception:
+        return False
+
+
+def bound_by_policy(registered, agent_id: str) -> dict:
+    """With a root-owned policy dir, the manifest registry (<data>/active-manifests.json,
+    written by the agent's own user) is not an authority: an entry is used only when it
+    is no broader than what the policy dir resolves for agent_id. Otherwise the policy
+    manifest is used and the refusal logged (2026-11-23 review, HIGH)."""
+    ceiling = resolve_manifest(agent_id)
+    if isinstance(registered, dict) and within_policy(registered, ceiling):
+        return registered
+    from governance.lib import paths
+    paths._report("registry entry for agent %r refused (broader than the policy manifest)"
+                  % (agent_id if isinstance(agent_id, str) else "?"))
+    return ceiling
+
+
 def derive_child_manifest(parent: dict, agent_id: str) -> dict:
     """Create a restrictive derived manifest for an unknown agent."""
     child = {

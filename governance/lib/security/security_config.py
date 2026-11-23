@@ -256,6 +256,17 @@ def _number(raw: dict, key: str, default, kind):
 _AUTONOMY_LEVELS = ("ADVISORY", "SEMI_AUTONOMOUS", "FULLY_AUTONOMOUS")
 
 
+def _autonomy_level(value, where: str, source) -> str:
+    """value as a known level (case-insensitive), else SEMI_AUTONOMOUS with a warning.
+    Before the per-section parser, an unknown level fell through the guardian unchanged,
+    which acted as FULLY_AUTONOMOUS (no downgrade)."""
+    if isinstance(value, str) and value.upper() in _AUTONOMY_LEVELS:
+        return value.upper()
+    logger.warning("security config %s: %s is not a known level; using SEMI_AUTONOMOUS",
+                   source, where)
+    return "SEMI_AUTONOMOUS"
+
+
 def _bare_name(value) -> Optional[str]:
     """A host_allowlist_path that stays in the config's own dir: a plain file name."""
     if isinstance(value, str) and value and "/" not in value and "\\" not in value \
@@ -291,7 +302,7 @@ def load_security_config() -> SecurityConfig:
         text = None
         if source.exists():
             try:
-                text = paths._read_nofollow(source, check=False)
+                text = paths._read_nofollow(source, check=False, nofollow=False)
             except Exception as e:
                 logger.warning("security config %s not loaded (%s); using defaults",
                                source, type(e).__name__)
@@ -329,15 +340,14 @@ def load_security_config() -> SecurityConfig:
         g = _mapping(raw, "guardian")
         if not g:
             if env_level is not None:
-                if env_level not in _AUTONOMY_LEVELS:
-                    raise ValueError("GUARDIAN_AUTONOMY_LEVEL is not a known level")
-                config.guardian.autonomy_level = env_level
+                config.guardian.autonomy_level = _autonomy_level(
+                    env_level, "GUARDIAN_AUTONOMY_LEVEL", source)
             return
         notification = _mapping(g, "notification")
         change = _mapping(g, "configuration_change")
-        level = g.get("autonomy_level", env_level or "SEMI_AUTONOMOUS")
-        if level not in _AUTONOMY_LEVELS:
-            raise ValueError("autonomy_level is not a known level")
+        # A bad level falls back for that key only; the webhook and the rest still apply.
+        level = _autonomy_level(g.get("autonomy_level", env_level or "SEMI_AUTONOMOUS"),
+                                "guardian.autonomy_level", source)
         webhook = notification.get("webhook_url")
         if webhook is not None and not isinstance(webhook, str):
             raise TypeError("webhook_url is %s" % type(webhook).__name__)
@@ -423,7 +433,7 @@ def load_security_config() -> SecurityConfig:
                 full_path = Path(source).parent / name
                 if full_path.exists():
                     try:
-                        allowlist_text = paths._read_nofollow(full_path, check=False)
+                        allowlist_text = paths._read_nofollow(full_path, check=False, nofollow=False)
                     except Exception as e:
                         logger.warning("host allowlist %r (from %s) not loaded (%s); "
                                        "allowlist is empty", name, source, type(e).__name__)

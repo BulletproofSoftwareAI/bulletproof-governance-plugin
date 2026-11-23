@@ -167,13 +167,13 @@ def load_classification_patterns(path: Optional[Path] = None) -> dict:
         if r.text is None:
             # {} would classify everything as public (fail open), so the strict default
             # in policy mode sends every write down the confidential (review) path.
-            return dict(STRICT_CLASSIFICATION_PATTERNS) if r.strict else {}
+            return _strict_patterns() if r.strict else {}
         try:
             data = yaml.safe_load(r.text) or {}
         except Exception:
             data = None
         if not isinstance(data, dict):
-            return dict(STRICT_CLASSIFICATION_PATTERNS) if r.policy_mode else {}
+            return _strict_patterns() if r.policy_mode else {}
         return data
     try:
         with open(path) as f:
@@ -182,6 +182,31 @@ def load_classification_patterns(path: Optional[Path] = None) -> dict:
         return {}
 
 
-# The strict default when a root-owned classification file is refused: every content
-# matches "confidential" (queued for review), never "public".
-STRICT_CLASSIFICATION_PATTERNS = {"confidential": [r"(?s)^"]}
+# Built into the code so a refused file cannot drop them: the "restricted" patterns of
+# the shipped state/classification-patterns.yaml (tests/test_policy_files.py keeps the
+# two equal).
+BUILTIN_RESTRICTED_PATTERNS = [
+    r'\b(password|secret|api[_-]?key|private[_-]?key|token|credential)\s*[:=]\s*\S+',
+    r'\b\d{3}-\d{2}-\d{4}\b',
+    r'-----BEGIN\s+(RSA|EC|PRIVATE)\s+KEY-----',
+    r'\b(bearer\s+[a-zA-Z0-9\-._~+/]+=*)\b',
+    r'\bsession[_-]?token\s*[:=]\s*[A-Za-z0-9_\-.+/]{16,}',
+    r'\b(mfa[_-]?otp|totp|hotp)\s*[:=]\s*\d{6,8}\b',
+    r'\b[Bb]earer\s+ey[A-Za-z0-9_\-]{20,}\.[A-Za-z0-9_\-]{20,}\.[A-Za-z0-9_\-]{20,}\b',
+    r'\bAKIA[0-9A-Z]{16}\b',
+    r'\b(ASIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASCA)[0-9A-Z]{16}\b',
+    r'\bAIzaSy[A-Za-z0-9_\-]{33}\b',
+    r'\bya29\.[0-9A-Za-z_\-]{20,}\b',
+    r'\b-----BEGIN\s+(GOOGLE|GCP|AWS|SERVICE\s+ACCOUNT)\s+PRIVATE\s+KEY-----',
+    r'\b"private_key_id"\s*:\s*"[a-f0-9]{40}"',
+]
+
+# The strict default when a root-owned classification file is refused: the built-in
+# restricted patterns still block, and everything else is "confidential" (queued for
+# review), never "public".
+STRICT_CLASSIFICATION_PATTERNS = {"restricted": BUILTIN_RESTRICTED_PATTERNS,
+                                  "confidential": [r"(?s)^"]}
+
+
+def _strict_patterns() -> dict:
+    return {k: list(v) for k, v in STRICT_CLASSIFICATION_PATTERNS.items()}

@@ -221,16 +221,26 @@ def _check_node(path: Path, st, want_dir: bool) -> Optional[str]:
         return _describe(path, st, "not owned by root")
     if st.st_mode & 0o022:
         return _describe(path, st, "group or other can write it")
-    # Owned by root with no group or other write: a non-root running uid cannot write it.
+    # Root-owned with no group or other write is not writable by a non-root uid through
+    # the mode bits, but an ACL (macOS chmod +a, POSIX ACLs) can still grant write.
+    me = os.geteuid()
+    if me != 0 and me != POLICY_OWNER_UID and _writable_by_me(path):
+        return _describe(path, st, "writable by you")
     return None
 
 
-def _check_dir_chain(d: Path) -> Optional[str]:
-    """Every component of d, from / down, must be a root-owned directory nobody else can
-    write. d is resolved first, so the chain checked is the one the kernel walks."""
-    if not d.is_absolute():
-        return "%s refused (not an absolute path)" % d
-    real = Path(os.path.realpath(str(d)))
+def _writable_by_me(path) -> bool:
+    try:
+        if os.access in os.supports_effective_ids:
+            return os.access(str(path), os.W_OK, effective_ids=True)
+        return os.access(str(path), os.W_OK)
+    except Exception:
+        return True  # cannot tell: treat as writable (refuse)
+
+
+def _check_real_chain(real: Path) -> Optional[str]:
+    """Every component of the resolved path real, from / down, must be a root-owned
+    directory nobody else can write."""
     for p in list(reversed(real.parents)) + [real]:
         try:
             st = os.lstat(str(p))
@@ -242,11 +252,40 @@ def _check_dir_chain(d: Path) -> Optional[str]:
     return None
 
 
-def _read_nofollow(path: Path, check: bool) -> str:
-    """Read a file opened with O_NOFOLLOW; with check, refuse it unless it passes the
-    ownership rules on the open descriptor (no race between check and read)."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) \
-        | getattr(os, "O_NONBLOCK", 0)
+def _resolve_policy_dir(d: Path):
+    """(the resolved dir, None) when d is safe to read from, else (None, why).
+
+    The path is resolved ONCE, and that resolved path is both checked and read, so the
+    dir that is read is the dir that was checked. A symlink in the path as given is
+    allowed only when root owns it and the dir holding it passes the chain check (the
+    agent could otherwise retarget it, e.g. at a root-owned plugin state/ dir)."""
+    import stat as _stat
+    if not d.is_absolute():
+        return None, "%s refused (not an absolute path)" % d
+    if ".." in d.parts:
+        return None, "%s refused (.. in the path)" % d
+    for p in list(reversed(d.parents))[1:] + [d]:
+        try:
+            st = os.lstat(str(p))
+        except OSError as e:
+            return None, "%s refused (%s)" % (p, e.strerror or type(e).__name__)
+        if _stat.S_ISLNK(st.st_mode):
+            if not _trusted_owner(st.st_uid):
+                return None, _describe(p, st, "a symlink not owned by root")
+            why = _check_real_chain(Path(os.path.realpath(str(p.parent))))
+            if why:
+                return None, why
+    real = Path(os.path.realpath(str(d)))
+    why = _check_real_chain(real)
+    return (None, why) if why else (real, None)
+
+
+def _read_nofollow(path: Path, check: bool, nofollow: bool = True) -> str:
+    """Read a file opened with O_NOFOLLOW (nofollow=False follows a symlink, as the
+    unset mode always did); with check, refuse it unless it passes the ownership rules
+    on the open descriptor (no race between check and read)."""
+    flags = os.O_RDONLY | (getattr(os, "O_NOFOLLOW", 0) if nofollow else 0) \
+        | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
     fd = os.open(str(path), flags)
     try:
         st = os.fstat(fd)
@@ -301,15 +340,20 @@ def read_policy(name: str) -> PolicyRead:
         except Exception as e:
             return PolicyRead(name, None, None, "%s (%s)" % (name, type(e).__name__), False)
         try:
-            return PolicyRead(name, _read_nofollow(p, check=False), p, None, False)
+            # Unset mode reads as main did: a symlinked data-dir file (dotfile managers
+            # do this) is still followed.
+            return PolicyRead(name, _read_nofollow(p, check=False, nofollow=False), p, None,
+                              False)
         except FileNotFoundError:
             return PolicyRead(name, None, p, None, False)
         except Exception as e:
             return PolicyRead(name, None, p, "%s refused (%s)" % (p, e), False)
-    why = _check_dir_chain(d)
-    p = Path(os.path.realpath(str(d))) / name if not why else d / name
+    real, why = _resolve_policy_dir(d)
+    p = real / name if real is not None else d / name
     if not why and "/" in name:
-        why = _check_dir_chain(p.parent)
+        sub_real, why = _resolve_policy_dir(p.parent)
+        if sub_real is not None:
+            p = sub_real / p.name
     if not why:
         try:
             return PolicyRead(name, _read_nofollow(p, check=True), p, None, True)

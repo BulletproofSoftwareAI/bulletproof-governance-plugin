@@ -157,6 +157,22 @@ class ManifestRegistry:
 
     def get_active(self, agent_id: str,
                    session_id: Optional[str] = None) -> Optional[dict]:
+        from governance.lib import paths
+        if paths.policy_dir() is None:
+            return self._get_active(agent_id, session_id)
+        # Policy mode: the registry file is agent-writable, so an entry is only used when
+        # it is no broader than the root-owned manifest (manifest.bound_by_policy).
+        try:
+            manifest = self._get_active(agent_id, session_id)
+        except Exception:
+            manifest = None
+        if manifest is None:
+            return None
+        from governance.lib.manifest import bound_by_policy
+        return bound_by_policy(manifest, agent_id)
+
+    def _get_active(self, agent_id: str,
+                    session_id: Optional[str] = None) -> Optional[dict]:
         with self._file_lock():
             registry = self._load()
         if session_id:

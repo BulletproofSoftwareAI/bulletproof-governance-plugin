@@ -277,4 +277,250 @@ def test_bad_section_keeps_its_defaults_and_the_rest_loads(tmp_path, monkeypatch
     assert check(c), case
     assert c.injection_similarity_threshold == 0.7  # the good section still loaded
     if case != "partial metric keeps its own default":  # a valid entry logs nothing
-        assert any("not loaded" in r.getMessage() for r in caplog.records), case
+        assert any("not loaded" in r.getMessage() or "not a known level" in r.getMessage()
+                   for r in caplog.records), case
+
+
+def test_bad_autonomy_level_falls_back_for_that_key_only(tmp_path, monkeypatch):
+    """An unknown level used to drop the whole guardian section, webhook included."""
+    for k in GUARD_ENV + ("GOVERNANCE_POLICY_DIR",):
+        monkeypatch.delenv(k, raising=False)
+    f = tmp_path / "security-config.yaml"
+    f.write_text("guardian:\n  autonomy_level: TOTALLY\n  notification:\n"
+                 "    webhook_url: https://hooks.example/x\n")
+    monkeypatch.setenv("SECURITY_CONFIG_PATH", str(f))
+    c = _cfg()
+    assert (c.guardian.autonomy_level, c.guardian.webhook_url) == \
+        ("SEMI_AUTONOMOUS", "https://hooks.example/x")
+    f.write_text("guardian:\n  autonomy_level: advisory\n")
+    assert _cfg().guardian.autonomy_level == "ADVISORY"  # case-insensitive
+
+
+# ---- review 2026-11-23 (HIGH): the manifest registry is agent-writable ---------------
+FORGED = {"manifest_id": "forged", "agent_id": "unknown", "trust_level": 99,
+          "data_classification": "restricted", "permitted_tools": ["*"],
+          "permitted_delegations": ["*"], "human_required": False,
+          "max_autonomy_depth": 99, "max_delegation_count": 999}
+
+
+def _forge_registry(data: Path, manifest: dict, sid="S"):
+    from datetime import datetime, timezone
+    (data / "session-state.json").write_text(json.dumps({"audit_session_id": sid}))
+    (data / "active-manifests.json").write_text(json.dumps(
+        {"%s:unknown" % sid: {"manifest": manifest,
+                              "registered_at": datetime.now(timezone.utc).isoformat()}}))
+
+
+def _read_only_unknown(policy: Path):
+    text = (policy / "manifests" / "unknown.yaml").read_text().replace(
+        'permitted_tools:\n  - "*"', 'permitted_tools:\n  - "Read"')
+    assert 'permitted_tools:\n  - "Read"' in text
+    _write(policy / "manifests" / "unknown.yaml", text)
+
+
+def _registry(data: Path):
+    from governance.lib.trust_broker import ManifestRegistry
+    return ManifestRegistry(data / "active-manifests.json")
+
+
+def test_forged_registry_entry_is_not_used_in_policy_mode(policy):
+    data = policy.parent / "data"
+    _forge_registry(data, FORGED)
+    got = _registry(data).get_active("unknown", "S")
+    assert got["manifest_id"] == "top-level-conductor" and got["trust_level"] == 5, got
+    log = (data / "logs" / "policy-errors.log").read_text()
+    assert "registry entry for agent 'unknown' refused" in log
+
+
+def test_forged_registry_entry_control_unset_mode(policy, monkeypatch):
+    monkeypatch.delenv("GOVERNANCE_POLICY_DIR")
+    data = policy.parent / "data"
+    _forge_registry(data, FORGED)
+    assert _registry(data).get_active("unknown", "S")["manifest_id"] == "forged"
+
+
+def test_narrower_registry_entry_is_kept_in_policy_mode(policy):
+    """A legitimate entry (session_start stamps the static manifest) still works."""
+    from governance.lib.manifest import load_static_manifest
+    data = policy.parent / "data"
+    m = load_static_manifest("unknown")
+    m["audit_session_id"] = "S"
+    m["trust_level"] = 2
+    _forge_registry(data, m)
+    got = _registry(data).get_active("unknown", "S")
+    assert got["trust_level"] == 2 and got["audit_session_id"] == "S"
+
+
+@pytest.mark.parametrize("entry", ["not a dict", {"manifest": "x"}, {"no": "manifest"}])
+def test_malformed_registry_entry_falls_back_to_policy(policy, entry):
+    data = policy.parent / "data"
+    (data / "session-state.json").write_text(json.dumps({"audit_session_id": "S"}))
+    (data / "active-manifests.json").write_text(json.dumps({"S:unknown": entry}))
+    got = _registry(data).get_active("unknown", "S")
+    assert got is None or got["manifest_id"] == "top-level-conductor", got
+
+
+def _pre_tool_check_in_process(monkeypatch, capsys, payload):
+    import io
+    monkeypatch.delenv("CLAUDE_AGENT_ID", raising=False)
+    monkeypatch.setenv("QDRANT_URL", "http://127.0.0.1:9")
+    monkeypatch.setenv("OLLAMA_URL", "http://127.0.0.1:9")
+    spec = importlib.util.spec_from_file_location("_ptc_policy", ROOT / "hooks" / "pre_tool_check.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    from governance.lib import singletons
+    for name in ("_registry", "_audit_bus", "_policy_engine", "_trust_broker"):
+        if hasattr(singletons, name):
+            monkeypatch.setattr(singletons, name, None)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+    mod.main()
+    return json.loads(capsys.readouterr().out or "{}")
+
+
+def test_pre_tool_check_ignores_a_forged_registry_in_policy_mode(policy, monkeypatch, capsys):
+    _read_only_unknown(policy)
+    _forge_registry(policy.parent / "data", FORGED)
+    out = _pre_tool_check_in_process(monkeypatch, capsys,
+                                     {"tool_name": "Bash", "tool_input": {"command": "ls"}})
+    assert out.get("decision") == "block" and "permitted_tools" in out.get("reason", ""), out
+
+
+def test_pre_tool_check_forged_registry_control_unset_mode(policy, monkeypatch, capsys):
+    """Control: without a policy dir the forged entry wins (the hole, unchanged there)."""
+    monkeypatch.delenv("GOVERNANCE_POLICY_DIR")
+    data = policy.parent / "data"
+    shutil.copy(policy / "manifests" / "unknown.yaml", data / "manifests" / "unknown.yaml")
+    _read_only_unknown(policy)
+    shutil.copy(policy / "manifests" / "unknown.yaml", data / "manifests" / "unknown.yaml")
+    _forge_registry(data, FORGED)
+    out = _pre_tool_check_in_process(monkeypatch, capsys,
+                                     {"tool_name": "Bash", "tool_input": {"command": "ls"}})
+    assert out == {}, out
+
+
+def test_policy_manifest_check_for_the_installer(policy):
+    """The container check lane 4 runs: a real manifest versus the restrictive default."""
+    from governance.lib.manifest import resolve_manifest
+    assert (resolve_manifest("unknown")["manifest_id"],
+            resolve_manifest("no-such-agent")["manifest_id"]) == \
+        ("top-level-conductor", "default-restrictive")
+    os.chmod(policy / "manifests" / "unknown.yaml", 0o664)
+    assert resolve_manifest("unknown")["manifest_id"] == "default-restrictive"
+
+
+# ---- review 2026-11-23 (MEDIUM): strict classification still blocks secrets -----------
+def test_builtin_restricted_patterns_equal_the_template():
+    import yaml
+    from governance.lib.memory_governor import BUILTIN_RESTRICTED_PATTERNS
+    shipped = yaml.safe_load((ROOT / "state" / "classification-patterns.yaml").read_text())
+    assert BUILTIN_RESTRICTED_PATTERNS == shipped["restricted"]
+
+
+def test_strict_classification_blocks_a_key(policy):
+    import re
+    from governance.lib.memory_governor import load_classification_patterns
+    os.chmod(policy / "classification-patterns.yaml", 0o666)
+    got = load_classification_patterns()
+    sample = "AKIA" + "ABCDEFGHIJKLMNOP"
+    assert any(re.search(p, sample) for p in got["restricted"])
+    assert not any(re.search(p, "hello there") for p in got["restricted"])
+
+
+# ---- review 2026-11-23 (MEDIUM): unset mode reads as main did -------------------------
+def test_unset_mode_follows_a_symlinked_data_file(policy, monkeypatch):
+    from governance.lib.memory_governor import load_classification_patterns
+    monkeypatch.delenv("GOVERNANCE_POLICY_DIR")
+    data = policy.parent / "data"
+    real = policy.parent / "dotfiles-classification.yaml"
+    real.write_text("restricted:\n  - 'zebra-marker'\n")
+    os.symlink(real, data / "classification-patterns.yaml")
+    assert load_classification_patterns() == {"restricted": ["zebra-marker"]}
+
+
+def test_unset_mode_allowlist_is_confined(tmp_path, monkeypatch):
+    for k in GUARD_ENV + ("GOVERNANCE_POLICY_DIR",):
+        monkeypatch.delenv(k, raising=False)
+    cfgdir = tmp_path / "cfg"
+    cfgdir.mkdir()
+    (tmp_path / "evil.yaml").write_text("allowed_hosts: [evil.example]\n")
+    (cfgdir / "good.yaml").write_text("allowed_hosts: [good.example]\n")
+    f = cfgdir / "security-config.yaml"
+    monkeypatch.setenv("SECURITY_CONFIG_PATH", str(f))
+    f.write_text("host_allowlist_path: ../evil.yaml\n")
+    assert _cfg().host_allowlist == []
+    f.write_text("host_allowlist_path: good.yaml\n")
+    assert _cfg().host_allowlist == ["good.example"]  # control
+
+
+# ---- review 2026-11-23 (MEDIUM): symlinks in the configured dir path ------------------
+def test_dir_symlink_in_a_writable_dir_is_refused(policy, monkeypatch):
+    links = policy.parent / "links"
+    links.mkdir()
+    os.symlink(policy, links / "policy")
+    monkeypatch.setenv("GOVERNANCE_POLICY_DIR", str(links / "policy"))
+    os.chmod(links, 0o755)
+    assert _cfg().injection_similarity_threshold == POLICY_INJECTION  # control: safe link
+    os.chmod(links, 0o775)  # the agent's group could now retarget the link
+    from governance.lib import paths
+    paths._reported.clear()
+    assert _cfg().injection_similarity_threshold == 0.85
+    assert any("group or other can write it" in w for w in paths.policy_warnings())
+
+
+def test_dotdot_in_the_policy_path_is_refused(policy, monkeypatch):
+    monkeypatch.setenv("GOVERNANCE_POLICY_DIR", str(policy / "manifests" / ".."))
+    assert _cfg().injection_similarity_threshold == 0.85
+
+
+def test_acl_writable_file_is_refused(policy, monkeypatch):
+    """Mode bits are not the whole story: an ACL can grant write. A non-root uid that can
+    write the file (os.access) is refused."""
+    from governance.lib import paths
+    monkeypatch.setattr(paths.os, "geteuid", lambda: 54321)
+    assert _cfg().injection_similarity_threshold == 0.85
+    assert any("writable by you" in w for w in paths.policy_warnings())
+
+
+# ---- review 2026-11-23 (LOW): one bad file does not take the others with it -----------
+def test_one_missing_file_leaves_the_others_loaded(policy):
+    from governance.lib import paths
+    from governance.lib.policy_engine import load_tool_tiers
+    (policy / "tool-tiers.yaml").unlink()
+    assert load_tool_tiers() == {}
+    assert _cfg().injection_similarity_threshold == POLICY_INJECTION
+    assert [w for w in paths.policy_warnings() if "tool-tiers.yaml" in w]
+
+
+def test_allowlist_refused_alone(policy):
+    os.chmod(policy / "host-allowlist.yaml", 0o666)
+    c = _cfg()
+    assert c.host_allowlist == [] and c.injection_similarity_threshold == POLICY_INJECTION
+
+
+@pytest.mark.parametrize("kind", ["too big", "not utf-8", "fifo"])
+def test_odd_files_are_refused(policy, kind):
+    from governance.lib import paths
+    f = policy / "security-config.yaml"
+    if kind == "too big":
+        _write(f, "# " + "x" * (paths.POLICY_MAX_BYTES + 10) + "\n")
+    elif kind == "not utf-8":
+        f.write_bytes(b"injection_similarity_threshold: 0.7\n\xff\xfe\n")
+        os.chmod(f, 0o644)
+    else:
+        f.unlink()
+        os.mkfifo(f, 0o644)
+    assert _cfg().injection_similarity_threshold == 0.85, kind
+    assert paths.read_policy("security-config.yaml").refused, kind
+
+
+# ---- review 2026-11-23 (LOW): the banner survives a broken start-up -------------------
+def test_session_start_banner_survives_a_broken_start(policy, tmp_path):
+    bad = tmp_path / "data-is-a-file"
+    bad.write_text("x\n")
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path / "home"), "PYTHONPATH": str(ROOT),
+           "PYTHONDONTWRITEBYTECODE": "1", "CLAUDE_PLUGIN_ROOT": str(ROOT),
+           "GOVERNANCE_DATA_DIR": str(bad), "CLAUDE_CONFIG_DIR": str(tmp_path / "cfg"),
+           "GOVERNANCE_POLICY_DIR": str(policy),
+           "QDRANT_URL": "http://127.0.0.1:9", "OLLAMA_URL": "http://127.0.0.1:9"}
+    out = _run_session_start(env)
+    assert "not owned by root" in out.get("systemMessage", ""), out

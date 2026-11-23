@@ -83,17 +83,21 @@ def main():
             msg += (f" {len(invalid)} invalid "
                     f"(using restrictive defaults): {names}")
 
-        # A refused root-owned policy file is shown to the user (systemMessage) and was
-        # logged to <data>/logs/policy-errors.log by read_policy; otherwise stay quiet.
-        from governance.lib import paths as _paths
-        warnings = _paths.policy_warnings()
-        if warnings:
-            print(json.dumps({"systemMessage": "\n".join(warnings)}))
-        else:
-            print('{}')
-
     except Exception:
         # Never block session start
+        pass
+
+    # A refused root-owned policy file is shown to the user (systemMessage) and was
+    # logged to <data>/logs/policy-errors.log by read_policy; otherwise stay quiet. Its
+    # own try: the banner matters most when the rest of the start-up has failed.
+    try:
+        from governance.lib import paths as _paths
+        warnings = _paths.policy_warnings()
+    except Exception:
+        warnings = []
+    if warnings:
+        print(json.dumps({"systemMessage": "\n".join(warnings)}))
+    else:
         print('{}')
 
 
