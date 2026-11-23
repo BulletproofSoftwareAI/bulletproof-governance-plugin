@@ -31,9 +31,10 @@ Claude Code plugin with pre/post-tool hooks.
   hard stop runs only when `CLAUDE_DATA_CLASSIFICATION_GATE=1` is in the environment
   Claude Code starts with: it applies to the whole session, not per skill, because a
   skill cannot set a hook's environment. ([CONFIGURATION.md](docs/CONFIGURATION.md#approval-gate-and-the-approver))
-  The approver is Telegram (`guards/telegram_approval.py`) or, since 0.3.7, a `web` backend
+  The approver is Telegram (`guards/telegram_approval.py`) and, since 0.3.7, a `web` backend
   (`guards/web_approval.py`) for an approver who works in a local web page run by another
-  account. The `web` backend is off unless a config file selects it, never the environment.
+  account; when both are configured, both are asked and the first decision wins. The `web`
+  backend is off unless a config file selects it, never the environment.
   ([CONFIGURATION.md](docs/CONFIGURATION.md#the-web-approver-since-037))
 - **Change-impact gate** — risky changes (keys, ssh, hooks/settings, launchd/systemd,
   cron, firewall, destructive docker...) are denied until a ledger entry records what
@@ -109,12 +110,14 @@ data directory, and that copy is the one to edit (updates never overwrite it):
   — your private estate/wording files, read from beside the code (examples ship as
   `*.example.*`). See [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
-**Root-owned policy mode (since 0.3.13).** With `GOVERNANCE_POLICY_DIR` set, delivered only
-through a root-owned source such as managed settings, the four policy YAMLs and the agent
-manifests are read from that directory, not the data directory, and only when it, every
-parent and the file are root-owned with no group or other write. Anything else is refused and
-the guard uses its strict default. In that mode the environment no longer chooses the hooks'
-code, interpreter, secrets helper or kill switches.
+**Root-owned policy mode (since 0.3.13).** With `GOVERNANCE_POLICY_DIR` set (set it only
+through a root-owned source, such as managed settings: the plugin does not check where it came
+from), the four policy YAMLs and the agent manifests are read from that directory, not the
+data directory, and only when it, every parent and the file are root-owned with no group or
+other write. Anything else is refused and the guard uses its strict default. In that mode the
+environment no longer chooses the hooks' code, interpreter, secrets helper or kill switches,
+provided the installed plugin copy is root-owned too. Some settings are still read from the
+environment; CONFIGURATION.md lists them.
 ([CONFIGURATION.md](docs/CONFIGURATION.md#root-owned-policy-directory-governance_policy_dir))
 
 ## Security collections
@@ -192,7 +195,8 @@ is in progress and has no tag yet. What the suite's `main` records today:
   `5cc1831bc81a992144d0b24cd6aab017b4741a65` (this repository's `main`), for the
   `workspace` image.
 - `build/components/governance.files` lists the paths copied into that image. `tests/`,
-  `media/`, `docs/media/`, `.github/` and `launchd/` (macOS only) are left out.
+  `media/`, `docs/media/`, `.github/`, `launchd/` (macOS only) and the development files are
+  left out.
 - The plugin is installed from the suite's own local marketplace, `bulletproof`
   (`build/components/claude-seed.json`). The seed settings set `GOVERNANCE_DATA_DIR` to
   `/data/claude/governance`, outside the plugin data directory that an uninstall removes.
