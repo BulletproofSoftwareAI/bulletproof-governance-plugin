@@ -897,3 +897,25 @@ def test_no_qdrant_note_once_per_session(tmp_path):
     finally:
         c.close()
     assert len(rows) == 6 and set(rows) == {("Bash", "policy_check")}, rows
+
+
+@pytest.mark.parametrize("hostile", ['a"b', 'x") SELECT 1 --', '""'])
+def test_merge_quotes_hostile_legacy_column_names(tmp_path, hostile):
+    """A legacy column name holding a double quote stays one identifier (Code Hardener
+    finding, paths.py:387): the row is copied and the name cannot change the statement."""
+    from governance.lib import paths
+
+    src, dst = tmp_path / "legacy.db", tmp_path / "live.db"
+    c = sqlite3.connect(str(src))
+    q = '"%s"' % hostile.replace('"', '""')
+    c.execute("CREATE TABLE audit_events (id INTEGER PRIMARY KEY, event_id TEXT UNIQUE, %s TEXT)" % q)
+    c.execute("INSERT INTO audit_events (event_id, %s) VALUES ('e-1', 'kept')" % q)
+    c.commit()
+    c.close()
+    sqlite3.connect(str(dst)).close()  # live DB with no audit_events table yet
+    assert paths._merge_events(src, dst) == 1
+    c = sqlite3.connect(str(dst))
+    try:
+        assert c.execute("SELECT event_id, %s FROM audit_events" % q).fetchall() == [("e-1", "kept")]
+    finally:
+        c.close()

@@ -137,11 +137,15 @@ pip install fastapi 'PyJWT>=2.14.0'
 `requirements-dev.txt` is the hash-locked development/test set; it also pins
 these two, but it is not a production install file.
 
-Every token must carry `exp`. Other routes accept any valid token; the two routes that
-change Guardian or quarantine state, `PUT /api/security/guardian/config` and `POST /api/security/quarantine/{id}`
-(promote or reject), also require the scope `guardian.required_scope` (default
-`security_admin`) in the token's `scope` list. `POST /api/security/token` issues only
-`security_dashboard`, so admin tokens are minted outside the API.
+Every token must carry `exp`. `GET /api/security/health` is open; the other GET routes
+accept any valid token, and `POST /api/security/token` takes the bootstrap secret, not a
+token. The routes that change state or write audit events also require the scope
+`guardian.required_scope` in the token's `scope` list: `PUT /api/security/guardian/config`,
+`POST /api/security/quarantine/{id}` (promote or reject), and the report routes
+`POST /api/security/compliance/soc2` and `POST /api/security/compliance/doi`. With no config
+loaded, the quarantine and report routes require `security_admin`, and
+`PUT /api/security/guardian/config` answers 500 "Config not loaded". `POST /api/security/token`
+issues only `security_dashboard`, so admin tokens are minted outside the API.
 
 ## Failure modes
 

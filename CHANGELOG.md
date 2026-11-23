@@ -6,6 +6,21 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
 ## Unreleased
 
+### Fixed
+- **A security config that cannot be loaded is logged.** `load_security_config` dropped an
+  unreadable `security-config.yaml` or host allowlist silently and used the defaults. It
+  now logs a warning naming the file and the error type (never the content).
+- **Checks no longer vanish under `python -O`.** `hook_env_wrap.validate_transform` and
+  `outbound_surface`'s tier check raise `AssertionError` explicitly instead of using
+  `assert`. `hook_env_wrap.py` is re-pinned in its two installers.
+- **`self_kill_guard` runs `/bin/ps`**, not `ps` from `PATH`.
+- **Guardian scope checks need a list.** `set_autonomy_level` and `lift_global_lockdown`
+  tested `required_scope in permitted_tools`, so a string `permitted_tools`
+  (`"xsecurity_adminx"`) passed by substring and a dict by key. Both now require a list
+  that contains the scope.
+- **Legacy audit DB merge quotes column names.** A name holding `"` is escaped, so it
+  stays one identifier.
+
 ### Changed
 - **The security dashboard refuses a JWT without `exp`.** Such a token never expired.
   `create_token` always sets `exp`, so only hand-made tokens are affected.
@@ -14,10 +29,15 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   `guardian.required_scope` (default `security_admin`), as `PUT /api/security/guardian/config`
   already did. Tokens from `POST /api/security/token` carry only `security_dashboard`, so
   they can no longer promote or reject; mint an admin token outside the API for that.
+- **Compliance reports need the Guardian admin scope.** `POST /api/security/compliance/soc2`
+  and `/doi` write an audit event, and took any valid token. They now answer 403 without
+  `guardian.required_scope`, checked before the body is read.
 - **A token's scope must be a list.** A string scope matched by substring
   (`"xsecurity_adminx"` passed the admin check), a dict by key, and a number gave a 500;
   all now get 403. A hand-minted token whose scope is the bare string `"security_admin"`
   used to pass and now gets 403; `create_token` always issues a list.
+- `portalocker` 3.2.0 → 4.4.2 (via qdrant-client, which allows `<5.0`).
+- Dependabot waits 14 days before proposing a new version (`cooldown: default-days: 14`).
 
 ## 0.3.12 — 2026-11-20
 

@@ -157,13 +157,15 @@ TIER_OBSERVE = ("CODE_HOSTING", "CLOUD_STORAGE", "DEPLOY", "REMOTE_FETCH",
 # Every category must appear in exactly one tier. A category with no tier reads
 # as "not staged" to a consumer and silently becomes enforced -- which is how
 # Bash egress ended up hard-blocking git push. Asserted at import so the failure
-# is a crash at load, not an outage in the field.
+# is a crash at load, not an outage in the field. An explicit raise, not assert:
+# python -O strips asserts.
 _ALL_TIERED = set(TIER_ENFORCE) | set(TIER_OBSERVE)
 _KNOWN = set(ALL_CATEGORIES) | {"BASH_EGRESS"}
-assert _ALL_TIERED == _KNOWN, (
-    f"category/tier mismatch — untiered: {_KNOWN - _ALL_TIERED}, "
-    f"unknown: {_ALL_TIERED - _KNOWN}"
-)
+if _ALL_TIERED != _KNOWN:
+    raise AssertionError(
+        f"category/tier mismatch — untiered: {_KNOWN - _ALL_TIERED}, "
+        f"unknown: {_ALL_TIERED - _KNOWN}"
+    )
 
 
 def category_of(tool_name: str) -> str | None:
