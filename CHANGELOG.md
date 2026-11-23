@@ -16,7 +16,10 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
     are root-owned and nobody else can write them, else `/usr/bin/python3` (noted once
     per session); `GOVERNANCE_PYTHON` and `PATH` are ignored, and the hooks run with
     `python -I`, so `PYTHONPATH` and a planted `sitecustomize` are too;
-  - `GOVERNANCE_SECRETS_HELPER` is sourced only when root-owned;
+  - the secrets helper is `<policy dir>/secrets-helper.sh`, sourced only when root-owned
+    (`GOVERNANCE_SECRETS_HELPER` is ignored);
+  - `PATH` is `/usr/bin:/bin` inside the wrappers, and the macOS toolchain and Linux loader
+    selectors are unset before the hook runs;
   - `CLAUDE_AGENT_ID`, `GOVERNANCE_HUMAN_GATE_MODE=audit` and
     `CLAUDE_CONFIRMED_DESTRUCTIVE` are ignored.
   Unset, these behave as before. See docs/CONFIGURATION.md, "Root-owned policy directory".

@@ -321,8 +321,17 @@ name):
 - **Interpreter**: `/usr/local/governance-venv/bin/python3` only when the interpreter, every
   link to it, the venv, its `lib` and `site-packages` directories and `pyvenv.cfg` pass the
   same root-owned checks; otherwise `/usr/bin/python3`, with a note once per session.
-- **`GOVERNANCE_SECRETS_HELPER`** is sourced only when it passes the same checks; the
-  default under `$HOME` normally belongs to the session's user and is then not sourced.
+- **The secrets helper** is `<policy dir>/secrets-helper.sh`, sourced only when it passes
+  the same checks; `GOVERNANCE_SECRETS_HELPER` is ignored.
+- **The wrappers' own commands**: `PATH` is set to `/usr/bin:/bin` before any command
+  runs, and `DEVELOPER_DIR`, `SDKROOT`, `TOOLCHAINS` (the macOS `/usr/bin/python3` stub
+  honours them) and `LD_PRELOAD`, `LD_AUDIT`, `LD_LIBRARY_PATH`, `GCONV_PATH` are unset
+  before the hook runs. A dynamic-loader variable already set when `/bin/bash` starts acts
+  before the wrapper can: pin those to their image values in managed settings.
+
+Policy mode assumes the installed plugin copy itself (the hooks, `hooks/lib/trust_check.py`
+and `governance/`) is root-owned: it is the trust anchor. A plugin copy the session's user
+can write (for example a cache under `~/.claude/plugins`) gives none of these guarantees.
 
 Still read from the environment in that mode: the service endpoints (`OLLAMA_URL`,
 `OLLAMA_MODEL`, `QDRANT_URL`, `SECURITY_DASHBOARD_PORT`): pin them in managed settings;
