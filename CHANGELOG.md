@@ -22,6 +22,17 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   stays one identifier.
 
 ### Changed
+- **The security dashboard refuses a JWT without `exp`.** Such a token never expired.
+  `create_token` always sets `exp`, so only hand-made tokens are affected.
+- **Promoting or rejecting quarantined memory needs the Guardian admin scope.**
+  `POST /api/security/quarantine/{id}` now answers 403 unless the token's scope includes
+  `guardian.required_scope` (default `security_admin`), as `PUT /api/security/guardian/config`
+  already did. Tokens from `POST /api/security/token` carry only `security_dashboard`, so
+  they can no longer promote or reject; mint an admin token outside the API for that.
+- **A token's scope must be a list.** A string scope matched by substring
+  (`"xsecurity_adminx"` passed the admin check), a dict by key, and a number gave a 500;
+  all now get 403. A hand-minted token whose scope is the bare string `"security_admin"`
+  used to pass and now gets 403; `create_token` always issues a list.
 - `portalocker` 3.2.0 → 4.4.2 (via qdrant-client, which allows `<5.0`).
 - Dependabot waits 14 days before proposing a new version (`cooldown: default-days: 14`).
 
