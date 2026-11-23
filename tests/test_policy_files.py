@@ -35,11 +35,31 @@ def _write(p: Path, text: str, mode=0o644):
     os.chmod(p, mode)
 
 
+def _safe_base(tmp_path: Path, request) -> Path:
+    """A directory whose whole chain passes the loader's checks for the test uid.
+
+    pytest's tmp_path is under /tmp on Linux CI, and /tmp is mode 1777: the loader rightly
+    refuses a policy dir below it. Then the fixture is built under the repo checkout (or
+    the home dir) instead, and removed afterwards."""
+    import tempfile
+    from governance.lib import paths
+    for cand in (tmp_path, ROOT, Path.home()):
+        if paths._resolve_policy_dir(Path(os.path.realpath(str(cand))))[1] is None:
+            if cand == tmp_path:
+                return tmp_path
+            base = Path(tempfile.mkdtemp(prefix=".policy-test-", dir=str(cand)))
+            os.chmod(base, 0o755)
+            request.addfinalizer(lambda: shutil.rmtree(base, ignore_errors=True))
+            return base
+    pytest.fail("no directory with a safe chain for the policy fixture")
+
+
 @pytest.fixture
-def policy(tmp_path, monkeypatch):
+def policy(tmp_path, monkeypatch, request):
     from governance.lib import paths
     monkeypatch.setattr(paths, "POLICY_OWNER_UID", os.getuid())
     paths._reported.clear()
+    tmp_path = _safe_base(tmp_path, request)
     d = tmp_path / "policy"
     (d / "manifests").mkdir(parents=True)
     for name in paths.TEMPLATE_YAMLS:
