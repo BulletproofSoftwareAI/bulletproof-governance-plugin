@@ -12,9 +12,11 @@ import uuid
 from pathlib import Path
 
 # Bootstrap import path
-PLUGIN_ROOT = Path(os.environ.get(
-    "CLAUDE_PLUGIN_ROOT",
-    str(Path(__file__).resolve().parent.parent)))
+# With a root-owned policy dir (GOVERNANCE_POLICY_DIR set) the environment does not pick
+# the code that runs: the hook's own location does (CLAUDE_PLUGIN_ROOT is ignored).
+_OWN_ROOT = str(Path(__file__).resolve().parent.parent)
+PLUGIN_ROOT = Path(_OWN_ROOT if os.environ.get("GOVERNANCE_POLICY_DIR") is not None
+                   else os.environ.get("CLAUDE_PLUGIN_ROOT", _OWN_ROOT))
 sys.path.insert(0, str(PLUGIN_ROOT))
 
 
@@ -83,11 +85,21 @@ def main():
             msg += (f" {len(invalid)} invalid "
                     f"(using restrictive defaults): {names}")
 
-        # Output empty JSON — systemMessage stdout gets displayed to user
-        print('{}')
-
     except Exception:
         # Never block session start
+        pass
+
+    # A refused root-owned policy file is shown to the user (systemMessage) and was
+    # logged to <data>/logs/policy-errors.log by read_policy; otherwise stay quiet. Its
+    # own try: the banner matters most when the rest of the start-up has failed.
+    try:
+        from governance.lib import paths as _paths
+        warnings = _paths.policy_warnings()
+    except Exception:
+        warnings = []
+    if warnings:
+        print(json.dumps({"systemMessage": "\n".join(warnings)}))
+    else:
         print('{}')
 
 

@@ -127,7 +127,7 @@ blocked every tool call.
   verdict blocks the call (the policy engine writes a `human_gate` event to audit.db).
   There is no approve/deny endpoint, so the way through is an operator change to the
   manifest or conductor tier; `GOVERNANCE_HUMAN_GATE_MODE=audit` makes a human gate an
-  audited allow instead. To revert it, delete its one object from
+  audited allow instead (ignored with a root-owned policy dir, `GOVERNANCE_POLICY_DIR`). To revert it, delete its one object from
   `hooks/hooks.json` and bump the plugin version.
 
 **Deliberately not registered.** Re-arm them one at a time, each with its own
@@ -136,7 +136,7 @@ fresh-session probe, never as a batch:
 | Hook | Event and matcher | Notes |
 |---|---|---|
 | `pre_tool_security_wrapper.sh` | `PreToolUse`, `""` | Guardian threat detection. Needs `GOVERNANCE_PYTHON` pointing at an interpreter with `qdrant_client`, and `QDRANT_API_KEY` (or `GOVERNANCE_SECRETS_HELPER`). Fails CLOSED on policy errors; measure its latency before arming. |
-| `memory_integrity_hook.py` | `PreToolUse`, your memory-store MCP tool (for example `mcp__claude-memory__memory_store`) | |
+| `memory_integrity_hook.py` | `PreToolUse`, your memory-store MCP tool (for example `mcp__claude-memory__memory_store`) | Needs `session_start.py` registered too: without the session id it records, every memory write is blocked ("Missing provenance fields"). |
 | `post_tool_metrics.py`, `post_tool_security.py`, `post_task_cleanup.py` | `PostToolUse` | Harmless in principle but unmeasured, so they stay out of the default. |
 | `session_start.py` | `SessionStart` | Skip it if another plugin already injects session-start context, or the context is duplicated. |
 
@@ -160,7 +160,7 @@ To arm another hook:
    armed entries, e.g. for the Guardian threat detector:
 
    ```json
-   {"type": "command", "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/pre_tool_security_wrapper.sh", "timeout": 10}
+   {"type": "command", "command": "/bin/bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/pre_tool_security_wrapper.sh\"", "timeout": 10}
    ```
 
 3. Bump the version in `.claude-plugin/plugin.json` (and the other version files;

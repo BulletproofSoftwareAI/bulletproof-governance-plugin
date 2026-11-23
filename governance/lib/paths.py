@@ -66,6 +66,7 @@ MIGRATION (``ensure_data_dir``)
 """
 from __future__ import annotations
 
+import errno
 import fcntl
 import json
 import os
@@ -145,6 +146,347 @@ def state_file(name: str) -> Path:
     return template_path(name)
 
 
+# ---------------------------------------------------------------------------
+# Root-owned policy files (_handoff/.../governance/policy-files-interface.md)
+# ---------------------------------------------------------------------------
+# When GOVERNANCE_POLICY_DIR names a directory, the five policy files are read from there
+# and nowhere else. The directory, every parent up to /, and each file must be owned by
+# root (uid 0) with no group or other write bit, so the agent's own user cannot loosen
+# its guard. A file that fails any check is never read: the caller uses its strict
+# defaults, and the refusal is logged and shown at session start. With the variable
+# unset, the data-dir copy is used as before (the plugin-only tier, a known limitation
+# in SECURITY.md), still opened with O_NOFOLLOW.
+POLICY_DIR_ENV = "GOVERNANCE_POLICY_DIR"
+POLICY_FILES = TEMPLATE_YAMLS + ("manifests/unknown.yaml",)
+POLICY_OWNER_UID = 0  # tests may add their own uid; uid 0 is always trusted
+POLICY_MAX_BYTES = 1 << 20
+POLICY_LOG_NAME = "policy-errors.log"
+
+
+class PolicyRead:
+    """The outcome of reading one policy file.
+
+    text: the file content, or None. refused: why a file was not used (None when it was
+    used, or when the variable is unset and the file simply does not exist). policy_mode:
+    True when GOVERNANCE_POLICY_DIR is set, so None text means "use strict defaults".
+    """
+
+    __slots__ = ("name", "text", "path", "refused", "policy_mode")
+
+    def __init__(self, name, text, path, refused, policy_mode):
+        self.name, self.text, self.path = name, text, path
+        self.refused, self.policy_mode = refused, policy_mode
+
+    @property
+    def strict(self) -> bool:
+        """True when the caller must use its strict defaults instead of any file."""
+        return self.policy_mode and self.text is None
+
+
+def _policy_name_ok(name: str) -> bool:
+    """One of the four policy YAMLs, or manifests/<one segment>.yaml."""
+    if name in TEMPLATE_YAMLS:
+        return True
+    if not (isinstance(name, str) and name.startswith("manifests/") and name.endswith(".yaml")):
+        return False
+    seg = name[len("manifests/"):-len(".yaml")]
+    return bool(seg) and "/" not in seg and "\\" not in seg and not seg.startswith(".") \
+        and "\x00" not in seg
+
+
+def policy_dir() -> Optional[Path]:
+    """The configured policy dir, or None when the variable is unset. Set but empty is
+    policy mode with an unusable dir (strict defaults), never the plugin-only tier."""
+    v = os.environ.get(POLICY_DIR_ENV)
+    if v is None:
+        return None
+    return Path(v)
+
+
+def _trusted_owner(uid: int) -> bool:
+    return uid == 0 or uid == POLICY_OWNER_UID
+
+
+def _describe(path, st, why: str) -> str:
+    return "%s refused (uid %d, mode %04o, %s)" % (path, st.st_uid, st.st_mode & 0o7777, why)
+
+
+def _check_node(path: Path, st, want_dir: bool) -> Optional[str]:
+    import stat as _stat
+    if want_dir and not _stat.S_ISDIR(st.st_mode):
+        return _describe(path, st, "not a directory")
+    if not want_dir and not _stat.S_ISREG(st.st_mode):
+        return _describe(path, st, "not a regular file")
+    if not _trusted_owner(st.st_uid):
+        return _describe(path, st, "not owned by root")
+    if st.st_mode & 0o022:
+        return _describe(path, st, "group or other can write it")
+    # Root-owned with no group or other write is not writable by a non-root uid through
+    # the mode bits, but an ACL (macOS chmod +a, POSIX ACLs) can still grant write.
+    me = os.geteuid()
+    if me != 0 and me != POLICY_OWNER_UID and _writable_by_me(path):
+        return _describe(path, st, "writable by you")
+    return None
+
+
+def _writable_by_me(path) -> bool:
+    try:
+        if os.access in os.supports_effective_ids:
+            return os.access(str(path), os.W_OK, effective_ids=True)
+        return os.access(str(path), os.W_OK)
+    except Exception:
+        return True  # cannot tell: treat as writable (refuse)
+
+
+_MAX_SYMLINKS = 40
+
+
+def policy_mode() -> bool:
+    """True when GOVERNANCE_POLICY_DIR is set (even empty): the root-owned policy tier."""
+    return os.environ.get(POLICY_DIR_ENV) is not None
+
+
+def hook_agent_id() -> str:
+    """The agent id a hook resolves its manifest for. CLAUDE_AGENT_ID picks the manifest
+    and the agent can set it, so with a policy dir it is ignored ("unknown", the
+    top-level session; nothing in the shipped stack sets it)."""
+    if policy_mode():
+        return "unknown"
+    return os.environ.get("CLAUDE_AGENT_ID", "unknown") or "unknown"
+
+
+def _resolve_policy_dir(d: Path, allow_dotdot: bool = False):
+    """(the resolved dir, None) when d is safe to read from, else (None, why).
+
+    The path is resolved here one component at a time, the way the kernel walks it, and
+    EVERY node met is checked: each directory must pass _check_node, and each symlink
+    (in the path as given or inside a link's target) must be owned by root and sit in a
+    directory that already passed. The agent can therefore change no link or dir along
+    the way, so the resolved path that is returned, and then read, is the one checked."""
+    import stat as _stat
+    if not d.is_absolute():
+        return None, "%s refused (not an absolute path)" % d
+    if ".." in d.parts and not allow_dotdot:
+        return None, "%s refused (.. in the path)" % d
+    cur = Path("/")
+    try:
+        st = os.lstat("/")
+    except OSError as e:
+        return None, "/ refused (%s)" % (e.strerror or type(e).__name__)
+    why = _check_node(cur, st, want_dir=True)
+    if why:
+        return None, why
+    todo = list(d.parts[1:])
+    hops = 0
+    while todo:
+        name = todo.pop(0)
+        if name in ("", "."):
+            continue
+        if name == "..":  # only from a link target; cur is real, so its parent is too
+            cur = cur.parent
+            continue
+        nxt = cur / name
+        try:
+            st = os.lstat(str(nxt))
+        except OSError as e:
+            return None, "%s refused (%s)" % (nxt, e.strerror or type(e).__name__)
+        if _stat.S_ISLNK(st.st_mode):
+            hops += 1
+            if hops > _MAX_SYMLINKS:
+                return None, "%s refused (too many symlinks)" % d
+            if not _trusted_owner(st.st_uid):
+                return None, _describe(nxt, st, "a symlink not owned by root")
+            try:
+                target = Path(os.readlink(str(nxt)))
+            except OSError as e:
+                return None, "%s refused (%s)" % (nxt, e.strerror or type(e).__name__)
+            if target.is_absolute():
+                cur = Path("/")
+                todo = list(target.parts[1:]) + todo
+            else:
+                todo = list(target.parts) + todo
+            continue
+        why = _check_node(nxt, st, want_dir=True)
+        if why:
+            return None, why
+        cur = nxt
+    return cur, None
+
+
+def trusted_root_file(path, _hops: int = 0) -> Optional[str]:
+    """None when path is a regular file root owns and nobody else can write, reached through
+    directories and symlinks that pass the policy-dir rules (_resolve_policy_dir); else
+    why not. In policy mode the hook wrappers source or run a file only when this passes."""
+    import stat as _stat
+    p = Path(str(path))
+    if not p.is_absolute():
+        return "%s refused (not an absolute path)" % p
+    if p.name in ("", ".", ".."):
+        return "%s refused (not a file name)" % p
+    parent, why = _resolve_policy_dir(p.parent, allow_dotdot=_hops > 0)
+    if why:
+        return why
+    q = parent / p.name
+    try:
+        st = os.lstat(str(q))
+    except OSError as e:
+        return "%s refused (%s)" % (q, e.strerror or type(e).__name__)
+    if _stat.S_ISLNK(st.st_mode):
+        if _hops >= _MAX_SYMLINKS:
+            return "%s refused (too many symlinks)" % p
+        if not _trusted_owner(st.st_uid):
+            return _describe(q, st, "a symlink not owned by root")
+        try:
+            target = Path(os.readlink(str(q)))
+        except OSError as e:
+            return "%s refused (%s)" % (q, e.strerror or type(e).__name__)
+        return trusted_root_file(target if target.is_absolute() else parent / target, _hops + 1)
+    return _check_node(q, st, want_dir=False)
+
+
+def trusted_interpreter(py) -> Optional[str]:
+    """None when py (the governance venv's python) may run a hook in policy mode: the
+    interpreter and every link to it pass trusted_root_file, and the venv dir, its lib dir
+    and each site-packages dir pass the dir rules, so no module can be planted. Else why
+    not. A venv the agent's user can write is the same hole as GOVERNANCE_PYTHON."""
+    why = trusted_root_file(py)
+    if why:
+        return why
+    venv = Path(str(py)).parent.parent
+    real, why = _resolve_policy_dir(venv)
+    if why:
+        return why
+    for d in [real / "lib"] + sorted(real.glob("lib/python*")) \
+            + sorted(real.glob("lib/python*/site-packages")):
+        if d.exists():
+            _, why = _resolve_policy_dir(d)
+            if why:
+                return why
+    cfg = real / "pyvenv.cfg"
+    if not os.path.lexists(str(cfg)):
+        return None
+    why = trusted_root_file(cfg)
+    if why:
+        return why
+    # The base installation the venv runs on (its stdlib): `home` and the lib dirs beside it.
+    try:
+        home = next((ln.split("=", 1)[1].strip() for ln in open(str(cfg), encoding="utf-8")
+                     if ln.split("=", 1)[0].strip() == "home"), None)
+    except (OSError, UnicodeDecodeError) as e:
+        return "%s refused (%s)" % (cfg, type(e).__name__)
+    if home:
+        h = Path(home)
+        for d in [h] + sorted(h.parent.glob("lib/python3*")):
+            if d.is_absolute() and d.exists():
+                _, why = _resolve_policy_dir(d)
+                if why:
+                    return why
+    return None
+
+
+def _read_nofollow(path: Path, check: bool, nofollow: bool = True) -> str:
+    """Read a file opened with O_NOFOLLOW (nofollow=False follows a symlink, as the
+    unset mode always did); with check, refuse it unless it passes the ownership rules
+    on the open descriptor (no race between check and read)."""
+    flags = os.O_RDONLY | (getattr(os, "O_NOFOLLOW", 0) if nofollow else 0) \
+        | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(str(path), flags)
+    try:
+        st = os.fstat(fd)
+        if check:
+            why = _check_node(path, st, want_dir=False)
+            if why:
+                raise PermissionError(why)
+        import stat as _stat
+        if not _stat.S_ISREG(st.st_mode):
+            raise PermissionError("%s refused (not a regular file)" % path)
+        chunks, total = [], 0
+        while True:
+            b = os.read(fd, 65536)
+            if not b:
+                break
+            total += len(b)
+            if check and total > POLICY_MAX_BYTES:
+                raise PermissionError("%s refused (larger than %d bytes)" % (path, POLICY_MAX_BYTES))
+            chunks.append(b)
+        return b"".join(chunks).decode("utf-8")
+    finally:
+        os.close(fd)
+
+
+_reported = set()
+
+
+def _report(line: str, applies: str = "using strict defaults") -> None:
+    """Log a refusal once per process to <data>/logs/policy-errors.log (never raises)."""
+    if line in _reported:
+        return
+    _reported.add(line)
+    try:
+        d = log_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        with open(d / POLICY_LOG_NAME, "a", encoding="utf-8") as f:
+            f.write("%s governance: policy %s; %s\n"
+                    % (datetime.now(timezone.utc).isoformat(), line, applies))
+    except Exception:
+        pass
+
+
+def read_policy(name: str) -> PolicyRead:
+    """Read one of POLICY_FILES under the rules above. Never raises."""
+    if not _policy_name_ok(name):
+        raise ValueError("not a policy file: %r" % name)
+    d = policy_dir()
+    if d is None:
+        try:
+            p = (manifests_dir() / name[len("manifests/"):]) if name.startswith("manifests/") \
+                else state_file(name)
+        except Exception as e:
+            return PolicyRead(name, None, None, "%s (%s)" % (name, type(e).__name__), False)
+        try:
+            # Unset mode reads as main did: a symlinked data-dir file (dotfile managers
+            # do this) is still followed.
+            return PolicyRead(name, _read_nofollow(p, check=False, nofollow=False), p, None,
+                              False)
+        except FileNotFoundError:
+            return PolicyRead(name, None, p, None, False)
+        except Exception as e:
+            return PolicyRead(name, None, p, "%s refused (%s)" % (p, e), False)
+    real, why = _resolve_policy_dir(d)
+    p = real / name if real is not None else d / name
+    if not why and "/" in name:
+        sub_real, why = _resolve_policy_dir(p.parent)
+        if sub_real is not None:
+            p = sub_real / p.name
+    if not why:
+        try:
+            return PolicyRead(name, _read_nofollow(p, check=True), p, None, True)
+        except FileNotFoundError:
+            why = "%s refused (missing)" % p
+        except PermissionError as e:
+            why = str(e)
+        except OSError as e:
+            # ELOOP: the file is a symlink (O_NOFOLLOW)
+            why = "%s refused (%s)" % (p, "a symlink" if e.errno == errno.ELOOP
+                                       else (e.strerror or type(e).__name__))
+        except UnicodeDecodeError:
+            why = "%s refused (not UTF-8)" % p
+    _report(why)
+    return PolicyRead(name, None, p, why, True)
+
+
+def policy_warnings() -> List[str]:
+    """One line per refused policy file, for the session-start banner. [] when unset."""
+    if policy_dir() is None:
+        return []
+    out = []
+    for name in POLICY_FILES:
+        r = read_policy(name)
+        if r.refused:
+            out.append("governance: policy %s; using strict defaults" % r.refused)
+    return out
+
+
 def audit_db_path() -> Path:
     override = os.environ.get("GOVERNANCE_AUDIT_DB")
     if override:
@@ -157,6 +499,11 @@ def audit_buffer_path() -> Path:
 
 
 def manifests_dir() -> Path:
+    """<policy dir>/manifests with GOVERNANCE_POLICY_DIR set (GOVERNANCE_MANIFESTS_DIR is
+    then ignored: it would repoint the guard at agent-writable files); else as before."""
+    d = policy_dir()
+    if d is not None:
+        return d / "manifests"
     env = os.environ.get("GOVERNANCE_MANIFESTS_DIR")
     if env:
         return Path(env)
@@ -385,7 +732,9 @@ def _merge_events(src: Path, dst: Path) -> int:
                 new_cols = old_cols
             cols = [c for c in old_cols if c in new_cols and c != "id"]
             before = _count(t)
-            collist = ", ".join('"%s"' % c for c in cols)
+            # Column names come from the legacy DB; double any embedded quote so a name
+            # cannot close the identifier and change the statement.
+            collist = ", ".join('"%s"' % c.replace('"', '""') for c in cols)
             t.execute("INSERT OR IGNORE INTO main.audit_events (%s) SELECT %s FROM old.audit_events "
                       "ORDER BY id" % (collist, collist))
             t.commit()

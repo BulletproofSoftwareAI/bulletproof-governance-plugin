@@ -4,6 +4,110 @@ All notable changes to this plugin. Versions follow semver; the version source i
 `.claude-plugin/plugin.json` (mirrored in `plugin.json`, `.claude-plugin/marketplace.json`
 and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
+## 0.3.13 — 2026-11-23
+
+### Fixed
+- **With a root-owned policy dir, the environment no longer picks the hooks' code,
+  interpreter, secrets helper or kill switches.** The settings `env` block reaches every
+  hook, and the session's own user can usually write it. With `GOVERNANCE_POLICY_DIR` set:
+  - the hook wrappers and `hooks/*.py` take the code from their own location, not
+    `CLAUDE_PLUGIN_ROOT`;
+  - the interpreter is `/usr/local/governance-venv/bin/python3` only when it and the venv
+    are root-owned and nobody else can write them, else `/usr/bin/python3` (noted once
+    per session); `GOVERNANCE_PYTHON` and `PATH` are ignored, and the hooks run with
+    `python -I`, so `PYTHONPATH` and a planted `sitecustomize` are too;
+  - the secrets helper is `<policy dir>/secrets-helper.sh`, sourced only when root-owned
+    (`GOVERNANCE_SECRETS_HELPER` is ignored);
+  - `PATH` is `/usr/bin:/bin` inside the wrappers, and the macOS toolchain and Linux loader
+    selectors are unset before the hook runs;
+  - `CLAUDE_AGENT_ID`, `GOVERNANCE_HUMAN_GATE_MODE=audit` and
+    `CLAUDE_CONFIRMED_DESTRUCTIVE` are ignored.
+  Unset, these behave as before. See docs/CONFIGURATION.md, "Root-owned policy directory".
+- **`hooks/hooks.json` runs the pre-tool-check wrapper as `/bin/bash -p`** (it was `bash`),
+  in both modes: a `BASH_ENV` file or a `bash` earlier on `PATH` could run code inside the
+  hook. The approval gate already used `/bin/bash -p`.
+- **The agent can no longer loosen its own policy files (with a root-owned policy dir).**
+  The four policy YAMLs and the agent manifests lived in the data dir, which the agent's
+  own user owns (in the workspace, `/data/claude/governance`). With
+  `GOVERNANCE_POLICY_DIR` set (deliver it only through a root-owned source, such as
+  managed settings), they are read only from that dir. The dir, every parent and the
+  file must be owned by root with no group or other write; the file is opened with
+  `O_NOFOLLOW` and checked with `fstat`. Anything else is refused: the guard uses its
+  strict default, logs the refusal to `<data>/logs/policy-errors.log`, and shows it at
+  session start.
+  - Strict defaults: security-config uses the built-in defaults (equal to the shipped
+    template); tool-tiers `{}` (every tool elevated); classification keeps the shipped
+    restricted patterns (built into the code) and treats everything else as
+    confidential; the host allowlist is empty; a manifest is absent, so the restrictive
+    default applies.
+  - The manifest registry (`<data>/active-manifests.json`) is written by the agent's own
+    user, so in that mode an entry is used only when it grants nothing the policy
+    manifest does not. Otherwise the policy manifest applies.
+  - A symlink in the configured path is accepted only when root owns it and the dir
+    holding it is safe; `..` is refused; the path is resolved once. A file an ACL lets
+    the running user write is refused too.
+  - In that mode the environment overrides that could loosen the guard are ignored:
+    `SECURITY_CONFIG_PATH`, `GUARDIAN_AUTONOMY_LEVEL`, `MEMORY_ANOMALY_THRESHOLD`,
+    `INJECTION_SIMILARITY_THRESHOLD`, `FORENSIC_RETENTION_DAYS` and
+    `GOVERNANCE_MANIFESTS_DIR`.
+  - An empty or relative `GOVERNANCE_POLICY_DIR` counts as refused.
+  - Unset, nothing changes (the plugin-only tier, a known limitation in SECURITY.md);
+    a symlinked data-dir file is still followed.
+  - Interface for installers: `policy-files-interface.md` in the governance handoff.
+- **One bad config section no longer drops or crashes the whole config.**
+  `load_security_config` parses each section on its own. A section of the wrong shape
+  (`guardian: x`, a non-numeric threshold, an empty `required_scope`) keeps that
+  section's defaults and logs a warning. An unknown autonomy level now gives
+  `SEMI_AUTONOMOUS` for that key only, with a warning; it used to pass through the
+  guardian unchanged, which acted as `FULLY_AUTONOMOUS`. Levels are case-insensitive. A partial metric
+  entry now starts from that metric's own defaults, not the looser generic ones.
+  `host_allowlist_path` must be a plain file name in the config's own dir.
+- **The memory integrity hook checks memory writes again.** Since 0.3.4 a function-local
+  `from datetime import ...` in `memory_integrity_hook.main()` made `datetime` local to the
+  whole function, so every `memory_store` call with content and no `timestamp` raised
+  `UnboundLocalError` before the pipeline ran. The fail-open handler allowed the write, and
+  its log line hit the same error, so `memory-integrity-errors.log` stayed empty. The local
+  import is gone. A test now fails any function in `hooks/`, `governance/lib`, `guards/`,
+  `scripts/` or `change_impact/` that binds a module-level or builtin name locally and reads
+  it where no binding has surely run first (the pyflakes F823 class). The error handler
+  also no longer raises when the log directory cannot be created. The hook is opt-in (not
+  in `hooks/hooks.json`).
+  **Upgrade note:** if you registered `memory_integrity_hook.py`, it now really runs the
+  four-stage pipeline, so memory writes it used to allow can be blocked or quarantined.
+  Register `hooks/session_start.py` too: without the session id it records, every memory
+  write is blocked with "Missing provenance fields: ['session_id']".
+- **A security config that cannot be loaded is logged.** `load_security_config` dropped an
+  unreadable `security-config.yaml` or host allowlist silently and used the defaults. It
+  now logs a warning naming the file and the error type (never the content).
+- **Checks no longer vanish under `python -O`.** `hook_env_wrap.validate_transform` and
+  `outbound_surface`'s tier check raise `AssertionError` explicitly instead of using
+  `assert`. `hook_env_wrap.py` is re-pinned in its two installers.
+- **`self_kill_guard` runs `/bin/ps`**, not `ps` from `PATH`.
+- **Guardian scope checks need a list.** `set_autonomy_level` and `lift_global_lockdown`
+  tested `required_scope in permitted_tools`, so a string `permitted_tools`
+  (`"xsecurity_adminx"`) passed by substring and a dict by key. Both now require a list
+  that contains the scope.
+- **Legacy audit DB merge quotes column names.** A name holding `"` is escaped, so it
+  stays one identifier.
+
+### Changed
+- **The security dashboard refuses a JWT without `exp`.** Such a token never expired.
+  `create_token` always sets `exp`, so only hand-made tokens are affected.
+- **Promoting or rejecting quarantined memory needs the Guardian admin scope.**
+  `POST /api/security/quarantine/{id}` now answers 403 unless the token's scope includes
+  `guardian.required_scope` (default `security_admin`), as `PUT /api/security/guardian/config`
+  already did. Tokens from `POST /api/security/token` carry only `security_dashboard`, so
+  they can no longer promote or reject; mint an admin token outside the API for that.
+- **Compliance reports need the Guardian admin scope.** `POST /api/security/compliance/soc2`
+  and `/doi` write an audit event, and took any valid token. They now answer 403 without
+  `guardian.required_scope`, checked before the body is read.
+- **A token's scope must be a list.** A string scope matched by substring
+  (`"xsecurity_adminx"` passed the admin check), a dict by key, and a number gave a 500;
+  all now get 403. A hand-minted token whose scope is the bare string `"security_admin"`
+  used to pass and now gets 403; `create_token` always issues a list.
+- `portalocker` 3.2.0 → 4.4.2 (via qdrant-client, which allows `<5.0`).
+- Dependabot waits 14 days before proposing a new version (`cooldown: default-days: 14`).
+
 ## 0.3.12 — 2026-11-20
 
 ### Fixed

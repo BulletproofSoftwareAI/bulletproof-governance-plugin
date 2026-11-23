@@ -125,6 +125,22 @@ def load_static_manifest(agent_id: str) -> Optional[dict]:
     except (ValueError, OSError):
         return None
 
+    from governance.lib import paths
+    if paths.policy_dir() is not None:
+        # Root-owned policy dir: only a file that passes the ownership checks is used;
+        # anything else is None, so the caller falls back to the restrictive default.
+        r = paths.read_policy("manifests/%s.yaml" % agent_id)
+        if r.text is None:
+            return None
+        try:
+            manifest = yaml.safe_load(r.text)
+        except Exception:
+            return None
+        if not isinstance(manifest, dict):
+            return None
+        manifest["manifest_hash"] = _hash_manifest(manifest)
+        return manifest
+
     if not path.exists():
         return None
     try:
@@ -143,6 +159,14 @@ def load_all_static_manifests() -> list[dict]:
     manifests_dir = _get_manifests_dir()
     if not manifests_dir.exists():
         return []
+    from governance.lib import paths
+    if paths.policy_dir() is not None:
+        out = []
+        for path in sorted(manifests_dir.glob("*.yaml")):
+            m = load_static_manifest(path.stem)
+            if m is not None:
+                out.append(m)
+        return out
     result = []
     for path in sorted(manifests_dir.glob("*.yaml")):
         try:
@@ -214,6 +238,91 @@ def enforce_parent_ceiling(static: dict, parent: dict) -> dict:
     _propagate_human_attribution(parent, resolved)
     resolved["manifest_hash"] = _hash_manifest(resolved)
     return resolved
+
+
+_GLOB_META = set("*?[")
+
+
+def _pattern_covered(p: str, c: str) -> bool:
+    """True only when every name p matches is surely matched by c. Sound, not complete:
+    c is "*"; or p equals c; or p has no glob metacharacters and c matches it; or c is
+    "<literal prefix>*" and p starts with that prefix."""
+    import fnmatch
+    if c == "*" or p == c:
+        return True
+    if not (_GLOB_META & set(p)):
+        return fnmatch.fnmatchcase(p, c)
+    if c.endswith("*") and not (_GLOB_META & set(c[:-1])):
+        return p.startswith(c[:-1])
+    return False
+
+
+def _patterns_covered(patterns, ceiling) -> bool:
+    """True when every pattern in patterns is covered by one pattern in ceiling."""
+    if not isinstance(patterns, list) or not isinstance(ceiling, list):
+        return False
+    return all(isinstance(p, str) and any(isinstance(c, str) and _pattern_covered(p, c)
+                                          for c in ceiling)
+               for p in patterns)
+
+
+def _int_le(a, b) -> bool:
+    return (isinstance(a, int) and not isinstance(a, bool)
+            and isinstance(b, int) and not isinstance(b, bool) and a <= b)
+
+
+def within_policy(registered: dict, ceiling: dict) -> bool:
+    """True when registered grants nothing that ceiling does not."""
+    try:
+        return (
+            _patterns_covered(registered.get("permitted_tools"),
+                              ceiling.get("permitted_tools"))
+            and _patterns_covered(registered.get("permitted_delegations"),
+                                  ceiling.get("permitted_delegations"))
+            and _int_le(registered.get("trust_level"), ceiling.get("trust_level"))
+            and _int_le(registered.get("max_autonomy_depth"),
+                        ceiling.get("max_autonomy_depth"))
+            and _int_le(registered.get("max_delegation_count"),
+                        ceiling.get("max_delegation_count"))
+            and registered.get("data_classification") in CLASSIFICATION_ORDER
+            and ceiling.get("data_classification") in CLASSIFICATION_ORDER
+            and CLASSIFICATION_ORDER.index(registered["data_classification"])
+            <= CLASSIFICATION_ORDER.index(ceiling["data_classification"])
+            and (registered.get("human_required") is True
+                 or not ceiling.get("human_required"))
+        )
+    except Exception:
+        return False
+
+
+# The fields a registry entry may narrow in policy mode, plus the audit links. Every
+# other field (agent_class, attribution, MFA, ids) comes from the policy manifest.
+_NARROWING_FIELDS = ("permitted_tools", "permitted_delegations", "trust_level",
+                     "max_autonomy_depth", "max_delegation_count", "data_classification",
+                     "human_required")
+_AUDIT_LINK_FIELDS = ("audit_session_id", "audit_parent_id")
+
+
+def bound_by_policy(registered, agent_id: str) -> dict:
+    """With a root-owned policy dir, the manifest registry (<data>/active-manifests.json,
+    written by the agent's own user) is not an authority. The result is always the policy
+    manifest for agent_id; when the entry grants nothing beyond it, the entry's narrowing
+    fields (and audit links) are applied on top. Otherwise the entry is ignored and the
+    refusal logged (2026-11-23 review, HIGH). A parent ceiling recorded in the entry is
+    therefore advisory: the policy manifest is the bound."""
+    ceiling = resolve_manifest(agent_id)
+    if isinstance(registered, dict) and within_policy(registered, ceiling):
+        out = dict(ceiling)
+        for k in _NARROWING_FIELDS + _AUDIT_LINK_FIELDS:
+            if k in registered:
+                out[k] = registered[k]
+        out["manifest_hash"] = _hash_manifest(out)
+        return out
+    from governance.lib import paths
+    paths._report("registry entry for agent %r refused (broader than the policy manifest)"
+                  % (agent_id if isinstance(agent_id, str) else "?"),
+                  "using the policy manifest")
+    return ceiling
 
 
 def derive_child_manifest(parent: dict, agent_id: str) -> dict:
