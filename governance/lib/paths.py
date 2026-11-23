@@ -241,7 +241,21 @@ def _writable_by_me(path) -> bool:
 _MAX_SYMLINKS = 40
 
 
-def _resolve_policy_dir(d: Path):
+def policy_mode() -> bool:
+    """True when GOVERNANCE_POLICY_DIR is set (even empty): the root-owned policy tier."""
+    return os.environ.get(POLICY_DIR_ENV) is not None
+
+
+def hook_agent_id() -> str:
+    """The agent id a hook resolves its manifest for. CLAUDE_AGENT_ID picks the manifest
+    and the agent can set it, so with a policy dir it is ignored ("unknown", the
+    top-level session; nothing in the shipped stack sets it)."""
+    if policy_mode():
+        return "unknown"
+    return os.environ.get("CLAUDE_AGENT_ID", "unknown") or "unknown"
+
+
+def _resolve_policy_dir(d: Path, allow_dotdot: bool = False):
     """(the resolved dir, None) when d is safe to read from, else (None, why).
 
     The path is resolved here one component at a time, the way the kernel walks it, and
@@ -252,7 +266,7 @@ def _resolve_policy_dir(d: Path):
     import stat as _stat
     if not d.is_absolute():
         return None, "%s refused (not an absolute path)" % d
-    if ".." in d.parts:
+    if ".." in d.parts and not allow_dotdot:
         return None, "%s refused (.. in the path)" % d
     cur = Path("/")
     try:
@@ -297,6 +311,61 @@ def _resolve_policy_dir(d: Path):
             return None, why
         cur = nxt
     return cur, None
+
+
+def trusted_root_file(path, _hops: int = 0) -> Optional[str]:
+    """None when path is a regular file root owns and nobody else can write, reached through
+    directories and symlinks that pass the policy-dir rules (_resolve_policy_dir); else
+    why not. In policy mode the hook wrappers source or run a file only when this passes."""
+    import stat as _stat
+    p = Path(str(path))
+    if not p.is_absolute():
+        return "%s refused (not an absolute path)" % p
+    if p.name in ("", ".", ".."):
+        return "%s refused (not a file name)" % p
+    parent, why = _resolve_policy_dir(p.parent, allow_dotdot=_hops > 0)
+    if why:
+        return why
+    q = parent / p.name
+    try:
+        st = os.lstat(str(q))
+    except OSError as e:
+        return "%s refused (%s)" % (q, e.strerror or type(e).__name__)
+    if _stat.S_ISLNK(st.st_mode):
+        if _hops >= _MAX_SYMLINKS:
+            return "%s refused (too many symlinks)" % p
+        if not _trusted_owner(st.st_uid):
+            return _describe(q, st, "a symlink not owned by root")
+        try:
+            target = Path(os.readlink(str(q)))
+        except OSError as e:
+            return "%s refused (%s)" % (q, e.strerror or type(e).__name__)
+        return trusted_root_file(target if target.is_absolute() else parent / target, _hops + 1)
+    return _check_node(q, st, want_dir=False)
+
+
+def trusted_interpreter(py) -> Optional[str]:
+    """None when py (the governance venv's python) may run a hook in policy mode: the
+    interpreter and every link to it pass trusted_root_file, and the venv dir, its lib dir
+    and each site-packages dir pass the dir rules, so no module can be planted. Else why
+    not. A venv the agent's user can write is the same hole as GOVERNANCE_PYTHON."""
+    why = trusted_root_file(py)
+    if why:
+        return why
+    venv = Path(str(py)).parent.parent
+    real, why = _resolve_policy_dir(venv)
+    if why:
+        return why
+    for d in [real / "lib"] + sorted(real.glob("lib/python*")) \
+            + sorted(real.glob("lib/python*/site-packages")):
+        if d.exists():
+            _, why = _resolve_policy_dir(d)
+            if why:
+                return why
+    cfg = real / "pyvenv.cfg"
+    if os.path.lexists(str(cfg)):
+        return trusted_root_file(cfg)
+    return None
 
 
 def _read_nofollow(path: Path, check: bool, nofollow: bool = True) -> str:

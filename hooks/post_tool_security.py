@@ -33,9 +33,11 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-PLUGIN_ROOT = Path(os.environ.get(
-    "CLAUDE_PLUGIN_ROOT",
-    str(Path(__file__).resolve().parent.parent)))
+# With a root-owned policy dir (GOVERNANCE_POLICY_DIR set) the environment does not pick
+# the code that runs: the hook's own location does (CLAUDE_PLUGIN_ROOT is ignored).
+_OWN_ROOT = str(Path(__file__).resolve().parent.parent)
+PLUGIN_ROOT = Path(_OWN_ROOT if os.environ.get("GOVERNANCE_POLICY_DIR") is not None
+                   else os.environ.get("CLAUDE_PLUGIN_ROOT", _OWN_ROOT))
 sys.path.insert(0, str(PLUGIN_ROOT))
 
 
@@ -167,7 +169,8 @@ def _emit_to_guardian(threat_kind: str, severity: str, evidence: dict, tool_name
             get_guardian_agent, load_session_state)
         from governance.lib.security.threat_detection import ThreatEvent
 
-        agent_id = os.environ.get("CLAUDE_AGENT_ID", "unknown") or "unknown"
+        from governance.lib.paths import hook_agent_id
+        agent_id = hook_agent_id()
         session_state = load_session_state()
         session_id = session_state.get("audit_session_id", "")
 

@@ -25,7 +25,12 @@
 
 set -uo pipefail
 
-PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+if [ "${GOVERNANCE_POLICY_DIR+set}" = set ]; then
+    # Root-owned policy mode: the code is this script's own plugin, never CLAUDE_PLUGIN_ROOT.
+    PLUGIN_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+else
+    PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+fi
 # Configuration (all optional; see docs/CONFIGURATION.md):
 #   GOVERNANCE_SECRETS_HELPER  a bash file defining vault_export_secrets NAME..., sourced to
 #                              resolve QDRANT_API_KEY when it is not already in the env
@@ -64,7 +69,7 @@ fi
 
 if [ -n "${QDRANT_API_KEY:-}" ]; then
     :
-elif [ -r "$VAULT_ENV" ]; then
+elif [ -r "$VAULT_ENV" ] && governance_helper_ok "$PLUGIN_ROOT" "$VAULT_ENV"; then
     # shellcheck source=/dev/null
     if source "$VAULT_ENV" 2>/dev/null \
        && vault_export_secrets QDRANT_API_KEY 2>/dev/null \
@@ -83,15 +88,26 @@ fi
 # library at all, so the candidates are tried in order and the first that can import
 # yaml wins: GOVERNANCE_PYTHON, the governance venv, python3 on PATH, /usr/bin/python3.
 PATH_PY="$(command -v python3 2>/dev/null || true)"
-if VENV_PY="$(governance_pick_python "${GOVERNANCE_PYTHON:-}" "$DEFAULT_VENV_PY" "$PATH_PY" /usr/bin/python3)"; then
-    if [ -n "${GOVERNANCE_PYTHON:-}" ] && [ "$VENV_PY" != "$GOVERNANCE_PYTHON" ]; then
+PY_FLAGS=""
+if governance_policy_mode; then
+    # Policy mode: GOVERNANCE_PYTHON and PATH are ignored; the hook runs isolated (-I).
+    PY_FLAGS="-I"
+    VENV_PY="$(governance_policy_python "$PLUGIN_ROOT" "$DEFAULT_VENV_PY")"
+    PICKED=$?
+else
+    VENV_PY="$(governance_pick_python "${GOVERNANCE_PYTHON:-}" "$DEFAULT_VENV_PY" "$PATH_PY" /usr/bin/python3)"
+    PICKED=$?
+fi
+if [ "$PICKED" -eq 0 ]; then
+    if [ -z "$PY_FLAGS" ] && [ -n "${GOVERNANCE_PYTHON:-}" ] && [ "$VENV_PY" != "$GOVERNANCE_PYTHON" ]; then
         governance_note_once python-fallback "GOVERNANCE_PYTHON=$GOVERNANCE_PYTHON cannot import yaml — using $VENV_PY (shown once per session)"
     fi
 else
     # Unchanged contract for this hook: run the Python side anyway (it handles its own
     # import failure). Say once per session why it cannot load.
     governance_note_once no-yaml "no interpreter with PyYAML found (tried GOVERNANCE_PYTHON, $DEFAULT_VENV_PY, python3 on PATH, /usr/bin/python3) — the security hook cannot load the governance library (shown once per session)"
-    VENV_PY="${GOVERNANCE_PYTHON:-/usr/bin/python3}"
+    if [ -n "$PY_FLAGS" ]; then VENV_PY=/usr/bin/python3; else VENV_PY="${GOVERNANCE_PYTHON:-/usr/bin/python3}"; fi
 fi
 
-exec "$VENV_PY" "$PLUGIN_ROOT/hooks/pre_tool_security.py" <<<"$HOOK_INPUT"
+# shellcheck disable=SC2086  # PY_FLAGS is empty or exactly -I
+exec "$VENV_PY" $PY_FLAGS "$PLUGIN_ROOT/hooks/pre_tool_security.py" <<<"$HOOK_INPUT"

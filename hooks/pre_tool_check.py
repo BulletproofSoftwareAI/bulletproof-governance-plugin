@@ -17,9 +17,11 @@ import sys
 from pathlib import Path
 
 # Bootstrap import path
-PLUGIN_ROOT = Path(os.environ.get(
-    "CLAUDE_PLUGIN_ROOT",
-    str(Path(__file__).resolve().parent.parent)))
+# With a root-owned policy dir (GOVERNANCE_POLICY_DIR set) the environment does not pick
+# the code that runs: the hook's own location does (CLAUDE_PLUGIN_ROOT is ignored).
+_OWN_ROOT = str(Path(__file__).resolve().parent.parent)
+PLUGIN_ROOT = Path(_OWN_ROOT if os.environ.get("GOVERNANCE_POLICY_DIR") is not None
+                   else os.environ.get("CLAUDE_PLUGIN_ROOT", _OWN_ROOT))
 sys.path.insert(0, str(PLUGIN_ROOT))
 
 DELEGATION_TOOLS = ("Task", "Agent")
@@ -51,7 +53,8 @@ def main():
         )
         from governance.lib.trust_broker import _extract_target_agent
 
-        raw_agent_id = os.environ.get("CLAUDE_AGENT_ID", "unknown")
+        from governance.lib.paths import hook_agent_id
+        raw_agent_id = hook_agent_id()
         agent_id = raw_agent_id if raw_agent_id else "unknown"
         session_state = load_session_state()
         session_id = session_state.get("audit_session_id")
@@ -141,7 +144,9 @@ def main():
             # conductor tier, or run the tool themselves). An operator who prefers the
             # old behaviour sets GOVERNANCE_HUMAN_GATE_MODE=audit; the event is recorded
             # on the audit chain either way.
-            if os.environ.get("GOVERNANCE_HUMAN_GATE_MODE", "").strip().lower() == "audit":
+            # Ignored with a root-owned policy dir: the agent could set it.
+            if os.environ.get("GOVERNANCE_HUMAN_GATE_MODE", "").strip().lower() == "audit" \
+                    and os.environ.get("GOVERNANCE_POLICY_DIR") is None:
                 print(json.dumps({}))
             else:
                 print(json.dumps({

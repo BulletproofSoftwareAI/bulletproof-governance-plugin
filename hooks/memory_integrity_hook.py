@@ -18,9 +18,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 # Bootstrap import path
-PLUGIN_ROOT = Path(os.environ.get(
-    "CLAUDE_PLUGIN_ROOT",
-    str(Path(__file__).resolve().parent.parent)))
+# With a root-owned policy dir (GOVERNANCE_POLICY_DIR set) the environment does not pick
+# the code that runs: the hook's own location does (CLAUDE_PLUGIN_ROOT is ignored).
+_OWN_ROOT = str(Path(__file__).resolve().parent.parent)
+PLUGIN_ROOT = Path(_OWN_ROOT if os.environ.get("GOVERNANCE_POLICY_DIR") is not None
+                   else os.environ.get("CLAUDE_PLUGIN_ROOT", _OWN_ROOT))
 sys.path.insert(0, str(PLUGIN_ROOT))
 
 # ── Feature 1: provenance / use-policy gate (deterministic Stage 0) ──────────
@@ -100,7 +102,8 @@ def main():
         from governance.lib.security.memory_integrity import MemoryEntry
 
         # Session context
-        raw_agent_id = os.environ.get("CLAUDE_AGENT_ID", "unknown")
+        from governance.lib.paths import hook_agent_id
+        raw_agent_id = hook_agent_id()
         agent_id = raw_agent_id if raw_agent_id else "unknown"
         session_state = load_session_state()
         session_id = session_state.get("audit_session_id")

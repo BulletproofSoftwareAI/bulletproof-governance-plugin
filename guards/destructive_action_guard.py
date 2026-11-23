@@ -740,7 +740,9 @@ def main():
 
     # ---- non-Bash: destructive MCP tools, matched on tool name -------------
     if tool != "Bash":
-        if os.environ.get(ENV_OVERRIDE):
+        # Ignored with a root-owned policy dir (GOVERNANCE_POLICY_DIR set): the agent
+        # could set it, and the shipped workspace has no override (bp-guard-run).
+        if os.environ.get(ENV_OVERRIDE) and os.environ.get("GOVERNANCE_POLICY_DIR") is None:
             fail_open()  # operator confirmed for this session
         low = tool.lower()
         tool_input = payload.get("tool_input") or {}
