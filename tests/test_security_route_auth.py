@@ -47,7 +47,9 @@ JWT_ROUTES = [
     ("POST", "/api/security/quarantine/q-1", {"action": "reject", "reason": "test"},
      500, {"detail": "Qdrant not available"}),
     ("GET", "/api/security/guardian/actions", None, 200, []),
-    ("GET", "/api/security/guardian/config", None, 200, None),
+    ("GET", "/api/security/guardian/config", None, 200,
+     {"autonomy_level": "SEMI_AUTONOMOUS", "webhook_url": "", "max_notification_delay_seconds": 60,
+      "required_scope": "security_admin"}),
     ("PUT", "/api/security/guardian/config", {"autonomy_level": "ADVISORY"},
      200, {"status": "ok", "autonomy_level": "ADVISORY"}),
     ("GET", "/api/security/scores/agent-1", None, 200, {"css": [], "tue": []}),
@@ -59,6 +61,9 @@ JWT_ROUTES = [
 ROUTE_IDS = [r[0] + " " + r[1] for r in JWT_ROUTES]
 # Routes that are deliberately reachable without a dashboard JWT.
 OPEN_ROUTES = {("GET", "/api/security/health"), ("POST", "/api/security/token")}
+# FastAPI's built-in schema and docs pages (plain Starlette routes, not APIRoutes).
+FRAMEWORK_ROUTES = {("Route", "/openapi.json"), ("Route", "/docs"), ("Route", "/docs/oauth2-redirect"),
+                    ("Route", "/redoc")}
 PATH_PARAMS = {"s-1": "{session_id}", "q-1": "{entry_id}", "agent-1": "{agent_id}"}
 
 
@@ -173,9 +178,12 @@ def test_every_route_is_authenticated_and_listed_or_explicitly_open(api):
     from governance.lib.security import dashboard_api
 
     client, _ = api
-    authed, unauthed = set(), set()
+    authed, unauthed, other = set(), set(), set()
     for route in client.app.routes:
         if not isinstance(route, APIRoute):
+            # Only FastAPI's own schema and docs pages may sit outside the APIRoute set: a
+            # mount, a plain Starlette route or a websocket would bypass Depends entirely.
+            other.add((type(route).__name__, getattr(route, "path", repr(route))))
             continue
         for m in route.methods:
             (authed if _depends_on(route.dependant, dashboard_api.get_current_user) else unauthed).add(
@@ -187,6 +195,7 @@ def test_every_route_is_authenticated_and_listed_or_explicitly_open(api):
         listed.add((m, p))
     assert authed == listed
     assert unauthed == OPEN_ROUTES
+    assert other <= FRAMEWORK_ROUTES, other - FRAMEWORK_ROUTES
 
 
 def test_guardian_config_put_needs_admin_scope(api):
