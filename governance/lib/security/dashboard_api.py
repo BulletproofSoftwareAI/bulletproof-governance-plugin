@@ -67,10 +67,11 @@ async def get_current_user(
 
 
 def _has_scope(user: dict, required: str) -> bool:
-    """True only when the token's scope is a list holding exactly `required`.
+    """True only when the token's scope is a list that contains `required`.
 
-    A string scope would make `in` a substring test ("xsecurity_adminx" would pass),
-    and a number would raise; both are refused.
+    A non-list scope is refused: a string would make `in` a substring test
+    ("xsecurity_adminx" would pass), a dict a key test, and a number would raise.
+    An empty `required` refuses every token.
     """
     scope = user.get("scope")
     return isinstance(scope, list) and bool(required) and required in scope

@@ -15,7 +15,9 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   already did. Tokens from `POST /api/security/token` carry only `security_dashboard`, so
   they can no longer promote or reject; mint an admin token outside the API for that.
 - **A token's scope must be a list.** A string scope matched by substring
-  (`"xsecurity_adminx"` passed the admin check), and a number gave a 500; both now get 403.
+  (`"xsecurity_adminx"` passed the admin check), a dict by key, and a number gave a 500;
+  all now get 403. A hand-minted token whose scope is the bare string `"security_admin"`
+  used to pass and now gets 403; `create_token` always issues a list.
 
 ## 0.3.12 — 2026-11-20
 
