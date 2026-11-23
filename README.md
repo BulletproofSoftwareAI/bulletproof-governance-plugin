@@ -109,6 +109,14 @@ data directory, and that copy is the one to edit (updates never overwrite it):
   — your private estate/wording files, read from beside the code (examples ship as
   `*.example.*`). See [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
+**Root-owned policy mode (since 0.3.13).** With `GOVERNANCE_POLICY_DIR` set, delivered only
+through a root-owned source such as managed settings, the four policy YAMLs and the agent
+manifests are read from that directory, not the data directory, and only when it, every
+parent and the file are root-owned with no group or other write. Anything else is refused and
+the guard uses its strict default. In that mode the environment no longer chooses the hooks'
+code, interpreter, secrets helper or kill switches.
+([CONFIGURATION.md](docs/CONFIGURATION.md#root-owned-policy-directory-governance_policy_dir))
+
 ## Security collections
 
 `scripts/create_security_collections.py` provisions the Qdrant collections the
@@ -176,24 +184,25 @@ minor spelling artifacts.
 
 ## Place in the Bulletproof suite
 
-governance is one of the Claude Code plugins in release one (in progress) of the
-[Bulletproof suite](https://github.com/BulletproofSoftwareAI/bulletproofsoftware), which is
-not published yet. What the suite records today:
+governance is one of the Claude Code plugins in release one of the
+[Bulletproof suite](https://github.com/BulletproofSoftwareAI/bulletproofsoftware). Release one
+is in progress and has no tag yet. What the suite's `main` records today:
 
-- On the suite's `main`, `components.lock` pins this repository at tag `governance--v0.3.6`,
-  commit `bb6a65dc16bdf7c68a5fcd04c00baf9570989287`, for the `workspace` image. This
-  repository's `main` is six releases ahead of that pin (0.3.7 to 0.3.12). The suite's open
-  merge-train pull request #68 moves the pin to `governance--v0.3.9`, commit
-  `b42d03508eabe97e95cb2c6e65e28172bde59827`; it is not merged.
+- `components.lock` pins this repository at tag `governance--v0.3.13`, commit
+  `5cc1831bc81a992144d0b24cd6aab017b4741a65` (this repository's `main`), for the
+  `workspace` image.
 - `build/components/governance.files` lists the paths copied into that image. `tests/`,
   `media/`, `docs/media/`, `.github/` and `launchd/` (macOS only) are left out.
-- In that image the plugin is installed from the suite's own local marketplace,
-  `bulletproof` (`build/components/claude-seed.json`), and the seed settings set
-  `GOVERNANCE_DATA_DIR` to `/data/claude/governance`, outside the plugin data directory that
-  an uninstall removes.
-- Three of the opt-in guards are registered there through the suite's managed settings, not
-  through this plugin's `hooks/hooks.json`: destructive-action, credential-write and
-  secret-output, each run from a root-owned copy by the suite's launcher
+- The plugin is installed from the suite's own local marketplace, `bulletproof`
+  (`build/components/claude-seed.json`). The seed settings set `GOVERNANCE_DATA_DIR` to
+  `/data/claude/governance`, outside the plugin data directory that an uninstall removes.
+- The suite's managed settings set `GOVERNANCE_POLICY_DIR` to `/opt/bp/etc/governance/policy`,
+  so the plugin runs in its root-owned policy mode (0.3.13, see Configuration). The image
+  copies this plugin's own policy templates and manifests there, root-owned and read-only
+  (`images/workspace/Dockerfile`).
+- Four of the opt-in guards are registered through those managed settings, not through this
+  plugin's `hooks/hooks.json`: destructive-action, credential-write, secret-output and the
+  install gate. Each runs from a root-owned copy through the suite's launcher
   (`images/workspace/rootfs/etc/claude-code/managed-settings.json`,
   `images/workspace/rootfs/opt/bp/libexec/bp-guard-run`).
 
