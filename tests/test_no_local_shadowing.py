@@ -14,6 +14,11 @@ count, so a read in a sibling branch, or earlier in a loop body, is flagged. Rea
 nested lambdas, comprehensions and defs count unless that scope binds the name itself;
 `x += 1` counts as a read. No new dependency: pyflakes and ruff are not in the hash-pinned
 dev set.
+
+Known limits (false negatives, rare; noted by review): names bound only in an enclosing
+function (one scope down), `nonlocal` rebinding from a nested scope, an earlier binding
+undone by `del` or by an `except ... as` of the same name, and module-level match captures,
+walrus and star imports.
 """
 from __future__ import annotations
 
@@ -159,14 +164,28 @@ def _reads(fn, names):
             for n in _target_names(node.target):
                 if n in names and n not in shadow:
                     out.append((node, chain))  # x += 1 reads x first
-        inner = shadow
         if node is not fn and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            # Decorators, defaults and annotations run in fn's scope; only the body is the
+            # nested scope's own.
+            outer_parts = list(node.args.defaults) + [d for d in node.args.kw_defaults if d]
+            if not isinstance(node, ast.Lambda):
+                outer_parts += list(node.decorator_list)
+                outer_parts += [a.annotation for a in node.args.args + node.args.posonlyargs
+                                + node.args.kwonlyargs if a.annotation is not None]
+                if node.returns is not None:
+                    outer_parts.append(node.returns)
+            for part in outer_parts:
+                walk(part, chain, shadow)
             own, _ = _local_binds(node)  # a nested def's own local is not fn's
             inner = shadow | own
             if not isinstance(node, ast.Lambda):
                 inner |= {a.arg for a in node.args.args + node.args.posonlyargs + node.args.kwonlyargs}
+            body = node.body if isinstance(node.body, list) else [node.body]
+            for child in body:
+                walk(child, chain, inner)
+            return
         for child in ast.iter_child_nodes(node):
-            walk(child, chain, inner)
+            walk(child, chain, shadow)
 
     for child in ast.iter_child_nodes(fn):
         walk(child, [fn], set())
@@ -235,6 +254,15 @@ def test_no_function_shadows_a_name_it_reads():
     ("import os\ndef f(v):\n    os.getcwd()\n    match v:\n        case [os]:\n            pass\n", 1),
     # a walrus in a comprehension binds in the function
     ("import os\ndef f(xs):\n    os.getcwd()\n    return [(os := x) for x in xs]\n", 1),
+    # a nested def's default runs in the outer scope
+    ("import os\ndef f():\n    def g(p=os.sep):\n        return p\n    import os\n", 1),
+    # dominated reads (must not flag): after a local import, in a for / with / except / match body
+    ("import os\ndef f():\n    import os\n    return os.getcwd()\n", 0),
+    ("import os\ndef f(xs):\n    for os in xs:\n        print(os)\n", 0),
+    ("import os\ndef f():\n    with open('x') as os:\n        return os.read()\n", 0),
+    ("import os\ndef f():\n    try:\n        pass\n    except OSError as os:\n        return os\n", 0),
+    ("import os\ndef f(v):\n    match v:\n        case [os]:\n            return os\n", 0),
+    ("import os\ndef f(a):\n    if a:\n        import os\n        return os.getcwd()\n", 0),
     # not the bug: global, parameter, nested def's own local, unrelated local
     ("import os\ndef f():\n    global os\n    os.getcwd()\n    os = None\n", 0),
     ("import os\ndef f(os):\n    return os\n", 0),

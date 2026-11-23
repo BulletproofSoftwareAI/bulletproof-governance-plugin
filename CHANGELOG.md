@@ -18,8 +18,9 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   also no longer raises when the log directory cannot be created. The hook is opt-in (not
   in `hooks/hooks.json`).
   **Upgrade note:** if you registered `memory_integrity_hook.py`, it now really runs the
-  four-stage pipeline, so memory writes it used to allow can be blocked or quarantined
-  (for example "Missing provenance fields" when a write has no session).
+  four-stage pipeline, so memory writes it used to allow can be blocked or quarantined.
+  Register `hooks/session_start.py` too: without the session id it records, every memory
+  write is blocked with "Missing provenance fields: ['session_id']".
 
 ### Changed
 - **The security dashboard refuses a JWT without `exp`.** Such a token never expired.
