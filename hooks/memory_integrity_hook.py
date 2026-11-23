@@ -152,7 +152,6 @@ def main():
                 try:
                     guardian = get_guardian_agent()
                     from governance.lib.security.threat_detection import ThreatEvent
-                    from datetime import datetime, timezone
                     guardian.process_event(ThreatEvent(
                         threat_id=str(uuid.uuid4()),
                         type="MEMORY_QUARANTINE" if result.quarantined else "MEMORY_POISONING",

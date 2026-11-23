@@ -6,6 +6,16 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
 ## Unreleased
 
+### Fixed
+- **The memory integrity hook checks memory writes again.** Since 0.3.4 a function-local
+  `from datetime import ...` in `memory_integrity_hook.main()` made `datetime` local to the
+  whole function, so every `memory_store` call with content and no `timestamp` raised
+  `UnboundLocalError` before the pipeline ran. The fail-open handler allowed the write, and
+  its log line hit the same error, so `memory-integrity-errors.log` stayed empty. The local
+  import is gone; a test now fails any function that reads a module name it rebinds later
+  (the pyflakes F823 class) across `hooks/`, `governance/lib`, `guards/`, `scripts/` and
+  `change_impact/`. The hook is opt-in (not in `hooks/hooks.json`).
+
 ### Changed
 - **The security dashboard refuses a JWT without `exp`.** Such a token never expired.
   `create_token` always sets `exp`, so only hand-made tokens are affected.
