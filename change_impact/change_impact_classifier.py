@@ -2189,7 +2189,19 @@ _FD_SINK = re.compile(r"^/dev/fd/\d+$")
 _EXPANDS = re.compile(r"[$`*?\[{]")
 PLUTIL_MUTATE = {"-convert", "-insert", "-replace", "-remove", "-create"}
 # Builder-1c: sed scripts that write (w/W file, s///w) or execute (e).
-_SED_WE = re.compile(r"(?:^|[\s;{}!$\d]|/[gpiImMe0-9]*)[ \t]*[wWe](?:[ \t]|$)")
+# Same start rule as _SED_WFILE below (a blank after a space or tab is not a start), for the
+# same quadratic scan over a blank run; whether a match exists is unchanged.
+_SED_WE = re.compile(r"(?:^|(?<![ \t])[ \t]|(?![ \t])\s|[;{}!$\d]|/[gpiImMe0-9]*)[ \t]*[wWe](?:[ \t]|$)")
+
+
+def _sed_we_in(c: str, lo: int, hi: int) -> bool:
+    """_SED_WE.search(c, lo, hi) as the pre-lookbehind pattern answered it: the start
+    character must lie inside the window and `^` matches only at the real start of `c`. A
+    leading NUL stands in for the text before `lo`: it matches no start alternative, and the
+    lookbehind sees it rather than a blank before the window."""
+    if lo == 0:
+        return bool(_SED_WE.search(c, 0, hi))
+    return bool(_SED_WE.search("\x00" + c[lo:hi]))
 # A blank that follows another space or tab is not a start: the run's first blank already
 # tried every position the later ones could reach (`[ \t]*` crosses the run). Without the
 # lookbehind each blank of a long run rescanned the rest of the run, which is quadratic: 16 KiB
@@ -3628,7 +3640,7 @@ def _inert_string_site(P: Prepared, pos: int) -> bool:
     if h >= len(ws):
         return False
     head = P.c[ws[h][0]:ws[h][1]]
-    if os.path.basename(head) == "sed" and not _SED_WE.search(P.c, P.segs[j].start, P.segs[j].end) \
+    if os.path.basename(head) == "sed" and not _sed_we_in(P.c, P.segs[j].start, P.segs[j].end) \
             and not re.search(r"(?:^|\s)(?:-[a-zA-Z]*f|--file)", P.c[P.segs[j].start:P.segs[j].end]):
         # (AM) a sed script without e/w commands is text sed edits, unless the
         # result is piped into a shell or interpreter
@@ -3709,7 +3721,10 @@ _SSH_TAIL = re.compile(r"(?:[ \t]+\S+)+[ \t]+")
 
 def _ssh_lead(c: str, lo: int, hi: int) -> bool:
     """True when c[lo:hi] ends with `ssh`, options and a host, then blanks: exactly the old
-    regex branch, including that `^` matches only at the real start of `c`."""
+    regex branch, including that `^` matches only at the real start of `c` and that its `$`
+    also matched just before a final newline at `hi`."""
+    if hi > lo and c[hi - 1] == "\n":
+        hi -= 1
     for m in _SSH_HEAD.finditer(c, lo, hi):
         s = m.start()
         # The old branch consumed its separator character, so it had to lie inside the window;
