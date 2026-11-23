@@ -280,6 +280,13 @@ What the default tier does guarantee since the 2026-11-10 review fixes:
   masked. Since 0.3.11 a command the guard would wrap is denied, with the cause, when the
   redactor is missing or the guard's interpreter path is not absolute; it is never run
   unredacted. The guard still fails open on its own exceptions.
+- The memory integrity hook (`hooks/memory_integrity_hook.py`, opt-in) fails open on an
+  exception, by design: the error is logged to `memory-integrity-errors.log` and the write
+  is allowed. From 0.3.4 until this fix it failed open on every `memory_store` call (an
+  `UnboundLocalError` before the pipeline, and no log line). **Upgrade note:** once fixed it
+  really runs the four-stage pipeline, and it needs `hooks/session_start.py` registered
+  too: without the session id that hook records, every memory write is blocked with
+  "Missing provenance fields: ['session_id']".
 
 To take the approver's identity and the gate code out of the session's reach, install
 them root-owned ([docs/HARDENED-MODE.md](docs/HARDENED-MODE.md)). Reports that depend on
