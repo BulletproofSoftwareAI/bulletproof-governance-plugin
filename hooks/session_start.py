@@ -12,9 +12,11 @@ import uuid
 from pathlib import Path
 
 # Bootstrap import path
-PLUGIN_ROOT = Path(os.environ.get(
-    "CLAUDE_PLUGIN_ROOT",
-    str(Path(__file__).resolve().parent.parent)))
+# With a root-owned policy dir (GOVERNANCE_POLICY_DIR set) the environment does not pick
+# the code that runs: the hook's own location does (CLAUDE_PLUGIN_ROOT is ignored).
+_OWN_ROOT = str(Path(__file__).resolve().parent.parent)
+PLUGIN_ROOT = Path(_OWN_ROOT if os.environ.get("GOVERNANCE_POLICY_DIR") is not None
+                   else os.environ.get("CLAUDE_PLUGIN_ROOT", _OWN_ROOT))
 sys.path.insert(0, str(PLUGIN_ROOT))
 
 

@@ -7,6 +7,25 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 ## Unreleased
 
 ### Fixed
+- **With a root-owned policy dir, the environment no longer picks the hooks' code,
+  interpreter, secrets helper or kill switches.** The settings `env` block reaches every
+  hook, and the session's own user can usually write it. With `GOVERNANCE_POLICY_DIR` set:
+  - the hook wrappers and `hooks/*.py` take the code from their own location, not
+    `CLAUDE_PLUGIN_ROOT`;
+  - the interpreter is `/usr/local/governance-venv/bin/python3` only when it and the venv
+    are root-owned and nobody else can write them, else `/usr/bin/python3` (noted once
+    per session); `GOVERNANCE_PYTHON` and `PATH` are ignored, and the hooks run with
+    `python -I`, so `PYTHONPATH` and a planted `sitecustomize` are too;
+  - the secrets helper is `<policy dir>/secrets-helper.sh`, sourced only when root-owned
+    (`GOVERNANCE_SECRETS_HELPER` is ignored);
+  - `PATH` is `/usr/bin:/bin` inside the wrappers, and the macOS toolchain and Linux loader
+    selectors are unset before the hook runs;
+  - `CLAUDE_AGENT_ID`, `GOVERNANCE_HUMAN_GATE_MODE=audit` and
+    `CLAUDE_CONFIRMED_DESTRUCTIVE` are ignored.
+  Unset, these behave as before. See docs/CONFIGURATION.md, "Root-owned policy directory".
+- **`hooks/hooks.json` runs the pre-tool-check wrapper as `/bin/bash -p`** (it was `bash`),
+  in both modes: a `BASH_ENV` file or a `bash` earlier on `PATH` could run code inside the
+  hook. The approval gate already used `/bin/bash -p`.
 - **The agent can no longer loosen its own policy files (with a root-owned policy dir).**
   The four policy YAMLs and the agent manifests lived in the data dir, which the agent's
   own user owns (in the workspace, `/data/claude/governance`). With

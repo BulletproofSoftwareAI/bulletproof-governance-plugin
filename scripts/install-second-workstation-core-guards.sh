@@ -60,7 +60,7 @@ SHARED="stop_chain.py text_masking.py"
 
 # file -> sha256. Guards: this repo's guards/ copies. The operator: verify
 # these against the repo commit before running with sudo.
-PINS="destructive_action_guard.py ea3645b7c34a5cc94cffc88ab210cdc581467e31979ea979c4e4aa840cdd2a58
+PINS="destructive_action_guard.py 3c5a20e4636497504856dfa6787fd70b0c5c8d92109cfb4dff42d8e5db2631cf
 credential_write_guard.py 518f014cec94149ba14d7ce36398899eaf3905594a3e9e59d0f1586176990038
 secret_output_guard.py 4d52f31ab62a4b1718b61ea08488b36ba0fc2f1a8a1ac42eb5f02eecfe74962e
 redact-secrets.py 8423863099d3519d11c10646741aab90b69775f400186099b384f0d29da88839

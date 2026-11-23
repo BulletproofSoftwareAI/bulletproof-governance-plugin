@@ -298,8 +298,10 @@ agent-writable manifest registry can only narrow the policy manifest. Known limi
 of that mode: the session can delete its registry entry or change its session id, so
 per-delegation narrowing is advisory (never beyond the policy manifest); the service
 endpoints (`OLLAMA_URL`, `QDRANT_URL`, `OLLAMA_MODEL`, `SECURITY_DASHBOARD_PORT`) are
-still read from the environment; the hook wrappers' own environment is the second
-hardening step.
+still read from the environment, so pin them in managed settings. In that mode the hook
+wrappers and hooks also ignore the environment variables that pick code, the interpreter,
+the secrets helper or a kill switch (docs/CONFIGURATION.md, "Root-owned policy
+directory"); `/usr/bin/python3` is trusted by its location.
 
 To take the approver's identity and the gate code out of the session's reach, install
 them root-owned ([docs/HARDENED-MODE.md](docs/HARDENED-MODE.md)). Reports that depend on

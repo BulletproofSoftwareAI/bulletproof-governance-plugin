@@ -69,6 +69,7 @@ the same directory reuses its own `migrated/` folder.
 
 | Variable | Used by | Purpose | Default |
 |---|---|---|---|
+| `GOVERNANCE_POLICY_DIR` | policy loader, hook wrappers, hooks | Root-owned policy directory. Set only through a root-owned source (managed settings). See "Root-owned policy directory" below. | unset (the plugin-only tier) |
 | `GOVERNANCE_DATA_DIR` | everything that writes state | Data directory (see above). | `CLAUDE_PLUGIN_DATA`, else `${CLAUDE_CONFIG_DIR:-~/.claude}/governance` |
 | `GOVERNANCE_AUDIT_DB` | audit bus, HITL API | Audit database file. | `<data dir>/audit.db` |
 | `GOVERNANCE_LEGACY_ROOTS` | first-run migration | Colon-separated old plugin directories to migrate from; empty = none. | automatic (current plugin dir + its sibling versions) |
@@ -293,6 +294,53 @@ Unchanged from earlier releases — see [ADMINISTRATOR.md](ADMINISTRATOR.md):
 `classification-patterns.yaml`, `security-config.yaml`. `state/manifests/unknown.yaml`
 is the shipped manifest for the top-level session; without it an armed
 `pre_tool_check` would deny every tool.
+
+## Root-owned policy directory (`GOVERNANCE_POLICY_DIR`)
+
+The settings `env` block reaches every hook, and the session's own user can usually write
+it, so on a plugin-only install the agent can change anything the environment controls.
+With `GOVERNANCE_POLICY_DIR` set (even empty), from a root-owned source such as the `env`
+block of `/etc/claude-code/managed-settings.json` (it beats the user's value for the same
+name):
+
+- **Policy files** come only from that directory: the four YAMLs above and
+  `manifests/<agent>.yaml`. The directory, every directory and symlink on the way to it,
+  and each file must be owned by root with no group or other write. A refused file gets
+  its strict default and is reported at session start and in
+  `<data dir>/logs/policy-errors.log`. The installer contract is in the governance
+  handoff (`policy-files-interface.md`).
+- **A manifest registry entry** (`<data dir>/active-manifests.json`) can only narrow the
+  policy manifest.
+- **Ignored environment variables**: `SECURITY_CONFIG_PATH`, `GUARDIAN_AUTONOMY_LEVEL`,
+  `MEMORY_ANOMALY_THRESHOLD`, `INJECTION_SIMILARITY_THRESHOLD`, `FORENSIC_RETENTION_DAYS`,
+  `GOVERNANCE_MANIFESTS_DIR`; in the hooks and wrappers `CLAUDE_PLUGIN_ROOT` (the code is
+  the hook's own plugin), `GOVERNANCE_PYTHON` and the `python3` on `PATH`, `PYTHONPATH`
+  and the other `PYTHON*` variables (hooks run with `python -I`), `CLAUDE_AGENT_ID`
+  (always `unknown`), `GOVERNANCE_HUMAN_GATE_MODE` (a human gate always blocks) and
+  `CLAUDE_CONFIRMED_DESTRUCTIVE` (no override for destructive MCP tools).
+- **Interpreter**: `/usr/local/governance-venv/bin/python3` only when the interpreter, every
+  link to it, the venv, its `lib` and `site-packages` directories and `pyvenv.cfg` pass the
+  same root-owned checks; otherwise `/usr/bin/python3`, with a note once per session.
+- **The secrets helper** is `<policy dir>/secrets-helper.sh`, sourced only when it passes
+  the same checks; `GOVERNANCE_SECRETS_HELPER` is ignored.
+- **The wrappers' own commands**: `PATH` is set to `/usr/bin:/bin` before any command
+  runs, and `DEVELOPER_DIR`, `SDKROOT`, `TOOLCHAINS` (the macOS `/usr/bin/python3` stub
+  honours them) and `LD_PRELOAD`, `LD_AUDIT`, `LD_LIBRARY_PATH`, `GCONV_PATH` are unset
+  before the hook runs. A dynamic-loader variable already set when `/bin/bash` starts acts
+  before the wrapper can: pin those to their image values in managed settings.
+
+Policy mode assumes the installed plugin copy itself (the hooks, `hooks/lib/trust_check.py`
+and `governance/`) is root-owned: it is the trust anchor. A plugin copy the session's user
+can write (for example a cache under `~/.claude/plugins`) gives none of these guarantees.
+
+Still read from the environment in that mode: the service endpoints (`OLLAMA_URL`,
+`OLLAMA_MODEL`, `QDRANT_URL`, `SECURITY_DASHBOARD_PORT`): pin them in managed settings;
+`GOVERNANCE_DATA_DIR`, `GOVERNANCE_AUDIT_DB`, `GOVERNANCE_APPROVAL_DIR` and
+`CONDUCTOR_STATE_PATH` (their defaults are the session user's to write anyway);
+`CLAUDE_DATA_CLASSIFICATION_GATE` and `GOVERNANCE_AUDIT_REQUIRE_TOKEN`.
+
+`hooks/hooks.json` runs every shell wrapper as `/bin/bash -p` in both modes, so `BASH_ENV`,
+exported functions and a `bash` found on `PATH` never reach a hook.
 
 ## Hardened mode host constants
 
