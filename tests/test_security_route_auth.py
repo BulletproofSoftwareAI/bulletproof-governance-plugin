@@ -6,9 +6,10 @@ Each route must answer 401 when the credential is missing, empty, malformed, uns
 signed with another or an empty key, expired, or issued by someone else; a valid
 credential must reach the handler (positive control: the exact status and detail the
 handler gives with no backend attached, so a 401 is the auth check and not a broken
-route). PUT guardian/config must also refuse (403) a valid token that lacks the required
-scope. Every route of the app is either authenticated and listed here, or on an explicit
-open allowlist.
+route). PUT guardian/config and POST quarantine/{id} (promote or reject) must also refuse
+(403) a valid token that lacks the required scope, or whose scope is not a list. Every
+route of the app is either authenticated and listed here, or on an explicit open
+allowlist.
 """
 from __future__ import annotations
 
@@ -154,6 +155,47 @@ def test_quarantine_review_needs_admin_scope(api, action):
     # Positive control: the admin scope passes the check (no qdrant is attached here).
     r = client.post(path, json={"action": action, "reason": "t"},
                     headers={"Authorization": "Bearer " + _jwt(scope=["security_admin"])})
+    assert r.status_code == 500 and r.json() == {"detail": "Qdrant not available"}, r.text
+
+
+@pytest.mark.parametrize("scope", ["xsecurity_adminx", "security_admin", 7, {"security_admin": 1}],
+                         ids=["substring", "bare-string", "number", "dict"])
+@pytest.mark.parametrize("method,path,body", [
+    ("POST", "/api/security/quarantine/q-1", {"action": "promote", "reason": "t"}),
+    ("PUT", "/api/security/guardian/config", {"autonomy_level": 1}),
+], ids=["quarantine", "guardian-config"])
+def test_scope_must_be_a_list(api, method, path, body, scope):
+    """A scope that is not a list is refused (403), never a substring match or a 500."""
+    client, _ = api
+    r = _call(client, method, path, body, {"Authorization": "Bearer " + _jwt(scope=scope)})
+    assert r.status_code == 403, r.text
+
+
+def test_quarantine_scope_checked_before_body(api):
+    """A non-admin token with a body that is not JSON gets 403, not a parse error."""
+    client, _ = api
+    r = client.post("/api/security/quarantine/q-1", content=b"{",
+                    headers={"Authorization": "Bearer " + _jwt(scope=["security_dashboard"]),
+                             "Content-Type": "application/json"})
+    assert r.status_code == 403, r.text
+
+
+def test_quarantine_without_config_requires_security_admin(monkeypatch):
+    """With no config loaded the quarantine route still requires security_admin."""
+    _need("fastapi")
+    _need("httpx")
+    from fastapi.testclient import TestClient
+
+    from governance.lib.security import dashboard_api
+
+    monkeypatch.setattr(dashboard_api, "JWT_SECRET", SECRET)
+    client = TestClient(dashboard_api.create_app(config=None), raise_server_exceptions=False)
+    path, body = "/api/security/quarantine/q-1", {"action": "promote", "reason": "t"}
+    r = _call(client, "POST", path, body,
+              {"Authorization": "Bearer " + _jwt(scope=["security_dashboard"])})
+    assert r.status_code == 403, r.text
+    r = _call(client, "POST", path, body,
+              {"Authorization": "Bearer " + _jwt(scope=["security_admin"])})
     assert r.status_code == 500 and r.json() == {"detail": "Qdrant not available"}, r.text
 
 

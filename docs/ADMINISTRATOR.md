@@ -137,6 +137,12 @@ pip install fastapi 'PyJWT>=2.14.0'
 `requirements-dev.txt` is the hash-locked development/test set; it also pins
 these two, but it is not a production install file.
 
+Every token must carry `exp`. Other routes accept any valid token; the two routes that
+change state, `PUT /api/security/guardian/config` and `POST /api/security/quarantine/{id}`
+(promote or reject), also require the scope `guardian.required_scope` (default
+`security_admin`) in the token's `scope` list. `POST /api/security/token` issues only
+`security_dashboard`, so admin tokens are minted outside the API.
+
 ## Failure modes
 
 | Hook | On error |
