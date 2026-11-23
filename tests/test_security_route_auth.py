@@ -130,7 +130,31 @@ BAD_CREDENTIALS = {
     "signed with another key": lambda: {"Authorization": "Bearer " + _jwt(secret=OTHER)},
     "expired": lambda: {"Authorization": "Bearer " + _jwt(exp_delta=timedelta(seconds=-60))},
     "wrong issuer": lambda: {"Authorization": "Bearer " + _jwt(issuer="someone-else")},
+    "no exp (never expires)": lambda: {"Authorization": "Bearer " + _jwt_without_exp()},
 }
+
+
+def _jwt_without_exp():
+    """Signed with the right secret and issuer, admin scope, but no exp claim."""
+    jwt = _need("jwt")
+    from governance.lib.security import dashboard_api
+
+    claims = _claims(scope=["security_dashboard", "security_admin"])
+    del claims["exp"]
+    return jwt.encode(claims, SECRET, algorithm=dashboard_api.JWT_ALGORITHM)
+
+
+@pytest.mark.parametrize("action", ["promote", "reject"])
+def test_quarantine_review_needs_admin_scope(api, action):
+    client, _ = api
+    path = "/api/security/quarantine/q-1"
+    r = client.post(path, json={"action": action, "reason": "t"},
+                    headers={"Authorization": "Bearer " + _jwt(scope=["security_dashboard"])})
+    assert r.status_code == 403, r.text
+    # Positive control: the admin scope passes the check (no qdrant is attached here).
+    r = client.post(path, json={"action": action, "reason": "t"},
+                    headers={"Authorization": "Bearer " + _jwt(scope=["security_admin"])})
+    assert r.status_code == 500 and r.json() == {"detail": "Qdrant not available"}, r.text
 
 
 @pytest.mark.parametrize("method,path,body,status,expect", JWT_ROUTES, ids=ROUTE_IDS)

@@ -46,6 +46,9 @@ def _validate_jwt(token: str) -> dict:
             JWT_SECRET,
             algorithms=[JWT_ALGORITHM],
             issuer=JWT_ISSUER,
+            # A token without exp would never expire; create_token always sets it, so
+            # only a hand-made token lacks it (Code Hardener triage of 7a1abef).
+            options={"require": ["exp"]},
         )
         return payload
     except jwt.ExpiredSignatureError:
@@ -282,7 +285,13 @@ def create_app(qdrant=None, audit_bus=None, config=None) -> FastAPI:
         request: Request,
         user: dict = Depends(get_current_user),
     ):
-        """Promote or reject a quarantined entry."""
+        """Promote or reject a quarantined entry (requires the Guardian admin scope)."""
+        # Promoting quarantined memory is as privileged as changing the Guardian config,
+        # so it takes the same scope; without a config the default is security_admin.
+        cfg = app.state.config
+        required = cfg.guardian.required_scope if cfg else "security_admin"
+        if required not in user.get("scope", []):
+            raise HTTPException(403, f"Requires {required} scope")
         body = await request.json()
         action = body.get("action", "")
         reason = body.get("reason", "")
