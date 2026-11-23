@@ -218,7 +218,9 @@ def validate_transform(old, new, prof):
     rest_new = {k: v for k, v in new.items() if k != "env"}
     expected_env = dict(old.get("env") or {})
     expected_env.update(ENV_PINS)
-    assert new.get("env") == expected_env, "env block differs from old env + pins"
+    # Explicit raises, not assert: python -O strips asserts, and these are the checks.
+    if new.get("env") != expected_env:
+        raise AssertionError("env block differs from old env + pins")
     restored = copy.deepcopy(rest_new)
     for blocks in restored.get("hooks", {}).values():
         for b in blocks:
@@ -229,15 +231,19 @@ def validate_transform(old, new, prof):
                     canonical = wrap(orig, prof)
                 except ValueError as exc:
                     raise AssertionError("command cannot be unwrapped: %s" % exc)
-                assert c == canonical, "command is not in canonical wrapped form"
+                if c != canonical:
+                    raise AssertionError("command is not in canonical wrapped form")
                 h["command"] = orig
-    assert restored == rest_old, "settings changed beyond the command wrapping"
+    if restored != rest_old:
+        raise AssertionError("settings changed beyond the command wrapping")
     for c in commands(new):
         inner = unwrap_inner(c)
         if is_governance(restore_inner(inner, prof), prof) and LIB + "/disable_all_hooks_tripwire.py" not in inner:
-            assert prof.launcher in inner, "governance command not via launcher: %r" % inner[:120]
+            if prof.launcher not in inner:
+                raise AssertionError("governance command not via launcher: %r" % inner[:120])
         for g in RELOCATED_GATES:
-            assert prof.uscripts + "/" + g not in inner, g + " still referenced from the user dir"
+            if prof.uscripts + "/" + g in inner:
+                raise AssertionError(g + " still referenced from the user dir")
     return True
 
 

@@ -43,7 +43,7 @@ def _ps_field(pid, fmt):
     """Return one ps field for pid, or '' on any failure."""
     try:
         out = subprocess.run(
-            ["ps", "-o", fmt, "-p", str(pid)],
+            ["/bin/ps", "-o", fmt, "-p", str(pid)],
             capture_output=True, text=True, timeout=5,
         )
         return out.stdout.strip()

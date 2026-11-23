@@ -4,6 +4,23 @@ All notable changes to this plugin. Versions follow semver; the version source i
 `.claude-plugin/plugin.json` (mirrored in `plugin.json`, `.claude-plugin/marketplace.json`
 and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
+## Unreleased
+
+### Fixed
+- **A security config that cannot be loaded is logged.** `load_security_config` dropped an
+  unreadable `security-config.yaml` or host allowlist silently and used the defaults. It
+  now logs a warning naming the file and the error type (never the content).
+- **Checks no longer vanish under `python -O`.** `hook_env_wrap.validate_transform` and
+  `outbound_surface`'s tier check raise `AssertionError` explicitly instead of using
+  `assert`. `hook_env_wrap.py` is re-pinned in its two installers.
+- **`self_kill_guard` runs `/bin/ps`**, not `ps` from `PATH`.
+- **Legacy audit DB merge quotes column names.** A name holding `"` is escaped, so it
+  stays one identifier.
+
+### Changed
+- `portalocker` 3.2.0 → 4.4.2 (via qdrant-client, which allows `<5.0`).
+- Dependabot waits 14 days before proposing a new version (`cooldown: default-days: 14`).
+
 ## 0.3.12 — 2026-11-20
 
 ### Fixed

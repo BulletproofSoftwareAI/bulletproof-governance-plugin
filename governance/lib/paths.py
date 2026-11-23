@@ -385,7 +385,9 @@ def _merge_events(src: Path, dst: Path) -> int:
                 new_cols = old_cols
             cols = [c for c in old_cols if c in new_cols and c != "id"]
             before = _count(t)
-            collist = ", ".join('"%s"' % c for c in cols)
+            # Column names come from the legacy DB; double any embedded quote so a name
+            # cannot close the identifier and change the statement.
+            collist = ", ".join('"%s"' % c.replace('"', '""') for c in cols)
             t.execute("INSERT OR IGNORE INTO main.audit_events (%s) SELECT %s FROM old.audit_events "
                       "ORDER BY id" % (collist, collist))
             t.commit()

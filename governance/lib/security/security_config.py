@@ -5,6 +5,7 @@ Supports per-metric, per-agent-class overrides. Config changes require
 no code modifications — edit YAML and restart.
 """
 
+import logging
 import os
 import re
 import unicodedata
@@ -13,6 +14,8 @@ from pathlib import Path
 from typing import Any, Optional
 
 import yaml
+
+logger = logging.getLogger("governance.security.security_config")
 
 
 # ---------------------------------------------------------------------------
@@ -223,8 +226,12 @@ def load_security_config() -> SecurityConfig:
         try:
             with open(config_path) as f:
                 raw = yaml.safe_load(f) or {}
-        except Exception:
-            pass
+        except Exception as e:
+            # Name the file and the error type only: a YAML error message can
+            # quote file content (thresholds, webhook URLs).
+            logger.warning("security config %s not loaded (%s); using defaults",
+                           config_path, type(e).__name__)
+            raw = {}
 
     # Parse behavioral_monitor metrics
     bm_raw = raw.get("behavioral_monitor", {}).get("metrics", {})
@@ -293,8 +300,9 @@ def load_security_config() -> SecurityConfig:
                 with open(full_path) as f:
                     data = yaml.safe_load(f) or {}
                 config.host_allowlist = data.get("allowed_hosts", [])
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning("host allowlist %s not loaded (%s); allowlist is empty",
+                           config_path.parent / allowlist_path, type(e).__name__)
 
     return config
 

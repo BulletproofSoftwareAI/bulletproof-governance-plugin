@@ -1,0 +1,111 @@
+"""Code Hardener follow-ups after #30 (lane 5 triage of 7a1abef, coordinator ruling).
+
+- security_config: a config or allowlist YAML that cannot be loaded logs a warning that
+  names the file, and never its content (sec-llm.md idx 929).
+- self_kill_guard: ps is called by absolute path, so PATH cannot pick the ancestor chain
+  the guard decides on (sec-lint.md B607, idx 3216).
+- hook_env_wrap.validate_transform and outbound_surface's tier check still refuse under
+  python -O, which strips assert statements (sec-lint.md B101, idx 3175-3179, 3220).
+"""
+from __future__ import annotations
+
+import ast
+import json
+import logging
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def _load_config(monkeypatch, path):
+    monkeypatch.setenv("SECURITY_CONFIG_PATH", str(path))
+    from governance.lib.security import security_config
+
+    return security_config.load_security_config()
+
+
+def test_unreadable_security_config_logs_the_file_not_its_content(monkeypatch, tmp_path, caplog):
+    bad = tmp_path / "security-config.yaml"
+    bad.write_text("guardian:\n  notify_webhook: https://hooks.example/T0K3N-in-file\n  : [\n")
+    with caplog.at_level(logging.WARNING, logger="governance.security.security_config"):
+        cfg = _load_config(monkeypatch, bad)
+    msgs = [r.getMessage() for r in caplog.records if r.name == "governance.security.security_config"]
+    assert len(msgs) == 1, msgs
+    assert str(bad) in msgs[0] and "using defaults" in msgs[0]
+    assert "T0K3N" not in msgs[0] and "hooks.example" not in msgs[0]
+    assert cfg.host_allowlist == []
+
+
+def test_unreadable_host_allowlist_logs_the_file(monkeypatch, tmp_path, caplog):
+    cfg_file = tmp_path / "security-config.yaml"
+    cfg_file.write_text("host_allowlist_path: hosts.yaml\n")
+    (tmp_path / "hosts.yaml").write_text("allowed_hosts: [a, b\n")
+    with caplog.at_level(logging.WARNING, logger="governance.security.security_config"):
+        cfg = _load_config(monkeypatch, cfg_file)
+    msgs = [r.getMessage() for r in caplog.records if r.name == "governance.security.security_config"]
+    assert len(msgs) == 1 and str(tmp_path / "hosts.yaml") in msgs[0], msgs
+    assert cfg.host_allowlist == []
+
+
+def test_readable_security_config_logs_nothing(monkeypatch, tmp_path, caplog):
+    good = tmp_path / "security-config.yaml"
+    good.write_text("dashboard_port: 8101\n")
+    with caplog.at_level(logging.WARNING, logger="governance.security.security_config"):
+        _load_config(monkeypatch, good)
+    assert not [r for r in caplog.records if r.name == "governance.security.security_config"]
+
+
+def test_self_kill_guard_runs_ps_by_absolute_path():
+    tree = ast.parse((ROOT / "guards" / "self_kill_guard.py").read_text())
+    argv0 = [c.args[0].elts[0].value for c in ast.walk(tree)
+             if isinstance(c, ast.Call) and getattr(c.func, "attr", "") == "run"
+             and c.args and isinstance(c.args[0], ast.List) and c.args[0].elts
+             and isinstance(c.args[0].elts[0], ast.Constant)]
+    assert argv0 == ["/bin/ps"], argv0
+
+
+def _run_optimized(code):
+    env = {"PATH": "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1"}
+    return subprocess.run([sys.executable, "-O", "-c", code], cwd=str(ROOT), env=env,
+                          capture_output=True, text=True, timeout=60)
+
+
+def test_validate_transform_refuses_under_python_O():
+    code = """
+import json, sys
+sys.path.insert(0, "scripts/tests"); sys.path.insert(0, "scripts")
+import hook_env_wrap as W
+from test_hook_env_wrap import OLD, profile
+doc = {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": OLD + "/usr/bin/true"}]}]}}
+new = W.transform_settings(doc, profile())
+cases = []
+bad = json.loads(json.dumps(new)); bad["env"]["PATH"] = "/tmp"; cases.append(bad)
+bad = json.loads(json.dumps(new)); bad["hooks"]["Stop"][0]["matcher"] = "x"; cases.append(bad)
+bad = json.loads(json.dumps(new)); bad["hooks"]["Stop"][0]["hooks"][0]["command"] += " ; /usr/bin/true"; cases.append(bad)
+refused = 0
+for b in cases:
+    try:
+        W.validate_transform(doc, b, profile())
+    except AssertionError:
+        refused += 1
+print("optimize=%d refused=%d/%d" % (sys.flags.optimize, refused, len(cases)))
+"""
+    r = _run_optimized(code)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == "optimize=1 refused=3/3", r.stdout + r.stderr
+
+
+def test_outbound_surface_tier_check_survives_python_O():
+    """With a category left out of every tier, the import must still fail under -O."""
+    src = (ROOT / "guards" / "outbound_surface.py").read_text()
+    marker = "_ALL_TIERED = set(TIER_ENFORCE) | set(TIER_OBSERVE)"
+    assert src.count(marker) == 1
+    broken = src.replace(marker, marker + "\n_ALL_TIERED = set(list(_ALL_TIERED)[1:])", 1)
+    code = "import sys; src = sys.stdin.read()\ntry:\n    exec(compile(src, 'outbound_surface.py', 'exec'), {'__name__': 'x'})\nexcept AssertionError as e:\n    print('refused', sys.flags.optimize)\n"
+    r = subprocess.run([sys.executable, "-O", "-c", code], cwd=str(ROOT / "guards"), input=broken,
+                       env={"PATH": "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1"},
+                       capture_output=True, text=True, timeout=60)
+    assert r.stdout.strip() == "refused 1", r.stdout + r.stderr
