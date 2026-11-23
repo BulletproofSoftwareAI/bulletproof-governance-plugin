@@ -17,6 +17,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -46,7 +48,7 @@ def test_unreadable_host_allowlist_logs_the_file(monkeypatch, tmp_path, caplog):
     with caplog.at_level(logging.WARNING, logger="governance.security.security_config"):
         cfg = _load_config(monkeypatch, cfg_file)
     msgs = [r.getMessage() for r in caplog.records if r.name == "governance.security.security_config"]
-    assert len(msgs) == 1 and str(tmp_path / "hosts.yaml") in msgs[0], msgs
+    assert len(msgs) == 1 and "'hosts.yaml'" in msgs[0] and str(cfg_file) in msgs[0], msgs
     assert cfg.host_allowlist == []
 
 
@@ -58,13 +60,42 @@ def test_readable_security_config_logs_nothing(monkeypatch, tmp_path, caplog):
     assert not [r for r in caplog.records if r.name == "governance.security.security_config"]
 
 
+@pytest.mark.parametrize("value", ["123", "true", "[a, b]", "{x: 1}"])
+def test_non_string_allowlist_path_is_logged_not_raised(monkeypatch, tmp_path, caplog, value):
+    cfg_file = tmp_path / "security-config.yaml"
+    cfg_file.write_text("host_allowlist_path: %s\n" % value)
+    with caplog.at_level(logging.WARNING, logger="governance.security.security_config"):
+        cfg = _load_config(monkeypatch, cfg_file)
+    assert cfg.host_allowlist == []
+    msgs = [r.getMessage() for r in caplog.records if r.name == "governance.security.security_config"]
+    assert len(msgs) == 1 and "allowlist is empty" in msgs[0], msgs
+
+
+@pytest.mark.parametrize("body", ["- a\n- b\n", "just a string\n", "42\n"])
+def test_config_that_is_not_a_mapping_uses_defaults(monkeypatch, tmp_path, caplog, body):
+    cfg_file = tmp_path / "security-config.yaml"
+    cfg_file.write_text(body)
+    with caplog.at_level(logging.WARNING, logger="governance.security.security_config"):
+        cfg = _load_config(monkeypatch, cfg_file)
+    assert cfg.host_allowlist == []
+    msgs = [r.getMessage() for r in caplog.records if r.name == "governance.security.security_config"]
+    assert len(msgs) == 1 and "not a mapping" in msgs[0], msgs
+
+
 def test_self_kill_guard_runs_ps_by_absolute_path():
-    tree = ast.parse((ROOT / "guards" / "self_kill_guard.py").read_text())
-    argv0 = [c.args[0].elts[0].value for c in ast.walk(tree)
+    src = (ROOT / "guards" / "self_kill_guard.py").read_text()
+    tree = ast.parse(src)
+    argv0 = [c.args[0].elts[0] for c in ast.walk(tree)
              if isinstance(c, ast.Call) and getattr(c.func, "attr", "") == "run"
-             and c.args and isinstance(c.args[0], ast.List) and c.args[0].elts
-             and isinstance(c.args[0].elts[0], ast.Constant)]
-    assert argv0 == ["/bin/ps"], argv0
+             and c.args and isinstance(c.args[0], ast.List) and c.args[0].elts]
+    assert len(argv0) == 1 and isinstance(argv0[0], ast.Name) and argv0[0].id == "_PS", argv0
+    sys.path.insert(0, str(ROOT / "guards"))
+    try:
+        import self_kill_guard
+    finally:
+        sys.path.pop(0)
+    assert self_kill_guard._PS in ("/bin/ps", "/usr/bin/ps")
+    assert os.path.isabs(self_kill_guard._PS)
 
 
 def _run_optimized(code):
@@ -91,11 +122,29 @@ for b in cases:
         W.validate_transform(doc, b, profile())
     except AssertionError:
         refused += 1
+# The last two checks run on the wrapped inner command; reach each one alone by making
+# the earlier checks pass (unwrap/wrap as identity, nothing else changed).
+W.unwrap = lambda c, prof: c
+W.wrap = lambda c, prof: c
+W.unwrap_inner = lambda c: c
+W.restore_inner = lambda c, prof: c
+W.is_governance = lambda c, prof: True
+gate = W.RELOCATED_GATES[0]
+prof = profile()
+for cmd in ("/usr/bin/python3 /x/not-launched.py",  # governance command not via launcher
+            prof.launcher + " " + prof.uscripts + "/" + gate):  # relocated gate from user dir
+    d = {"env": dict(W.ENV_PINS), "hooks": {"Stop": [{"hooks": [{"type": "command", "command": cmd}]}]}}
+    o = {"hooks": d["hooks"]}
+    cases.append(d)
+    try:
+        W.validate_transform(o, d, prof)
+    except AssertionError:
+        refused += 1
 print("optimize=%d refused=%d/%d" % (sys.flags.optimize, refused, len(cases)))
 """
     r = _run_optimized(code)
     assert r.returncode == 0, r.stderr
-    assert r.stdout.strip() == "optimize=1 refused=3/3", r.stdout + r.stderr
+    assert r.stdout.strip() == "optimize=1 refused=5/5", r.stdout + r.stderr
 
 
 def test_outbound_surface_tier_check_survives_python_O():

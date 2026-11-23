@@ -39,11 +39,15 @@ import sys, json, re, os, subprocess
 MAX_DEPTH = 24  # ancestry walk bound; real chains are ~5 deep
 
 
+# By absolute path, never from PATH: the guard decides on the ancestor chain ps returns.
+_PS = next((p for p in ("/bin/ps", "/usr/bin/ps") if os.path.isfile(p)), "/bin/ps")
+
+
 def _ps_field(pid, fmt):
     """Return one ps field for pid, or '' on any failure."""
     try:
         out = subprocess.run(
-            ["/bin/ps", "-o", fmt, "-p", str(pid)],
+            [_PS, "-o", fmt, "-p", str(pid)],
             capture_output=True, text=True, timeout=5,
         )
         return out.stdout.strip()

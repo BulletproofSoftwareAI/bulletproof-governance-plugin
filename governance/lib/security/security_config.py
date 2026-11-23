@@ -232,6 +232,10 @@ def load_security_config() -> SecurityConfig:
             logger.warning("security config %s not loaded (%s); using defaults",
                            config_path, type(e).__name__)
             raw = {}
+        if not isinstance(raw, dict):
+            logger.warning("security config %s is not a mapping (%s); using defaults",
+                           config_path, type(raw).__name__)
+            raw = {}
 
     # Parse behavioral_monitor metrics
     bm_raw = raw.get("behavioral_monitor", {}).get("metrics", {})
@@ -301,8 +305,11 @@ def load_security_config() -> SecurityConfig:
                     data = yaml.safe_load(f) or {}
                 config.host_allowlist = data.get("allowed_hosts", [])
         except Exception as e:
-            logger.warning("host allowlist %s not loaded (%s); allowlist is empty",
-                           config_path.parent / allowlist_path, type(e).__name__)
+            # Never rebuild the path here: a non-string host_allowlist_path is what made
+            # the try fail, and raising again would escape load_security_config.
+            logger.warning("host allowlist %.200r (from %s) not loaded (%s); allowlist is empty",
+                           allowlist_path, config_path, type(e).__name__)
+            config.host_allowlist = []
 
     return config
 
