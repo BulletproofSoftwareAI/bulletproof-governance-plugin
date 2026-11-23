@@ -17,20 +17,30 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   strict default, logs the refusal to `<data>/logs/policy-errors.log`, and shows it at
   session start.
   - Strict defaults: security-config uses the built-in defaults (equal to the shipped
-    template); tool-tiers `{}` (every tool elevated); classification treats everything
-    as confidential; the host allowlist is empty; a manifest is absent, so the
-    restrictive default applies.
+    template); tool-tiers `{}` (every tool elevated); classification keeps the shipped
+    restricted patterns (built into the code) and treats everything else as
+    confidential; the host allowlist is empty; a manifest is absent, so the restrictive
+    default applies.
+  - The manifest registry (`<data>/active-manifests.json`) is written by the agent's own
+    user, so in that mode an entry is used only when it grants nothing the policy
+    manifest does not. Otherwise the policy manifest applies.
+  - A symlink in the configured path is accepted only when root owns it and the dir
+    holding it is safe; `..` is refused; the path is resolved once. A file an ACL lets
+    the running user write is refused too.
   - In that mode the environment overrides that could loosen the guard are ignored:
     `SECURITY_CONFIG_PATH`, `GUARDIAN_AUTONOMY_LEVEL`, `MEMORY_ANOMALY_THRESHOLD`,
     `INJECTION_SIMILARITY_THRESHOLD`, `FORENSIC_RETENTION_DAYS` and
     `GOVERNANCE_MANIFESTS_DIR`.
   - An empty or relative `GOVERNANCE_POLICY_DIR` counts as refused.
-  - Unset, nothing changes (the plugin-only tier, a known limitation in SECURITY.md).
+  - Unset, nothing changes (the plugin-only tier, a known limitation in SECURITY.md);
+    a symlinked data-dir file is still followed.
   - Interface for installers: `policy-files-interface.md` in the governance handoff.
 - **One bad config section no longer drops or crashes the whole config.**
   `load_security_config` parses each section on its own. A section of the wrong shape
-  (`guardian: x`, a non-numeric threshold, an unknown autonomy level, an empty
-  `required_scope`) keeps that section's defaults and logs a warning. A partial metric
+  (`guardian: x`, a non-numeric threshold, an empty `required_scope`) keeps that
+  section's defaults and logs a warning. An unknown autonomy level now gives
+  `SEMI_AUTONOMOUS` for that key only, with a warning; it used to pass through the
+  guardian unchanged, which acted as `FULLY_AUTONOMOUS`. Levels are case-insensitive. A partial metric
   entry now starts from that metric's own defaults, not the looser generic ones.
   `host_allowlist_path` must be a plain file name in the config's own dir.
 - **The memory integrity hook checks memory writes again.** Since 0.3.4 a function-local
