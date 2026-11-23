@@ -121,7 +121,10 @@ SECURITY_COLLECTIONS = {
 }
 
 # Default retention for forensic events
-FORENSIC_RETENTION_DAYS = int(os.environ.get("FORENSIC_RETENTION_DAYS", "90"))
+# Ignored with a root-owned policy dir (GOVERNANCE_POLICY_DIR set): an env value would
+# loosen the retention the policy sets (governance/lib/paths.py read_policy).
+FORENSIC_RETENTION_DAYS = 90 if os.environ.get("GOVERNANCE_POLICY_DIR") is not None \
+    else int(os.environ.get("FORENSIC_RETENTION_DAYS", "90"))
 
 
 class SecurityQdrantClient:
