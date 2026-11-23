@@ -330,6 +330,7 @@ def test_forged_registry_entry_is_not_used_in_policy_mode(policy):
     assert got["manifest_id"] == "top-level-conductor" and got["trust_level"] == 5, got
     log = (data / "logs" / "policy-errors.log").read_text()
     assert "registry entry for agent 'unknown' refused" in log
+    assert "using the policy manifest" in log
 
 
 def test_forged_registry_entry_control_unset_mode(policy, monkeypatch):
@@ -357,7 +358,7 @@ def test_malformed_registry_entry_falls_back_to_policy(policy, entry):
     (data / "session-state.json").write_text(json.dumps({"audit_session_id": "S"}))
     (data / "active-manifests.json").write_text(json.dumps({"S:unknown": entry}))
     got = _registry(data).get_active("unknown", "S")
-    assert got is None or got["manifest_id"] == "top-level-conductor", got
+    assert got["manifest_id"] == "top-level-conductor", got
 
 
 def _pre_tool_check_in_process(monkeypatch, capsys, payload):
@@ -472,9 +473,9 @@ def test_dotdot_in_the_policy_path_is_refused(policy, monkeypatch):
     assert _cfg().injection_similarity_threshold == 0.85
 
 
-def test_acl_writable_file_is_refused(policy, monkeypatch):
-    """Mode bits are not the whole story: an ACL can grant write. A non-root uid that can
-    write the file (os.access) is refused."""
+def test_file_writable_by_the_running_uid_is_refused(policy, monkeypatch):
+    """The os.access(W_OK) check, which also catches an ACL grant. This exercises the code
+    path only: the test uid owns the file, so no real ACL is involved."""
     from governance.lib import paths
     monkeypatch.setattr(paths.os, "geteuid", lambda: 54321)
     assert _cfg().injection_similarity_threshold == 0.85
@@ -524,3 +525,75 @@ def test_session_start_banner_survives_a_broken_start(policy, tmp_path):
            "QDRANT_URL": "http://127.0.0.1:9", "OLLAMA_URL": "http://127.0.0.1:9"}
     out = _run_session_start(env)
     assert "not owned by root" in out.get("systemMessage", ""), out
+
+
+# ---- re-review 2026-11-23 (MEDIUM): every symlink met while resolving is checked -----
+def _two_level(policy: Path, inner_mode: int) -> Path:
+    safe = policy.parent / "safe-links"
+    agent = policy.parent / "agent-volume"
+    safe.mkdir()
+    agent.mkdir()
+    os.symlink(policy, agent / "inner")
+    os.symlink(agent / "inner", safe / "policy")
+    os.chmod(safe, 0o755)
+    os.chmod(agent, inner_mode)
+    return safe / "policy"
+
+
+def test_link_through_a_writable_dir_is_refused(policy, monkeypatch):
+    from governance.lib import paths
+    monkeypatch.setenv("GOVERNANCE_POLICY_DIR", str(_two_level(policy, 0o775)))
+    assert _cfg().injection_similarity_threshold == 0.85
+    assert any("agent-volume" in w and "group or other can write it" in w
+               for w in paths.policy_warnings())
+
+
+def test_link_through_a_safe_dir_works(policy, monkeypatch):
+    monkeypatch.setenv("GOVERNANCE_POLICY_DIR", str(_two_level(policy, 0o755)))
+    assert _cfg().injection_similarity_threshold == POLICY_INJECTION  # control
+
+
+def test_relative_link_with_dotdot_in_its_target_works(policy, monkeypatch):
+    links = policy.parent / "rel"
+    links.mkdir()
+    os.chmod(links, 0o755)
+    os.symlink(os.path.join("..", "policy"), links / "policy")
+    monkeypatch.setenv("GOVERNANCE_POLICY_DIR", str(links / "policy"))
+    assert _cfg().injection_similarity_threshold == POLICY_INJECTION
+
+
+# ---- re-review (MEDIUM): only narrowing fields come from a registry entry -------------
+def test_registry_entry_cannot_set_agent_class(policy):
+    from governance.lib.manifest import load_static_manifest
+    text = (policy / "manifests" / "unknown.yaml").read_text() + "agent_class: read_only\n"
+    _write(policy / "manifests" / "unknown.yaml", text)
+    data = policy.parent / "data"
+    m = load_static_manifest("unknown")
+    m.update({"agent_class": "write_authorized", "trust_level": 3, "audit_session_id": "S",
+              "mfa_verified": True, "human_user_id": "someone-else"})
+    _forge_registry(data, m)
+    got = _registry(data).get_active("unknown", "S")
+    assert got["agent_class"] == "read_only"  # from the policy manifest
+    assert got["trust_level"] == 3 and got["audit_session_id"] == "S"  # narrowing kept
+    assert not got.get("mfa_verified") and got.get("human_user_id") != "someone-else"
+
+
+# ---- re-review (LOW): pattern coverage is sound for ? and [...] ceilings --------------
+@pytest.mark.parametrize("entry,ceiling,want", [
+    ("*", "[!m]*", False), ("*", "?", False), ("Read", "[!m]*", True),
+    ("mcp__x__foo*", "mcp__x__*", True), ("mcp__y*", "mcp__x__*", False),
+    ("mcp__x__*", "mcp__x__*", True), ("Bash", "*", True), ("B*", "Bash", False),
+])
+def test_pattern_coverage(entry, ceiling, want):
+    from governance.lib.manifest import _patterns_covered
+    assert _patterns_covered([entry], [ceiling]) is want
+
+
+# ---- re-review (LOW): unset mode has no size cap, as main ------------------------------
+def test_unset_mode_reads_a_large_file(policy, monkeypatch):
+    from governance.lib import paths
+    from governance.lib.memory_governor import load_classification_patterns
+    monkeypatch.delenv("GOVERNANCE_POLICY_DIR")
+    f = policy.parent / "data" / "classification-patterns.yaml"
+    f.write_text("restricted:\n  - 'zebra-marker'\n# " + "x" * (paths.POLICY_MAX_BYTES + 10) + "\n")
+    assert load_classification_patterns() == {"restricted": ["zebra-marker"]}

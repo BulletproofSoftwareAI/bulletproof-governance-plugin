@@ -238,46 +238,65 @@ def _writable_by_me(path) -> bool:
         return True  # cannot tell: treat as writable (refuse)
 
 
-def _check_real_chain(real: Path) -> Optional[str]:
-    """Every component of the resolved path real, from / down, must be a root-owned
-    directory nobody else can write."""
-    for p in list(reversed(real.parents)) + [real]:
-        try:
-            st = os.lstat(str(p))
-        except OSError as e:
-            return "%s refused (%s)" % (p, e.strerror or type(e).__name__)
-        why = _check_node(p, st, want_dir=True)
-        if why:
-            return why
-    return None
+_MAX_SYMLINKS = 40
 
 
 def _resolve_policy_dir(d: Path):
     """(the resolved dir, None) when d is safe to read from, else (None, why).
 
-    The path is resolved ONCE, and that resolved path is both checked and read, so the
-    dir that is read is the dir that was checked. A symlink in the path as given is
-    allowed only when root owns it and the dir holding it passes the chain check (the
-    agent could otherwise retarget it, e.g. at a root-owned plugin state/ dir)."""
+    The path is resolved here one component at a time, the way the kernel walks it, and
+    EVERY node met is checked: each directory must pass _check_node, and each symlink
+    (in the path as given or inside a link's target) must be owned by root and sit in a
+    directory that already passed. The agent can therefore change no link or dir along
+    the way, so the resolved path that is returned, and then read, is the one checked."""
     import stat as _stat
     if not d.is_absolute():
         return None, "%s refused (not an absolute path)" % d
     if ".." in d.parts:
         return None, "%s refused (.. in the path)" % d
-    for p in list(reversed(d.parents))[1:] + [d]:
+    cur = Path("/")
+    try:
+        st = os.lstat("/")
+    except OSError as e:
+        return None, "/ refused (%s)" % (e.strerror or type(e).__name__)
+    why = _check_node(cur, st, want_dir=True)
+    if why:
+        return None, why
+    todo = list(d.parts[1:])
+    hops = 0
+    while todo:
+        name = todo.pop(0)
+        if name in ("", "."):
+            continue
+        if name == "..":  # only from a link target; cur is real, so its parent is too
+            cur = cur.parent
+            continue
+        nxt = cur / name
         try:
-            st = os.lstat(str(p))
+            st = os.lstat(str(nxt))
         except OSError as e:
-            return None, "%s refused (%s)" % (p, e.strerror or type(e).__name__)
+            return None, "%s refused (%s)" % (nxt, e.strerror or type(e).__name__)
         if _stat.S_ISLNK(st.st_mode):
+            hops += 1
+            if hops > _MAX_SYMLINKS:
+                return None, "%s refused (too many symlinks)" % d
             if not _trusted_owner(st.st_uid):
-                return None, _describe(p, st, "a symlink not owned by root")
-            why = _check_real_chain(Path(os.path.realpath(str(p.parent))))
-            if why:
-                return None, why
-    real = Path(os.path.realpath(str(d)))
-    why = _check_real_chain(real)
-    return (None, why) if why else (real, None)
+                return None, _describe(nxt, st, "a symlink not owned by root")
+            try:
+                target = Path(os.readlink(str(nxt)))
+            except OSError as e:
+                return None, "%s refused (%s)" % (nxt, e.strerror or type(e).__name__)
+            if target.is_absolute():
+                cur = Path("/")
+                todo = list(target.parts[1:]) + todo
+            else:
+                todo = list(target.parts) + todo
+            continue
+        why = _check_node(nxt, st, want_dir=True)
+        if why:
+            return None, why
+        cur = nxt
+    return cur, None
 
 
 def _read_nofollow(path: Path, check: bool, nofollow: bool = True) -> str:
@@ -302,7 +321,7 @@ def _read_nofollow(path: Path, check: bool, nofollow: bool = True) -> str:
             if not b:
                 break
             total += len(b)
-            if total > POLICY_MAX_BYTES:
+            if check and total > POLICY_MAX_BYTES:
                 raise PermissionError("%s refused (larger than %d bytes)" % (path, POLICY_MAX_BYTES))
             chunks.append(b)
         return b"".join(chunks).decode("utf-8")
@@ -313,7 +332,7 @@ def _read_nofollow(path: Path, check: bool, nofollow: bool = True) -> str:
 _reported = set()
 
 
-def _report(line: str) -> None:
+def _report(line: str, applies: str = "using strict defaults") -> None:
     """Log a refusal once per process to <data>/logs/policy-errors.log (never raises)."""
     if line in _reported:
         return
@@ -322,8 +341,8 @@ def _report(line: str) -> None:
         d = log_dir()
         d.mkdir(parents=True, exist_ok=True)
         with open(d / POLICY_LOG_NAME, "a", encoding="utf-8") as f:
-            f.write("%s governance: policy %s; using strict defaults\n"
-                    % (datetime.now(timezone.utc).isoformat(), line))
+            f.write("%s governance: policy %s; %s\n"
+                    % (datetime.now(timezone.utc).isoformat(), line, applies))
     except Exception:
         pass
 

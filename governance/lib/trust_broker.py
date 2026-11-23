@@ -162,13 +162,13 @@ class ManifestRegistry:
             return self._get_active(agent_id, session_id)
         # Policy mode: the registry file is agent-writable, so an entry is only used when
         # it is no broader than the root-owned manifest (manifest.bound_by_policy).
+        from governance.lib.manifest import bound_by_policy
         try:
             manifest = self._get_active(agent_id, session_id)
         except Exception:
-            manifest = None
+            return bound_by_policy(None, agent_id)  # malformed: the policy manifest
         if manifest is None:
             return None
-        from governance.lib.manifest import bound_by_policy
         return bound_by_policy(manifest, agent_id)
 
     def _get_active(self, agent_id: str,

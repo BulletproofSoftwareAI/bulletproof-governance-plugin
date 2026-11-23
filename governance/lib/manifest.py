@@ -240,13 +240,28 @@ def enforce_parent_ceiling(static: dict, parent: dict) -> dict:
     return resolved
 
 
-def _patterns_covered(patterns, ceiling) -> bool:
-    """True when every pattern in patterns is matched by one pattern in ceiling (a
-    pattern is tested as a literal name, so "*" is covered only by "*")."""
+_GLOB_META = set("*?[")
+
+
+def _pattern_covered(p: str, c: str) -> bool:
+    """True only when every name p matches is surely matched by c. Sound, not complete:
+    c is "*"; or p equals c; or p has no glob metacharacters and c matches it; or c is
+    "<literal prefix>*" and p starts with that prefix."""
     import fnmatch
+    if c == "*" or p == c:
+        return True
+    if not (_GLOB_META & set(p)):
+        return fnmatch.fnmatchcase(p, c)
+    if c.endswith("*") and not (_GLOB_META & set(c[:-1])):
+        return p.startswith(c[:-1])
+    return False
+
+
+def _patterns_covered(patterns, ceiling) -> bool:
+    """True when every pattern in patterns is covered by one pattern in ceiling."""
     if not isinstance(patterns, list) or not isinstance(ceiling, list):
         return False
-    return all(isinstance(p, str) and any(isinstance(c, str) and fnmatch.fnmatchcase(p, c)
+    return all(isinstance(p, str) and any(isinstance(c, str) and _pattern_covered(p, c)
                                           for c in ceiling)
                for p in patterns)
 
@@ -280,17 +295,33 @@ def within_policy(registered: dict, ceiling: dict) -> bool:
         return False
 
 
+# The fields a registry entry may narrow in policy mode, plus the audit links. Every
+# other field (agent_class, attribution, MFA, ids) comes from the policy manifest.
+_NARROWING_FIELDS = ("permitted_tools", "permitted_delegations", "trust_level",
+                     "max_autonomy_depth", "max_delegation_count", "data_classification",
+                     "human_required")
+_AUDIT_LINK_FIELDS = ("audit_session_id", "audit_parent_id")
+
+
 def bound_by_policy(registered, agent_id: str) -> dict:
     """With a root-owned policy dir, the manifest registry (<data>/active-manifests.json,
-    written by the agent's own user) is not an authority: an entry is used only when it
-    is no broader than what the policy dir resolves for agent_id. Otherwise the policy
-    manifest is used and the refusal logged (2026-11-23 review, HIGH)."""
+    written by the agent's own user) is not an authority. The result is always the policy
+    manifest for agent_id; when the entry grants nothing beyond it, the entry's narrowing
+    fields (and audit links) are applied on top. Otherwise the entry is ignored and the
+    refusal logged (2026-11-23 review, HIGH). A parent ceiling recorded in the entry is
+    therefore advisory: the policy manifest is the bound."""
     ceiling = resolve_manifest(agent_id)
     if isinstance(registered, dict) and within_policy(registered, ceiling):
-        return registered
+        out = dict(ceiling)
+        for k in _NARROWING_FIELDS + _AUDIT_LINK_FIELDS:
+            if k in registered:
+                out[k] = registered[k]
+        out["manifest_hash"] = _hash_manifest(out)
+        return out
     from governance.lib import paths
     paths._report("registry entry for agent %r refused (broader than the policy manifest)"
-                  % (agent_id if isinstance(agent_id, str) else "?"))
+                  % (agent_id if isinstance(agent_id, str) else "?"),
+                  "using the policy manifest")
     return ceiling
 
 
