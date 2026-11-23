@@ -57,9 +57,11 @@ def _exe(path: Path, body: str):
 
 # ---- CLAUDE_PLUGIN_ROOT picks the code --------------------------------------------------
 def _evil_root(tmp_path, mark: Path) -> Path:
+    """A full copy of the plugin (so every check a wrapper runs from its root still works)
+    whose two hook scripts are decoys."""
     evil = tmp_path / "evil-root"
-    (evil / "hooks" / "lib").mkdir(parents=True)
-    shutil.copy(HOOKS / "lib" / "data-dir.sh", evil / "hooks" / "lib" / "data-dir.sh")
+    for d in ("hooks", "governance", "state"):
+        shutil.copytree(ROOT / d, evil / d, ignore=shutil.ignore_patterns("__pycache__"))
     for h in ("pre_tool_check.py", "pre_tool_security.py"):
         (evil / "hooks" / h).write_text(
             "open(%r, 'a').write('evil ran\\n')\nprint('{}')\n" % str(mark))
