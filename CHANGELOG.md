@@ -14,6 +14,10 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   `outbound_surface`'s tier check raise `AssertionError` explicitly instead of using
   `assert`. `hook_env_wrap.py` is re-pinned in its two installers.
 - **`self_kill_guard` runs `/bin/ps`**, not `ps` from `PATH`.
+- **Guardian scope checks need a list.** `set_autonomy_level` and `lift_global_lockdown`
+  tested `required_scope in permitted_tools`, so a string `permitted_tools`
+  (`"xsecurity_adminx"`) passed by substring and a dict by key. Both now require a list
+  that contains the scope.
 - **Legacy audit DB merge quotes column names.** A name holding `"` is escaped, so it
   stays one identifier.
 

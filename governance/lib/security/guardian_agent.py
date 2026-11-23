@@ -459,6 +459,16 @@ class GuardianAgent:
     # ------------------------------------------------------------------
     # Configuration management
     # ------------------------------------------------------------------
+    def _operator_has_scope(self, operator_manifest: dict) -> bool:
+        """True only when permitted_tools is a list that contains the required scope.
+
+        A string would make `in` a substring test ("xsecurity_adminx" would pass), a
+        dict a key test; both are refused, as is an empty required scope.
+        """
+        required = self.config.guardian.required_scope
+        permitted = operator_manifest.get("permitted_tools")
+        return isinstance(permitted, list) and bool(required) and required in permitted
+
     def set_autonomy_level(self, level: str, operator_manifest: dict) -> bool:
         """Change Guardian autonomy level (requires security_admin scope).
 
@@ -469,8 +479,7 @@ class GuardianAgent:
             return False
 
         # Check operator scope
-        permitted = operator_manifest.get("permitted_tools", [])
-        if self.config.guardian.required_scope not in permitted:
+        if not self._operator_has_scope(operator_manifest):
             logger.warning(
                 "Autonomy level change denied: operator lacks %s scope",
                 self.config.guardian.required_scope)
@@ -508,8 +517,7 @@ class GuardianAgent:
 
         Returns True if lockdown was lifted, False if denied.
         """
-        permitted = operator_manifest.get("permitted_tools", [])
-        if self.config.guardian.required_scope not in permitted:
+        if not self._operator_has_scope(operator_manifest):
             logger.warning(
                 "Lockdown lift denied: operator lacks %s scope",
                 self.config.guardian.required_scope)
