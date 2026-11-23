@@ -2189,8 +2189,24 @@ _FD_SINK = re.compile(r"^/dev/fd/\d+$")
 _EXPANDS = re.compile(r"[$`*?\[{]")
 PLUTIL_MUTATE = {"-convert", "-insert", "-replace", "-remove", "-create"}
 # Builder-1c: sed scripts that write (w/W file, s///w) or execute (e).
-_SED_WE = re.compile(r"(?:^|[\s;{}!$\d]|/[gpiImMe0-9]*)[ \t]*[wWe](?:[ \t]|$)")
-_SED_WFILE = re.compile(r"(?:^|[\s;{}!$\d]|/[gpiImMe0-9]*)[ \t]*[wW][ \t]+([^\n]+)")
+# Same start rule as _SED_WFILE below (a blank after a space or tab is not a start), for the
+# same quadratic scan over a blank run; whether a match exists is unchanged.
+_SED_WE = re.compile(r"(?:^|(?<![ \t])[ \t]|(?![ \t])\s|[;{}!$\d]|/[gpiImMe0-9]*)[ \t]*[wWe](?:[ \t]|$)")
+
+
+def _sed_we_in(c: str, lo: int, hi: int) -> bool:
+    """_SED_WE.search(c, lo, hi) as the pre-lookbehind pattern answered it: the start
+    character must lie inside the window and `^` matches only at the real start of `c`. A
+    leading NUL stands in for the text before `lo`: it matches no start alternative, and the
+    lookbehind sees it rather than a blank before the window."""
+    if lo == 0:
+        return bool(_SED_WE.search(c, 0, hi))
+    return bool(_SED_WE.search("\x00" + c[lo:hi]))
+# A blank that follows another space or tab is not a start: the run's first blank already
+# tried every position the later ones could reach (`[ \t]*` crosses the run). Without the
+# lookbehind each blank of a long run rescanned the rest of the run, which is quadratic: 16 KiB
+# of spaces in a sed script took 5.5 s (Code Hardener scan of 7a1abef). Matches are unchanged.
+_SED_WFILE = re.compile(r"(?:^|(?<![ \t])[ \t]|(?![ \t])\s|[;{}!$\d]|/[gpiImMe0-9]*)[ \t]*[wW][ \t]+([^\n]+)")
 # awk programs that execute, pipe or write (print > file).
 _AWK_WRITE = re.compile(r"\bsystem\s*\(|\|\s*&?\s*getline|\b(?:print|printf)\b[^;}\n]*?(?:>|\|)|inplace")
 _AWK_PRINT_FILE = re.compile(r"""\b(?:print|printf)\b[^;}\n]*?>>?\s*"([^"\n]+)\"""")
@@ -3624,7 +3640,7 @@ def _inert_string_site(P: Prepared, pos: int) -> bool:
     if h >= len(ws):
         return False
     head = P.c[ws[h][0]:ws[h][1]]
-    if os.path.basename(head) == "sed" and not _SED_WE.search(P.c, P.segs[j].start, P.segs[j].end) \
+    if os.path.basename(head) == "sed" and not _sed_we_in(P.c, P.segs[j].start, P.segs[j].end) \
             and not re.search(r"(?:^|\s)(?:-[a-zA-Z]*f|--file)", P.c[P.segs[j].start:P.segs[j].end]):
         # (AM) a sed script without e/w commands is text sed edits, unless the
         # result is piped into a shell or interpreter
@@ -3691,8 +3707,50 @@ def _var_values(c: str) -> Dict[str, List[str]]:
     return vals
 
 
-_RUN_PAYLOAD_LEAD = re.compile(r"(?:(?:^|[\s;&|(/])(?:(?:ba|z|da|k)?sh(?:[ \t]+-[^\sc]\S*)*[ \t]+-c|eval)|(?:^|[\s;&|(])ssh(?:[ \t]+-\S+(?:[ \t]+\S+)?)*[ \t]+\S+)"
-                               r"[ \t]+$")
+# The text before a double-quoted span runs that span as code: `sh -c "..."`, `eval "..."` or
+# `ssh [options] host "..."`. The sh/eval part is a regex (each option word starts with `-`
+# after whitespace, so it matches one way only). The ssh part used to be the regex branch
+# `(?:^|[\s;&|(])ssh(?:[ \t]+-\S+(?:[ \t]+\S+)?)*[ \t]+\S+[ \t]+$`, which can split the same
+# words in exponentially many ways and backtracked for seconds on `ssh -a -a ... -a"` (Code
+# Hardener scan of 7a1abef, STRIDE-D-001), past the gate's 10 s hook timeout. _ssh_lead
+# decides the same language in one pass over the words.
+_SH_EVAL_LEAD = re.compile(r"(?:^|[\s;&|(/])(?:(?:ba|z|da|k)?sh(?:[ \t]+-[^\sc]\S*)*[ \t]+-c|eval)[ \t]+$")
+_SSH_HEAD = re.compile(r"(?:^|(?<=[\s;&|(]))ssh(?=[ \t])")
+_SSH_TAIL = re.compile(r"(?:[ \t]+\S+)+[ \t]+")
+
+
+def _ssh_lead(c: str, lo: int, hi: int) -> bool:
+    """True when c[lo:hi] ends with `ssh`, options and a host, then blanks: exactly the old
+    regex branch, including that `^` matches only at the real start of `c` and that its `$`
+    also matched just before a final newline at `hi`."""
+    if hi > lo and c[hi - 1] == "\n":
+        hi -= 1
+    for m in _SSH_HEAD.finditer(c, lo, hi):
+        s = m.start()
+        # The old branch consumed its separator character, so it had to lie inside the window;
+        # the lookbehind in _SSH_HEAD can see before `lo`, hence the explicit bound.
+        if s > 0 and s - 1 < lo:
+            continue
+        rest = c[m.end():hi]
+        if not _SSH_TAIL.fullmatch(rest):
+            continue
+        words = rest.split()
+        # words[:-1] must split into groups `-opt` or `-opt arg` (`-\S+`, so at least two
+        # characters); words[-1] is the host. reach[i]: words[:i] split completely.
+        reach = [False] * len(words)
+        reach[0] = True
+        for i in range(len(words) - 1):
+            if reach[i] and words[i].startswith("-") and len(words[i]) > 1:
+                reach[i + 1] = True
+                if i + 2 < len(words):
+                    reach[i + 2] = True
+        if reach[-1]:
+            return True
+    return False
+
+
+def _run_payload_lead(c: str, lo: int, hi: int) -> bool:
+    return bool(_SH_EVAL_LEAD.search(c, lo, hi)) or _ssh_lead(c, lo, hi)
 
 
 _VAR_DATA_HEADS = {"echo", "printf"}
@@ -3747,7 +3805,7 @@ def _subst_sites(c: str, name: str) -> List[Tuple[int, int, bool]]:
         sp = next(((x, y, q) for x, y, q in spans if x < a < y), None)
         if sp is None:
             out.append((a, m.end(), False))
-        elif sp[2] == '"' and _RUN_PAYLOAD_LEAD.search(c, max(0, sp[0] - 200), sp[0]):
+        elif sp[2] == '"' and _run_payload_lead(c, max(0, sp[0] - 200), sp[0]):
             out.append((a, m.end(), False))
         if len(out) >= 64:
             break
