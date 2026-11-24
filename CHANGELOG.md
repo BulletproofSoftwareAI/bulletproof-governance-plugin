@@ -60,6 +60,20 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   `-D` pattern also matched `-d`, which deletes only a merged branch. `-D` is now matched
   case-sensitively.
 
+### Known limitations
+- The text guard still misreads some forms (review round 3 of 0.3.14). Each is also
+  allowed by 0.3.13: `#` inside `${ }` read as a comment (`echo ${#x}; git -C r push
+  --force ...`); the read-only exemption with `\'` (`echo ${#x} \'; rm -rf ~/Code; echo
+  \'`) or a quoted heredoc delimiter holding a blank; a backslash-newline inside a word;
+  an expansion in the subcommand or git word (`$NOPE push`, `$(true)push`,
+  `${G:-git}`); `git submodule foreach git -C . push --force`; an alias named like git
+  (`x-git`); a quoted `#` before the line (backstop); git calls nested past 6 quoting
+  layers; `GIT_CONFIG_*` aliases. Also not refused: `git push --delete` /
+  `git push origin :ref`, `git branch -M`/`-C`, `.git/config` aliases. See SECURITY.md,
+  "Known limits of the text guard (0.3.14)": Claude Code's permission prompt and the
+  `main` rulesets still stand behind the guard, and release two moves the git checks to
+  a wrapper that reads git's real argv.
+
 ## 0.3.13 — 2026-11-23
 
 ### Fixed
