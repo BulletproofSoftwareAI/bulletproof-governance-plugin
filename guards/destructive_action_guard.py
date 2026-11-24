@@ -39,7 +39,8 @@ DESIGN NOTES
   - Denies rather than warns. A warning is another thing that can be reasoned past.
   - Scoped to genuinely irreversible operations. Ordinary `rm file.txt`, and
     anything under the session scratchpad / OS temp, are allowed so normal work
-    is not gated into uselessness.
+    is not gated into uselessness. A force-push is the exception: its target is
+    the remote, which a scratch clone does not make scratch.
   - Read-only commands that merely MENTION a dangerous pattern (grep 'rm -rf',
     echo, a comment, a --help) are allowed; the pattern must be the command.
   - The operator can always run the command themselves, or tell the assistant to
@@ -240,19 +241,37 @@ SAFE_PREFIXES = (
     "/private/var/folders/",
 )
 
+#: A force-push rewrites the REMOTE's history, so it is never let through because the
+#: local paths the command names are scratch (see main()).
+GIT_FORCE_PUSH = "git force-push (rewrites published history)"
+
 # (regex, human-readable description of what is irreversible about it)
 DESTRUCTIVE = [
     (r"\brm\s+(-[a-zA-Z]*[rR][a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*[rR])\b",
      "recursive force delete (rm -rf)"),
     (r"\brm\s+-[a-zA-Z]*[rR]\b",
      "recursive delete (rm -r)"),
-    (r"\bgit\s+push\b[^\n|;&]*(--force\b(?!-with-lease)|(?<![\w-])-f(?![\w-]))",
-     "git force-push (rewrites published history)"),
-    (r"\bgit\s+reset\s+--hard\b",
+    # The git patterns are matched on the command AND on it with git's global options
+    # removed (_without_git_globals), so `git -C <dir> push --force` reads as
+    # `git push --force`. Each one reads the subcommand's flags in any order.
+    # A force-push is --force, a short-flag cluster holding f (-f, -uf), --mirror, or a
+    # refspec with a leading + (+HEAD:main, +refs/...). --force-with-lease and
+    # --force-if-includes (a no-op without the lease) are not.
+    (r"\bgit\s+push\b[^\n|;&]*(?:(?<![\w-])--force(?![\w-])"
+     r"|(?<![\w-])-[a-zA-Z]*f[a-zA-Z]*(?![\w-])"
+     r"|(?<![\w-])--mirror\b"
+     r"|(?<![\w.+-])\+[^\s+;|&])",
+     GIT_FORCE_PUSH),
+    (r"\bgit\s+reset\b[^\n|;&]*(?<![\w-])--hard\b",
      "git reset --hard (discards uncommitted work)"),
     (r"\bgit\s+clean\b[^\n|;&]*-[a-zA-Z]*[dfx]",
      "git clean (deletes untracked files)"),
-    (r"\bgit\s+branch\s+-D\b",
+    # -D (case-sensitive: the matchers run with IGNORECASE, and -d only deletes a merged
+    # branch), or a delete flag and a force flag in either order. A dash after `=` is an
+    # option's value (--sort=-refname), not a flag.
+    (r"\bgit\s+branch\b(?:[^\n|;&]*(?<![\w=-])-[a-zA-Z]*(?-i:D)"
+     r"|(?=[^\n|;&]*(?<![\w=-])(?:-[a-zA-Z]*d|--delete\b))"
+     r"(?=[^\n|;&]*(?<![\w=-])(?:-[a-zA-Z]*f|--force\b)))",
      "force-delete a git branch"),
     (r"\bgit\s+tag\s+-d\b",
      "delete a git tag"),
@@ -350,6 +369,102 @@ SAFE_GIT_SUBCOMMANDS = {
     "rev-parse", "describe", "blame", "shortlog", "ls-files", "check-ignore",
 }
 
+# git's global options, which come between `git` and its subcommand (git(1), OPTIONS):
+# `git -C <dir> push --force`, `git --no-pager -c k=v reset --hard`. Every git pattern
+# in this file was written as `\bgit\s+<subcommand>`, so these walked past all of them
+# (0.3.14). Rather than thread the option grammar through each regex,
+# _without_git_globals() rewrites `git <global options> <sub>` to `git <sub>`, and the
+# patterns are matched on that text as well as on the original.
+#: Global options whose value can be the NEXT word (`-C dir`, `--git-dir dir`).
+GIT_GLOBAL_WITH_ARG = frozenset({
+    "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env",
+    "--super-prefix", "--attr-source",
+})
+#: Global options that let even a read-only subcommand run a program the command
+#: chooses (`git -c core.pager=<cmd> log`). A git segment carrying one never gets the
+#: read-only exemption, so the matchers read the whole command.
+GIT_GLOBAL_EXECUTES = frozenset({"-c", "--config-env", "--exec-path"})
+
+# One shell word, as far as the scan needs it: quoted spans, \-escapes (an escaped
+# quote pair from an outer quoting layer, `sh -c "git -C \"/a b\" push"`), $( ... )
+# without nesting, backticks, and plain characters. Each alternative ends at the first
+# character that closes it (or fails there), so a word is read in one pass.
+_GIT_WORD = re.compile(
+    r"""(?:"(?:[^"\\]|\\.)*"|'[^']*'|\\"(?:[^"\\]|\\[^"])*\\"|\\.|\$\([^()]*\)|`[^`]*`"""
+    r"""|[^\s"'\\;|&`])+""", re.S)
+# Blanks between words; a backslash-newline is one too (line continuation).
+_GIT_SPACE = re.compile(r"(?:[ \t\r\n]|\\\n)+")
+_GIT_CALL = re.compile(r"\bgit(?=[ \t\r\n]|\\\n)", re.IGNORECASE)
+_UNQUOTE = re.compile(r"""["'\\]""")
+
+
+def _git_global_end(cmd, pos):
+    """Scan git's global options from `pos` (just after `git`). Returns
+    (start, end, words): the subcommand word's span and the option words before it.
+    When no subcommand follows (end of text, or a ; | & first), start is None and end is
+    where the scan stopped."""
+    words = []
+    expect_arg = False
+    while True:
+        sp = _GIT_SPACE.match(cmd, pos)
+        w = _GIT_WORD.match(cmd, sp.end()) if sp else None
+        if not w:
+            return None, pos, words
+        pos = w.end()
+        if expect_arg:
+            words.append(w.group())
+            expect_arg = False
+            continue
+        bare = _UNQUOTE.sub("", w.group())
+        if bare.startswith("-"):
+            words.append(w.group())
+            expect_arg = bare in GIT_GLOBAL_WITH_ARG
+            continue
+        return w.start(), w.end(), words
+
+
+def _without_git_globals(cmd, depth=0):
+    """`cmd` with each git invocation's global options removed and its subcommand
+    unquoted: `git -C "/a b" --no-pager push --force` -> `git push --force`.
+
+    A global option's value can itself hold a command (`git -C "$(git -C x push -f)"
+    status`); each value that names git is rewritten the same way and appended on its
+    own line, so the matchers see it too. One scan per git, and the scan resumes after
+    the words it consumed: linear in the length of the command."""
+    out, pos, extra = [], 0, []
+    while True:
+        m = _GIT_CALL.search(cmd, pos)
+        if not m:
+            break
+        start, end, words = _git_global_end(cmd, m.end())
+        if start is None:
+            out.append(cmd[pos:end])
+        else:
+            out.append(cmd[pos:m.end()] + " " + _UNQUOTE.sub("", cmd[start:end]))
+        # Resume after what was read; a git inside an option's value is reached below.
+        pos = end
+        if depth < 8:
+            extra += [_without_git_globals(w, depth + 1) for w in words
+                      if _GIT_CALL.search(w)]
+    out.append(cmd[pos:])
+    return "\n".join(["".join(out)] + extra)
+
+
+def _git_subcommand(args):
+    """(subcommand, executes) from git's arguments after `git` (already shell-split):
+    global options and their values are skipped. `executes` is True when an option in
+    GIT_GLOBAL_EXECUTES is present."""
+    executes = False
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if not a.startswith("-"):
+            return a, executes
+        if a in GIT_GLOBAL_EXECUTES or a.split("=", 1)[0] in GIT_GLOBAL_EXECUTES:
+            executes = True
+        i += 2 if a in GIT_GLOBAL_WITH_ARG else 1
+    return "", executes
+
 # Indiscriminate staging. NOT destructive -- nothing is lost -- so it is kept
 # out of DESTRUCTIVE, which speaks the language of irreversibility and would
 # give a misleading message here. Wildcard staging must be reviewed, because it
@@ -425,8 +540,10 @@ def _segment_is_read_only(seg):
         return True
     head = os.path.basename(words[0])
     if head == "git":
-        sub = next((w for w in words[1:] if not w.startswith("-")), "")
-        return sub in SAFE_GIT_SUBCOMMANDS
+        # From the raw parts after git: a global option's value (-c k=v) is not a
+        # leading assignment, and `-C <dir>` takes the next word with it.
+        sub, executes = _git_subcommand(parts[parts.index(words[0]) + 1:])
+        return sub in SAFE_GIT_SUBCOMMANDS and not executes
     if head == "xargs":
         # xargs executes its argument; exempt only `xargs <read-only-head>`.
         inner = next((w for w in words[1:] if not w.startswith("-")
@@ -801,7 +918,9 @@ def main():
     # is acceptable because this is review discipline, not a security boundary --
     # the DESTRUCTIVE matchers below are the boundary, and they still see the
     # original unmasked text on purpose.
-    if INDISCRIMINATE_STAGING.search(_mask_quotes(cmd)):
+    masked = _mask_quotes(cmd)
+    if INDISCRIMINATE_STAGING.search(masked) or \
+            INDISCRIMINATE_STAGING.search(_without_git_globals(masked)):
         ask(
             "STOP — indiscriminate staging.\n\n"
             f"Command: {cmd.strip()[:300]}\n\n"
@@ -823,8 +942,10 @@ def main():
     if command_is_read_only(cmd):
         fail_open()
 
+    # The original text, and the text with git's global options removed.
+    texts = (cmd, _without_git_globals(cmd))
     local_hits = [desc for pat, desc in DESTRUCTIVE
-                  if re.search(pat, cmd, re.IGNORECASE)]
+                  if any(re.search(pat, t, re.IGNORECASE) for t in texts)]
     local_hits += _rm_flag_hits(cmd)
 
     # Cloud-side hits are tracked separately: the scratchpad path exemption below
@@ -836,7 +957,9 @@ def main():
     if not local_hits and not cloud_hits:
         fail_open()
 
-    if local_hits and not cloud_hits and targets_are_all_safe(cmd):
+    # A force-push's target is the remote, which a scratch path does not make scratch.
+    if local_hits and not cloud_hits and GIT_FORCE_PUSH not in local_hits \
+            and targets_are_all_safe(cmd):
         fail_open()  # scratchpad / OS temp only, and nothing cloud-side
 
     hits = sorted(set(local_hits + cloud_hits))
@@ -857,7 +980,10 @@ def main():
             )
 
     scope = "cloud-side (remote objects — local backups do not cover these)" \
-        if cloud_hits else "local (files, repos, databases on this machine)"
+        if cloud_hits else \
+        "remote (the pushed-to repository's history; a local scratch path does not make " \
+        "it scratch)" if GIT_FORCE_PUSH in local_hits and len(set(local_hits)) == 1 else \
+        "local (files, repos, databases on this machine)"
 
     ask(
         "CONFIRM — irreversible destructive action.\n\n"
