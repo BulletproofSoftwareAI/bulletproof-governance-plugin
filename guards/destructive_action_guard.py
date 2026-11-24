@@ -251,32 +251,6 @@ DESTRUCTIVE = [
      "recursive force delete (rm -rf)"),
     (r"\brm\s+-[a-zA-Z]*[rR]\b",
      "recursive delete (rm -r)"),
-    # The git patterns are matched on the command AND on it with git's global options
-    # removed (_without_git_globals), so `git -C <dir> push --force` reads as
-    # `git push --force`. Each one reads the subcommand's flags in any order.
-    # A force-push is --force, a short-flag cluster holding f (-f, -uf), --mirror, or a
-    # refspec with a leading + (+HEAD:main, +refs/...). --force-with-lease and
-    # --force-if-includes (a no-op without the lease) are not.
-    (r"\bgit\s+push\b[^\n|;&]*(?:(?<![\w-])--force(?![\w-])"
-     r"|(?<![\w-])-[a-zA-Z]*f[a-zA-Z]*(?![\w-])"
-     r"|(?<![\w-])--mirror\b"
-     r"|(?<![\w.+-])\+[^\s+;|&])",
-     GIT_FORCE_PUSH),
-    (r"\bgit\s+reset\b[^\n|;&]*(?<![\w-])--hard\b",
-     "git reset --hard (discards uncommitted work)"),
-    (r"\bgit\s+clean\b[^\n|;&]*-[a-zA-Z]*[dfx]",
-     "git clean (deletes untracked files)"),
-    # -D (case-sensitive: the matchers run with IGNORECASE, and -d only deletes a merged
-    # branch), or a delete flag and a force flag in either order. A dash after `=` is an
-    # option's value (--sort=-refname), not a flag.
-    (r"\bgit\s+branch\b(?:[^\n|;&]*(?<![\w=-])-[a-zA-Z]*(?-i:D)"
-     r"|(?=[^\n|;&]*(?<![\w=-])(?:-[a-zA-Z]*d|--delete\b))"
-     r"(?=[^\n|;&]*(?<![\w=-])(?:-[a-zA-Z]*f|--force\b)))",
-     "force-delete a git branch"),
-    (r"\bgit\s+tag\s+-d\b",
-     "delete a git tag"),
-    (r"\bgit\s+filter-(branch|repo)\b",
-     "git history rewrite"),
     (r"\bgh\s+repo\s+delete\b",
      "delete a GitHub repository"),
     (r"\bgh\s+api\b[^\n|;&]*-X\s*DELETE",
@@ -293,6 +267,37 @@ DESTRUCTIVE = [
      "shred (unrecoverable overwrite)"),
     (r"\bdocker\s+(volume\s+rm|system\s+prune)\b",
      "remove docker volumes / prune"),
+]
+
+#: Read with git's global options removed: `git -C <dir> --no-pager push --force` is
+#: matched as `git push --force` (see _git_invocations). (subcommand regex, regex for the
+#: rest of the segment after it, description). Each reads the subcommand's flags in any
+#: order. A force-push is --force, a short-flag cluster holding f (-f, -uf), --mirror, or
+#: a refspec with a leading + (+HEAD:main, +refs/...); --force-with-lease and
+#: --force-if-includes (a no-op without the lease) are not. branch -D is matched
+#: case-sensitively (the rules run with IGNORECASE, and -d only deletes a merged branch),
+#: as is a delete flag with a force flag in either order; a dash after `=` is an option's
+#: value (--sort=-refname), not a flag.
+GIT_CONFIG_ENV = ("a git alias or push setting taken from an environment variable "
+                  "(--config-env), which the guard cannot read")
+GIT_DESTRUCTIVE = [
+    ("push",
+     r"[^\n|;&]*(?:(?<![\w-])--force(?![\w-])|(?<![\w-])-[a-zA-Z]*f[a-zA-Z]*(?![\w-])"
+     r"|(?<![\w-])--mirror\b|(?<![\w.+-])\+[^\s+;|&])",
+     GIT_FORCE_PUSH),
+    ("reset", r"[^\n|;&]*(?<![\w-])--hard\b",
+     "git reset --hard (discards uncommitted work)"),
+    ("clean", r"[^\n|;&]*-[a-zA-Z]*[dfx]",
+     "git clean (deletes untracked files)"),
+    ("branch",
+     r"(?:[^\n|;&]*(?<![\w=-])-[a-zA-Z]*(?-i:D)"
+     r"|(?=[^\n|;&]*(?<![\w=-])(?:-[a-zA-Z]*d|--delete\b))"
+     r"(?=[^\n|;&]*(?<![\w=-])(?:-[a-zA-Z]*f|--force\b)))",
+     "force-delete a git branch"),
+    ("tag", r"\s+(?:--?[a-zA-Z][\w-]*\s+)*(?:-[a-zA-Z]*d\b|--delete\b)",
+     "delete a git tag"),
+    ("filter-branch|filter-repo", r"", "git history rewrite"),
+    ("config-env-alias", r"", GIT_CONFIG_ENV),
 ]
 
 # Vendor / SaaS CLIs that destroy CLOUD-SIDE objects. Separate from DESTRUCTIVE
@@ -371,99 +376,273 @@ SAFE_GIT_SUBCOMMANDS = {
 
 # git's global options, which come between `git` and its subcommand (git(1), OPTIONS):
 # `git -C <dir> push --force`, `git --no-pager -c k=v reset --hard`. Every git pattern
-# in this file was written as `\bgit\s+<subcommand>`, so these walked past all of them
-# (0.3.14). Rather than thread the option grammar through each regex,
-# _without_git_globals() rewrites `git <global options> <sub>` to `git <sub>`, and the
-# patterns are matched on that text as well as on the original.
+# in this file used to be `\bgit\s+<subcommand>`, so these walked past all of them
+# (0.3.14). Now _git_invocations() reads each git call in the command, at any quoting
+# layer, and writes it as one line `git <subcommand> <the rest>`; GIT_DESTRUCTIVE is
+# matched on those lines as well as on the original text.
 #: Global options whose value can be the NEXT word (`-C dir`, `--git-dir dir`).
 GIT_GLOBAL_WITH_ARG = frozenset({
     "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env",
-    "--super-prefix", "--attr-source",
+    "--super-prefix", "--attr-source", "--shallow-file",
 })
 #: Global options that let even a read-only subcommand run a program the command
 #: chooses (`git -c core.pager=<cmd> log`). A git segment carrying one never gets the
 #: read-only exemption, so the matchers read the whole command.
 GIT_GLOBAL_EXECUTES = frozenset({"-c", "--config-env", "--exec-path"})
+#: `-c` keys that cannot run anything: `git -c user.name=x commit -m ...` stays exempt.
+GIT_INERT_CONFIG = frozenset({"user.name", "user.email"})
 
-# One shell word, as far as the scan needs it: quoted spans, \-escapes (an escaped
-# quote pair from an outer quoting layer, `sh -c "git -C \"/a b\" push"`), $( ... )
-# without nesting, backticks, and plain characters. Each alternative ends at the first
-# character that closes it (or fails there), so a word is read in one pass.
-_GIT_WORD = re.compile(
-    r"""(?:"(?:[^"\\]|\\.)*"|'[^']*'|\\"(?:[^"\\]|\\[^"])*\\"|\\.|\$\([^()]*\)|`[^`]*`"""
-    r"""|[^\s"'\\;|&`])+""", re.S)
-# Blanks between words; a backslash-newline is one too (line continuation).
-_GIT_SPACE = re.compile(r"(?:[ \t\r\n]|\\\n)+")
-_GIT_CALL = re.compile(r"\bgit(?=[ \t\r\n]|\\\n)", re.IGNORECASE)
-_UNQUOTE = re.compile(r"""["'\\]""")
+_SHELL_BLANK = " \t\r"
+_SHELL_OP = ";|&\n"
+_IFS = re.compile(r"\$IFS\b|\$\{IFS\}")
+_UNQUOTE = re.compile(r"""\$(?=['"])|["'\\]""")
+_GIT_WORD = re.compile(r"""(?:^|[^\w])git$""", re.IGNORECASE)
+_TRUE = frozenset({"", "true", "yes", "on", "1"})
 
 
-def _git_global_end(cmd, pos):
-    """Scan git's global options from `pos` (just after `git`). Returns
-    (start, end, words): the subcommand word's span and the option words before it.
-    When no subcommand follows (end of text, or a ; | & first), start is None and end is
-    where the scan stopped."""
-    words = []
-    expect_arg = False
-    while True:
-        sp = _GIT_SPACE.match(cmd, pos)
-        w = _GIT_WORD.match(cmd, sp.end()) if sp else None
-        if not w:
-            return None, pos, words
-        pos = w.end()
-        if expect_arg:
-            words.append(w.group())
-            expect_arg = False
+def _shell_layers(s):
+    """Split `s` into words, layer by layer, in one pass and without recursion.
+
+    A layer is the top level, or the inside of a quote, $( ), ${ }, ( ) or backticks. The
+    inside of a quote is read as a command too, because it often is one (ssh host 'git
+    ...', sh -c "git ..."), with \\" as a quote of the layer below. $( ), ( ), ${ } and
+    backticks start a new quoting context, as in the shell: a quote closes the nearest
+    open quote of its kind only within the current context (closing any quotes opened
+    inside it), and ) } or a backtick close only their own layer. An opener with no
+    closer leaves its layer open; every layer is still read. Returns one list per layer
+    of (kind, start, end), kind "w" for a word and "op" for ; | & or a newline. A
+    backslash-newline and $IFS are blanks."""
+    layers = [[]]
+    # [layer, closer, start of its current word, context]; the context is the stack index
+    # of the innermost $( ) / ( ) / ${ } / backtick layer (0 for the top level).
+    stack = [[0, None, None, 0]]
+    open_quotes = {}                 # (context, quote) -> how many are open
+
+    def word_here(at):
+        top = stack[-1]
+        if top[2] is None:
+            top[2] = at
+
+    def end_word(at):
+        top = stack[-1]
+        if top[2] is not None:
+            layers[top[0]].append(("w", top[2], at))
+            top[2] = None
+
+    def push(closer, at, width, command):
+        word_here(at)
+        layers.append([])
+        ctx = len(stack) if command else stack[-1][3]
+        stack.append([len(layers) - 1, closer, None, ctx])
+        if not command:
+            open_quotes[(ctx, closer)] = open_quotes.get((ctx, closer), 0) + 1
+        return at + width
+
+    def pop_to(closer, at, width):
+        while True:
+            end_word(at)
+            frame = stack.pop()
+            if frame[1] in ('"', "'", '\\"'):
+                open_quotes[(frame[3], frame[1])] -= 1
+            if frame[1] == closer:
+                break
+        word_here(at)
+        return at + width
+
+    def quote(q, at, width):
+        if open_quotes.get((stack[-1][3], q)):
+            return pop_to(q, at, width)
+        return push(q, at, width, False)
+
+    i, n = 0, len(s)
+    while i < n:
+        c = s[i]
+        literal = stack[-1][1] == "'"          # inside '...': no escapes, no $ forms
+        if c == "\\" and not literal:
+            if s.startswith("\\\n", i):
+                end_word(i)
+                i += 2
+            elif s.startswith('\\"', i):
+                i = quote('\\"', i, 2)
+            else:
+                word_here(i)
+                i += 2
             continue
-        bare = _UNQUOTE.sub("", w.group())
-        if bare.startswith("-"):
-            words.append(w.group())
-            expect_arg = bare in GIT_GLOBAL_WITH_ARG
+        if not literal and c == "$" and _IFS.match(s, i):
+            end_word(i)
+            i = _IFS.match(s, i).end()
             continue
-        return w.start(), w.end(), words
-
-
-def _without_git_globals(cmd, depth=0):
-    """`cmd` with each git invocation's global options removed and its subcommand
-    unquoted: `git -C "/a b" --no-pager push --force` -> `git push --force`.
-
-    A global option's value can itself hold a command (`git -C "$(git -C x push -f)"
-    status`); each value that names git is rewritten the same way and appended on its
-    own line, so the matchers see it too. One scan per git, and the scan resumes after
-    the words it consumed: linear in the length of the command."""
-    out, pos, extra = [], 0, []
-    while True:
-        m = _GIT_CALL.search(cmd, pos)
-        if not m:
-            break
-        start, end, words = _git_global_end(cmd, m.end())
-        if start is None:
-            out.append(cmd[pos:end])
+        if c in _SHELL_BLANK:
+            end_word(i)
+            i += 1
+        elif c in _SHELL_OP:
+            end_word(i)
+            layers[stack[-1][0]].append(("op", i, i + 1))
+            i += 1
+        elif c in "\"'":
+            i = quote(c, i, 1)
+        elif c in ")}`" and stack[-1][1] == c:
+            i = pop_to(c, i, 1)
+        elif c == "`":
+            i = push("`", i, 1, True)
+        elif not literal and s.startswith("$(", i):
+            i = push(")", i, 2, True)
+        elif not literal and s.startswith("${", i):
+            i = push("}", i, 2, True)
+        elif not literal and s.startswith("$'", i):
+            i = quote("'", i, 2)
+        elif c == "(" and not literal:
+            i = push(")", i, 1, True)
         else:
-            out.append(cmd[pos:m.end()] + " " + _UNQUOTE.sub("", cmd[start:end]))
-        # Resume after what was read; a git inside an option's value is reached below.
-        pos = end
-        if depth < 8:
-            extra += [_without_git_globals(w, depth + 1) for w in words
-                      if _GIT_CALL.search(w)]
-    out.append(cmd[pos:])
-    return "\n".join(["".join(out)] + extra)
+            word_here(i)
+            i += 1
+    while stack:
+        end_word(n)
+        stack.pop()
+    return layers
+
+
+def _unquoted(word):
+    return _UNQUOTE.sub("", word)
+
+
+#: A word longer than this is cut to its first _WORD_CAP characters in the rewritten
+#: text (its start, where a +, --force or -f would be, is kept). Nested layers make
+#: words overlap, so copying each in full could cost O(n^2).
+_WORD_CAP = 64
+#: The most of a -c / --config-env value that is read.
+_VALUE_CAP = 4096
+_CONFIG_OPTS = ("-c", "--config-env")
+
+
+def _is_git_word(s, a, b):
+    # Only the end of the word matters (/usr/bin/git, "git", \git), so only the end is read.
+    return bool(_GIT_WORD.search(_unquoted(s[max(a, b - 16):b])))
+
+
+def _head(s, a, b, cap=_WORD_CAP):
+    return _unquoted(s[a:min(b, a + cap)])
+
+
+def _git_invocations(s):
+    """Each quoting layer of `s` (see _shell_layers) as one line of text in which every
+    git call has its global options removed and its subcommand unquoted:
+    `git -C "/a b" --no-pager push --force` reads `git push --force`. Words are joined by
+    single blanks and cut to _WORD_CAP characters.
+
+    A `-c` value that defines what runs is spelled out: an alias names the command it
+    stands for (`-c alias.p='push --force' p` reads `git push --force`; a `!cmd` alias
+    adds the command as a line), and for a push a remote's push refspec or mirror setting
+    is added as a line. An alias or push setting from --config-env, which the guard
+    cannot read, adds the line `git config-env-alias` (refused). Linear in len(s)."""
+    lines = []
+    for toks in _shell_layers(s):
+        parts, k, n = [], 0, len(toks)
+        while k < n:
+            kind, a, b = toks[k]
+            if kind == "op":
+                parts.append(s[a])
+                k += 1
+                continue
+            if not _is_git_word(s, a, b):
+                parts.append(s[a:min(b, a + _WORD_CAP)])
+                k += 1
+                continue
+            opts, expect, j = [], None, k + 1
+            while j < n and toks[j][0] == "w":
+                _, wa, wb = toks[j]
+                if expect is not None:
+                    opts.append((expect, _head(s, wa, wb, _VALUE_CAP)
+                                 if expect in _CONFIG_OPTS else None))
+                    expect = None
+                else:
+                    head = _head(s, wa, wb)
+                    if not head.startswith("-"):
+                        break
+                    name, eq, _ = head.partition("=")
+                    if eq:
+                        opts.append((name, _head(s, wa, wb, _VALUE_CAP).partition("=")[2]
+                                     if name in _CONFIG_OPTS else None))
+                    elif head in GIT_GLOBAL_WITH_ARG:
+                        expect = head
+                    else:
+                        opts.append((head, None))
+                j += 1
+            if j >= n or toks[j][0] != "w":
+                parts.append("git")          # no subcommand
+                k = j
+                continue
+            _, sa, sb = toks[j]
+            if _is_git_word(s, sa, sb):      # `git --no-pager git push`: the next git
+                k = j
+                continue
+            name = _head(s, sa, sb)
+            sub = name
+            for opt, val in opts:
+                if val is None:
+                    continue
+                key, _, value = val.partition("=")
+                key = key.lower()
+                if opt == "-c":
+                    if key.startswith("alias."):
+                        if value.startswith("!"):
+                            lines.append(value[1:])
+                        elif key[6:] == name.lower():
+                            sub = value
+                    elif name.lower() == "push" and re.match(r"remote\..+\.push$", key):
+                        lines.append("git push " + value)
+                    elif name.lower() == "push" and re.match(r"remote\..+\.mirror$", key) \
+                            and value.lower() in _TRUE:
+                        lines.append("git push --mirror")
+                elif key == "alias." + name.lower() or (
+                        name.lower() == "push" and re.match(r"remote\..+\.(push|mirror)$", key)):
+                    lines.append("git config-env-alias")
+            parts.append("git " + sub)
+            k = j + 1
+        if parts:
+            lines.append(" ".join(parts))
+    return lines
 
 
 def _git_subcommand(args):
     """(subcommand, executes) from git's arguments after `git` (already shell-split):
     global options and their values are skipped. `executes` is True when an option in
-    GIT_GLOBAL_EXECUTES is present."""
+    GIT_GLOBAL_EXECUTES is present (a `-c` of a GIT_INERT_CONFIG key excepted)."""
     executes = False
     i = 0
     while i < len(args):
         a = args[i]
         if not a.startswith("-"):
             return a, executes
-        if a in GIT_GLOBAL_EXECUTES or a.split("=", 1)[0] in GIT_GLOBAL_EXECUTES:
-            executes = True
+        name = a.split("=", 1)[0]
+        if name in GIT_GLOBAL_EXECUTES:
+            value = args[i + 1] if a == "-c" and i + 1 < len(args) else ""
+            if value.split("=", 1)[0].lower() not in GIT_INERT_CONFIG:
+                executes = True
         i += 2 if a in GIT_GLOBAL_WITH_ARG else 1
     return "", executes
+
+
+_GIT_SEGMENT = re.compile(r"[^\n|;&]+")
+_GIT_RULES = [(re.compile(r"\bgit\s+(?:%s)\b" % sub, re.IGNORECASE),
+               re.compile(tail, re.IGNORECASE), desc)
+              for sub, tail, desc in GIT_DESTRUCTIVE]
+
+
+def _git_hits(text):
+    """GIT_DESTRUCTIVE descriptions that match `text`. Each rule is tried once per
+    segment, at the segment's FIRST `git <subcommand>`: its tail reaches the end of the
+    segment, so a later start cannot match where the first one does not. Searching from
+    every start (plain re.search) cost O(n^2) on one long segment."""
+    hits = []
+    for seg in _GIT_SEGMENT.finditer(text):
+        a, b = seg.span()
+        for head, tail, desc in _GIT_RULES:
+            m = head.search(text, a, b)
+            if m and desc not in hits and tail.match(text, m.end(), b):
+                hits.append(desc)
+    return hits
+
 
 # Indiscriminate staging. NOT destructive -- nothing is lost -- so it is kept
 # out of DESTRUCTIVE, which speaks the language of irreversibility and would
@@ -920,7 +1099,7 @@ def main():
     # original unmasked text on purpose.
     masked = _mask_quotes(cmd)
     if INDISCRIMINATE_STAGING.search(masked) or \
-            INDISCRIMINATE_STAGING.search(_without_git_globals(masked)):
+            INDISCRIMINATE_STAGING.search("\n".join(_git_invocations(masked))):
         ask(
             "STOP — indiscriminate staging.\n\n"
             f"Command: {cmd.strip()[:300]}\n\n"
@@ -942,11 +1121,11 @@ def main():
     if command_is_read_only(cmd):
         fail_open()
 
-    # The original text, and the text with git's global options removed.
-    texts = (cmd, _without_git_globals(cmd))
     local_hits = [desc for pat, desc in DESTRUCTIVE
-                  if any(re.search(pat, t, re.IGNORECASE) for t in texts)]
+                  if re.search(pat, cmd, re.IGNORECASE)]
     local_hits += _rm_flag_hits(cmd)
+    # git: the original text, and each git call with its global options removed.
+    local_hits += _git_hits(cmd + "\n" + "\n".join(_git_invocations(cmd)))
 
     # Cloud-side hits are tracked separately: the scratchpad path exemption below
     # must NOT apply to them. A command whose only absolute paths are scratch can
@@ -959,7 +1138,7 @@ def main():
 
     # A force-push's target is the remote, which a scratch path does not make scratch.
     if local_hits and not cloud_hits and GIT_FORCE_PUSH not in local_hits \
-            and targets_are_all_safe(cmd):
+            and GIT_CONFIG_ENV not in local_hits and targets_are_all_safe(cmd):
         fail_open()  # scratchpad / OS temp only, and nothing cloud-side
 
     hits = sorted(set(local_hits + cloud_hits))

@@ -12,17 +12,25 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   refused (found in the 4.6 smoke run; only Claude Code's own approval prompt stopped it).
   The force-push, `reset --hard`, `clean`, `branch -D`, `tag -d`, `filter-branch`/
   `filter-repo` and wildcard-staging checks now also match with `-C <path>`, `-c <k=v>`,
-  `--git-dir`, `--work-tree`, `--namespace` (with `=` or a separate value), `--no-pager`,
-  `--bare` and other global options in between, with quoted or escaped paths, a
-  backslash-newline, `/usr/bin/git` and an `env` or assignment prefix. The guard removes
-  the global options in a single linear scan and matches the result as well as the
-  original command; the patterns themselves are unchanged in form.
+  `--git-dir`, `--work-tree`, `--namespace`, `--shallow-file` (with `=` or a separate
+  value), `--no-pager`, `--bare` and other global options in between. Values may be
+  quoted or escaped, or nested `$( )`, `${ }` or backticks. A backslash-newline or `$IFS`
+  counts as a blank. `/usr/bin/git`, `"git"`, `\git`, an `env` or assignment prefix,
+  and a git call inside a quoted command (`ssh host 'git -C ...'`, `sh -c "..."`) are read
+  too. The guard reads the command once, layer by layer, without recursion, and matches
+  each git call with its global options removed as well as the original text. Each git
+  rule is tried once per segment, so a long command costs linear time; before, the
+  force-push pattern alone was quadratic.
+- **`-c` values that define what runs are read.** An alias (`-c alias.x='push --force' x`)
+  is read as the command it stands for, and a `!cmd` alias as that command. For a push,
+  a remote's `push` refspec (`+...`) and `mirror` settings are read too. An alias or push
+  setting from `--config-env`, which the guard cannot read, is refused.
 - **The read-only exemption finds the real subcommand.** It took the first word not
   starting with `-`, so `git -C status push --force` was exempt as `status`. Global
   options are now skipped with their values. A git command carrying `-c`, `--config-env`
-  or `--exec-path` is never exempt (`-c core.pager=<cmd> log` runs a program), so
-  `git -c user.name=x commit -m "...rm -rf..."` is now gated while the same commit with
-  `-C` is not.
+  or `--exec-path` is never exempt (`-c core.pager=<cmd> log` runs a program). A `-c`
+  of `user.name` or `user.email` is the exception, so the usual
+  `git -c user.name=x -c user.email=y commit -m "..."` stays exempt.
 - **A force-push is no longer let through because its local paths are scratch.** The
   scratch-path exemption skipped `git -C /private/tmp/claude-*/clone push --force`; the
   remote is not scratch. The other scratch exemptions are unchanged.
@@ -31,7 +39,8 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   `--force-with-lease` stays allowed, and so does `--force-if-includes` (a no-op without
   the lease).
 - **Flags in any order:** `git reset -q --hard`, `git branch -f -D`, `git branch --delete
-  --force` (and `-d -f`, `-df`, `-d --force`, either order), `git clean -d -f`.
+  --force` (and `-d -f`, `-df`, `-d --force`, either order), `git clean -d -f`, and
+  `git tag --delete` or flags before `-d`.
 - **`git branch -d` is no longer refused.** The checks run case-insensitively, so the
   `-D` pattern also matched `-d`, which deletes only a merged branch. `-D` is now matched
   case-sensitively.

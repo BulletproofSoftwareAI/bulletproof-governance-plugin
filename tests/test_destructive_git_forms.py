@@ -234,15 +234,19 @@ def test_flags_in_any_order_are_read(cmd, desc):
 # The rewrite itself, and its cost
 # ---------------------------------------------------------------------------------------
 @pytest.mark.parametrize("cmd,want", [
-    ("git -C /a push --force", "git push --force"),
-    ('git -C "/a b" --no-pager -c k=v push -f', "git push -f"),
-    ("git --git-dir=/x --work-tree /y reset --hard", "git reset --hard"),
-    ('git -C x "push" -f', "git push -f"),
-    ("git push --force", "git push --force"),
-    ("echo no git here", "echo no git here"),
+    ("git -C /a push --force", ["git push --force"]),
+    ('git -C "/a b" --no-pager -c k=v push -f', ["git push -f", "/a b"]),
+    ("git --git-dir=/x --work-tree /y reset --hard", ["git reset --hard"]),
+    ('git -C x "push" -f', ["git push -f", "push"]),
+    ("git push --force", ["git push --force"]),
+    ("echo no git here", ["echo no git here"]),
+    ("git -C a status && git -C b push -f", ["git status & & git push -f"]),
+    ("git -c alias.p='push --force' p origin", ["git push --force origin", "push --force"]),
+    ("git --no-pager git --no-pager push -f", ["git push -f"]),
+    ("ssh h 'git -C /r push -f'", ["ssh h 'git -C /r push -f'", "git push -f"]),
 ])
-def test_without_git_globals(cmd, want):
-    assert G._without_git_globals(cmd).split("\n")[0] == want
+def test_git_invocations(cmd, want):
+    assert G._git_invocations(cmd) == want
 
 
 @pytest.mark.parametrize("args,want", [
@@ -253,24 +257,41 @@ def test_without_git_globals(cmd, want):
     (["--config-env=a=B", "log"], ("log", True)),
     (["--exec-path=/x", "log"], ("log", True)),
     (["-C"], ("", False)),
+    (["-c", "user.name=x", "-c", "user.email=y", "commit"], ("commit", False)),
+    (["--shallow-file", "log", "push"], ("push", False)),
 ])
 def test_git_subcommand(args, want):
     assert G._git_subcommand(args) == want
 
 
-@pytest.mark.parametrize("cmd", [
-    "git -C " * 20000,
-    "git -C git " * 20000,
-    'git -C "' * 20000,
-    "git -C '" * 20000,
-    "git -C $(" * 20000,
-    "git -C \\\"" * 20000,
-    "git --no-pager " * 20000 + "push --force",
-])
-def test_long_hostile_commands_are_decided_quickly(cmd):
+HOSTILE = [
+    ("git -C " * 20000, None),
+    ("git -C git " * 20000, None),
+    ('git -C "' * 20000, None),
+    ("git -C '" * 20000, None),
+    ("git -C $(" * 20000, None),
+    ('"$(' * 20000, None),
+    ("git -C \\\"" * 20000, None),
+    ("git reset " * 30000, "allow"),
+    ("git branch " * 30000, "allow"),
+    ("git push " * 30000, "allow"),
+    ("git clean " * 30000, "allow"),
+    ("git --no-pager " * 20000 + "push --force", "deny"),
+    ('"$(' * 5000 + "git -C r push --force origin main", "deny"),
+]
+
+
+@pytest.mark.parametrize("cmd,verdict", HOSTILE, ids=[str(i) for i in range(len(HOSTILE))])
+def test_long_hostile_commands_are_decided_quickly(cmd, verdict):
+    """The guard fails open on an exception and Claude Code lets a timed-out hook through,
+    so both are checked: the readers run without raising, and the verdict comes in time."""
+    G._git_invocations(cmd)
+    G._git_hits(cmd)
     t0 = time.monotonic()
-    decide(cmd)
+    got = decide(cmd)[0]
     assert time.monotonic() - t0 < 10, len(cmd)
+    if verdict:
+        assert got == verdict, cmd[:80]
 
 
 SYSTEM_PY = "/usr/bin/python3"
@@ -287,3 +308,63 @@ def test_the_hook_python_gives_the_same_answers(cmd, verdict):
     """The hooks can run under the macOS system Python (3.9); the guard must give the
     same answers there."""
     assert decide(cmd, python=SYSTEM_PY)[0] == verdict
+
+
+# ---------------------------------------------------------------------------------------
+# Review round 1
+# ---------------------------------------------------------------------------------------
+R1_DENY = [
+    # 1. A newline ends a command: a line ending in the word git is not a git call that
+    #    swallows the next line's git.
+    ("comment line ending in git", "# sync with git\ngit -C /work/r push --force origin main", FORCE),
+    ("git --version, then the push", "git --version\ngit -C r push --force origin main", FORCE),
+    ("comment, then wildcard staging", "# stage with git\ngit -C r add .", "indiscriminate staging"),
+    # 2. Nested $( ) and ${ } with blanks are one word.
+    ("nested $( )", "git -C $(dirname $(pwd)) push --force origin main", FORCE),
+    ("${ } holding a blank", "git -C ${D:-a b} push --force origin main", FORCE),
+    ("quotes inside $( ) inside quotes", 'git -C "$(dirname "a b")" push --force origin main', FORCE),
+    ("stray quote in a heredoc", "cat <<'EOF'\ngit -C it's\nEOF\ngit -C r push --force origin main", FORCE),
+    # 3. -c values that define what runs.
+    ("-c alias", "git -c alias.yolo='push --force' yolo origin main", FORCE),
+    ("-c alias, force flag in the args", "git -c alias.p=push p --force origin main", FORCE),
+    ("-c ! alias", "git -c alias.x='!rm -rf /Users/alice/Code' x", "rm -rf"),
+    ("-c remote push refspec", "git -c remote.origin.push=+HEAD:refs/heads/main push origin", FORCE),
+    ("-c remote mirror", "git -c remote.origin.mirror=true push origin", FORCE),
+    ("--config-env alias", "git --config-env=alias.p=ENVVAR p origin main", "--config-env"),
+    ("--config-env push", "git --config-env remote.origin.push=ENVVAR push origin", "--config-env"),
+    # 4. --shallow-file takes the next word.
+    ("--shallow-file", "git --shallow-file /dev/null push --force origin main", FORCE),
+    ("--shallow-file named log", "git --shallow-file log push --force origin main", FORCE),
+    # 5. Quoted names and $IFS.
+    ("quoted git", '"git" -C r push --force origin main', FORCE),
+    ("backslash git", "\\git -C r push --force origin main", FORCE),
+    ("ANSI-C quoted subcommand", "git -C r $'push' --force origin main", FORCE),
+    ("$IFS blanks", "git${IFS}push${IFS}--force origin main", FORCE),
+    # 7 (part). tag --delete.
+    ("tag --delete", "git -C r tag --delete v1", "delete a git tag"),
+    ("tag flags before -d", "git tag -l -d v1", "delete a git tag"),
+]
+
+
+@pytest.mark.parametrize("name,cmd,desc", R1_DENY, ids=[c[0] for c in R1_DENY])
+def test_review_round_1_bypasses_are_refused(name, cmd, desc):
+    verdict, reason = decide(cmd)
+    assert verdict == "deny" and desc in reason, (cmd, reason)
+
+
+R1_ALLOW = [
+    # 8. user.name / user.email cannot run anything: the commit stays exempt.
+    ("-c user.name/email commit",
+     'git -c user.name=x -c user.email=y commit -m "never git push --force"'),
+    ("-c alias to a safe command", "git -c alias.st=status st"),
+    ("-c remote push refspec without +",
+     "git -c remote.origin.push=HEAD:refs/heads/main push origin"),
+    ("two lines, no force", "git --version\ngit -C r push origin main"),
+    ("tag -a with a message", 'git tag -a v1 -m "release"'),
+]
+
+
+@pytest.mark.parametrize("name,cmd", R1_ALLOW, ids=[c[0] for c in R1_ALLOW])
+def test_review_round_1_controls_still_run(name, cmd):
+    verdict, reason = decide(cmd)
+    assert verdict == "allow", (cmd, reason)
