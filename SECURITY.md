@@ -351,6 +351,47 @@ them root-owned ([docs/HARDENED-MODE.md](docs/HARDENED-MODE.md)). Reports that d
 the session rewriting files its own user owns on a plugin-only install are known
 limitations, not vulnerabilities; reports that defeat the root-owned tier are in scope.
 
+## Known limits of the text guard (0.3.14)
+
+`guards/destructive_action_guard.py` decides on the command TEXT before the shell runs it.
+0.3.14 reads git's global options, quoting, comments and heredocs much as the shell does,
+but it is not a shell, and the third review of 0.3.14 (review round 3) found forms it
+still misreads. Each form below is **allowed by 0.3.14 and was also allowed by 0.3.13**;
+none is a regression. They are accepted for 0.3.14 by the owner's ruling (2026-11-24) and
+are the reason for the release-two redesign below.
+
+| Finding | Example command (allowed) | Why |
+|---|---|---|
+| HIGH: `#` inside `${ }` read as a comment | `echo ${#x}; git -C /work/smoke-clone push --force origin HEAD:main` (also `"${#ITEMS[@]}"`, `true$IFS#; ...`) | the rest of the line is dropped as a comment |
+| HIGH: read-only exemption | `echo ${#x} \'; rm -rf ~/Code; echo \'` (also a quoted heredoc delimiter holding a blank, `<<'E F'`) | the quote masker does not know `\'`, and the shell-faithful view loses the line to the `#` above; both views see only `echo` |
+| MEDIUM: backslash-newline inside a word | `git -C /work/smoke-clone pu\`&#x23CE;`sh --force origin HEAD:main`, `git push --for\`&#x23CE;`ce origin main` | read as a blank; the shell joins the word |
+| MEDIUM: expansion in the subcommand or the git word | `git -C r $NOPE push --force origin main`, `git -C r $(true)push --force origin main`, `${G:-git} -C r push --force origin main` | taken literally |
+| MEDIUM: git as an argument of git | `git submodule foreach git -C . push --force origin HEAD:main` | the inner git is read as an argument |
+| MEDIUM: alias named like git | `git -C r -c alias.x-git='push --force' x-git origin main` | `x-git` is taken for git, and the alias is lost |
+| LOW: quoted `#` | `echo '#'; git -C r pu\`&#x23CE;`sh --force origin main` | the stripped-quotes backstop copy reads the rest as a comment |
+| LOW: depth limit | a git call nested more than 6 quoting layers deep | it is skipped, not refused |
+| LOW: `GIT_CONFIG_*` | `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.p GIT_CONFIG_VALUE_0='push --force' git -C r p origin main` | aliases from the environment are not read (also `g=git; $g -C r push --force`) |
+| LOW: tests | — | the test suite has none of the cases above |
+
+Also not refused (backlog): `git push --delete <ref>` and `git push origin :<ref>` (delete
+a published branch), `git branch -M`/`-C`, aliases or push rules in `.git/config`, the
+`GIT_PAGER=`/`LESSOPEN=` prefixes that keep the read-only exemption, and the egress regex
+in `guards/outbound_surface.py:229`, which needs `git push` straight after `git`.
+
+**What still stands behind the guard.**
+- Claude Code's own permission prompt: in the default permission mode, a push still asks.
+  This is what stopped the 0.3.13 smoke-run force-push.
+- GitHub rulesets on `main`: `non_fast_forward` and `deletion` are enforced on
+  bulletproofsoftware, bulletproof-governance-plugin, bulletproof-memory and
+  bulletproof-marketplace, so a force-push or a delete of `main` is refused by GitHub
+  whatever the guard decides.
+
+**Release-two plan.** A `git` wrapper in the workspace image, ahead of the real git on
+`PATH`, that decides on git's real argv after the shell has expanded it. It refuses
+force-push (`--force`, `-f`, `+refspec`, `--mirror`), `reset --hard`, `clean -f`,
+`branch -D`, `tag -d` and `push --delete`. Reading argv removes the whole class of
+text-reading gaps above; the text guard stays as the first, explanatory layer.
+
 ## Dependency hygiene
 
 Dependencies are monitored weekly via `.github/dependabot.yml`. Known-vulnerable

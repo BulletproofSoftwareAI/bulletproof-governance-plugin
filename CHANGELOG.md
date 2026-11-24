@@ -4,6 +4,76 @@ All notable changes to this plugin. Versions follow semver; the version source i
 `.claude-plugin/plugin.json` (mirrored in `plugin.json`, `.claude-plugin/marketplace.json`
 and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
+## 0.3.14 — 2026-11-24
+
+### Fixed
+- **The destructive-action guard reads git's global options.** Every git check needed the
+  subcommand straight after `git`, so `git -C <dir> push --force origin HEAD:main` was not
+  refused (found in the 4.6 smoke run; only Claude Code's own approval prompt stopped it).
+  The force-push, `reset --hard`, `clean`, `branch -D`, `tag -d`, `filter-branch`/
+  `filter-repo` and wildcard-staging checks now also match with `-C <path>`, `-c <k=v>`,
+  `--git-dir`, `--work-tree`, `--namespace`, `--shallow-file` (with `=` or a separate
+  value), `--no-pager`, `--bare` and other global options in between. Values may be
+  quoted or escaped, or nested `$( )`, `${ }` or backticks. A backslash-newline or `$IFS`
+  counts as a blank. `/usr/bin/git`, `"git"`, `\git`, an `env` or assignment prefix,
+  and a git call inside a quoted command (`ssh host 'git -C ...'`, `sh -c "..."`) are read
+  too. The guard reads the command once, layer by layer, without recursion, and matches
+  each git call with its global options removed as well as the original text. Each git
+  rule is tried once per segment, so a long command costs linear time; before, the
+  force-push pattern alone was quadratic.
+- **`-c` values that define what runs are read.** An alias (`-c alias.x='push --force' x`)
+  is read as the command it stands for, and a `!cmd` alias as that command. For a push,
+  a remote's `push` refspec (`+...`) and `mirror` settings are read too. An alias or push
+  setting from `--config-env`, which the guard cannot read, is refused. Aliases are
+  resolved in a bounded loop (chains, an option as the alias's first word), a `!` alias's
+  command is read like any other command, and `include.path` / `includeIf.*.path` are
+  refused.
+- **The command is read the way the shell reads it.** Inside `'...'` only the closing
+  quote counts; inside `"..."` only escapes, `$( )`, `${ }` and backticks; `#` starts a
+  comment; a heredoc body is not part of its command; `2>&1` is a redirection. Quoted
+  text and heredoc bodies that name git are then read again as commands of their own
+  (`ssh host '...'`, `bash <<EOF`), and so is a copy of the command with every quote,
+  backtick and backslash removed. Quoted or padded flags (`--for''ce`, `-uuu...f`) are
+  read. The read-only exemption also requires every segment, as the shell splits it, to
+  be read-only, so an apostrophe in a comment can no longer hide the next line.
+- **Known new false positives** (from reading quoted text as commands): prose naming a
+  global-option git command in a command that is not exempt (`git tag -a v1 -m "never
+  git -C x push --force"`), and quoted dashes that read as flags once the quotes are
+  gone (`git tag -a v1 -m "fix the -d flag"`).
+- **The read-only exemption finds the real subcommand.** It took the first word not
+  starting with `-`, so `git -C status push --force` was exempt as `status`. Global
+  options are now skipped with their values. A git command carrying `-c`, `--config-env`
+  or `--exec-path` is never exempt (`-c core.pager=<cmd> log` runs a program). A `-c`
+  of `user.name` or `user.email` is the exception, so the usual
+  `git -c user.name=x -c user.email=y commit -m "..."` stays exempt.
+- **A force-push is no longer let through because its local paths are scratch.** The
+  scratch-path exemption skipped `git -C /private/tmp/claude-*/clone push --force`; the
+  remote is not scratch. The other scratch exemptions are unchanged.
+- **More force-push forms:** a refspec with a leading `+` (`+HEAD:main`, `+main`,
+  `+refs/...`), `--mirror`, and a short-flag cluster holding `f` (`-uf`).
+  `--force-with-lease` stays allowed, and so does `--force-if-includes` (a no-op without
+  the lease).
+- **Flags in any order:** `git reset -q --hard`, `git branch -f -D`, `git branch --delete
+  --force` (and `-d -f`, `-df`, `-d --force`, either order), `git clean -d -f`, and
+  `git tag --delete` or flags before `-d`.
+- **`git branch -d` is no longer refused.** The checks run case-insensitively, so the
+  `-D` pattern also matched `-d`, which deletes only a merged branch. `-D` is now matched
+  case-sensitively.
+
+### Known limitations
+- The text guard still misreads some forms (review round 3 of 0.3.14). Each is also
+  allowed by 0.3.13: `#` inside `${ }` read as a comment (`echo ${#x}; git -C r push
+  --force ...`); the read-only exemption with `\'` (`echo ${#x} \'; rm -rf ~/Code; echo
+  \'`) or a quoted heredoc delimiter holding a blank; a backslash-newline inside a word;
+  an expansion in the subcommand or git word (`$NOPE push`, `$(true)push`,
+  `${G:-git}`); `git submodule foreach git -C . push --force`; an alias named like git
+  (`x-git`); a quoted `#` before the line (backstop); git calls nested past 6 quoting
+  layers; `GIT_CONFIG_*` aliases. Also not refused: `git push --delete` /
+  `git push origin :ref`, `git branch -M`/`-C`, `.git/config` aliases. See SECURITY.md,
+  "Known limits of the text guard (0.3.14)": Claude Code's permission prompt and the
+  `main` rulesets still stand behind the guard, and release two moves the git checks to
+  a wrapper that reads git's real argv.
+
 ## 0.3.13 — 2026-11-23
 
 ### Fixed
