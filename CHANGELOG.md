@@ -24,7 +24,22 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 - **`-c` values that define what runs are read.** An alias (`-c alias.x='push --force' x`)
   is read as the command it stands for, and a `!cmd` alias as that command. For a push,
   a remote's `push` refspec (`+...`) and `mirror` settings are read too. An alias or push
-  setting from `--config-env`, which the guard cannot read, is refused.
+  setting from `--config-env`, which the guard cannot read, is refused. Aliases are
+  resolved in a bounded loop (chains, an option as the alias's first word), a `!` alias's
+  command is read like any other command, and `include.path` / `includeIf.*.path` are
+  refused.
+- **The command is read the way the shell reads it.** Inside `'...'` only the closing
+  quote counts; inside `"..."` only escapes, `$( )`, `${ }` and backticks; `#` starts a
+  comment; a heredoc body is not part of its command; `2>&1` is a redirection. Quoted
+  text and heredoc bodies that name git are then read again as commands of their own
+  (`ssh host '...'`, `bash <<EOF`), and so is a copy of the command with every quote,
+  backtick and backslash removed. Quoted or padded flags (`--for''ce`, `-uuu...f`) are
+  read. The read-only exemption also requires every segment, as the shell splits it, to
+  be read-only, so an apostrophe in a comment can no longer hide the next line.
+- **Known new false positives** (from reading quoted text as commands): prose naming a
+  global-option git command in a command that is not exempt (`git tag -a v1 -m "never
+  git -C x push --force"`), and quoted dashes that read as flags once the quotes are
+  gone (`git tag -a v1 -m "fix the -d flag"`).
 - **The read-only exemption finds the real subcommand.** It took the first word not
   starting with `-`, so `git -C status push --force` was exempt as `status`. Global
   options are now skipped with their values. A git command carrying `-c`, `--config-env`

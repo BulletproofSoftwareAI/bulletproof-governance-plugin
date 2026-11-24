@@ -235,18 +235,22 @@ def test_flags_in_any_order_are_read(cmd, desc):
 # ---------------------------------------------------------------------------------------
 @pytest.mark.parametrize("cmd,want", [
     ("git -C /a push --force", ["git push --force"]),
-    ('git -C "/a b" --no-pager -c k=v push -f', ["git push -f", "/a b"]),
+    ('git -C "/a b" --no-pager -c k=v push -f', ["git push -f"]),
     ("git --git-dir=/x --work-tree /y reset --hard", ["git reset --hard"]),
-    ('git -C x "push" -f', ["git push -f", "push"]),
+    ('git -C x "push" -f', ["git push -f"]),
     ("git push --force", ["git push --force"]),
     ("echo no git here", ["echo no git here"]),
     ("git -C a status && git -C b push -f", ["git status & & git push -f"]),
-    ("git -c alias.p='push --force' p origin", ["git push --force origin", "push --force"]),
+    ("git -c alias.p='push --force' p origin", ["git push --force origin"]),
     ("git --no-pager git --no-pager push -f", ["git push -f"]),
-    ("ssh h 'git -C /r push -f'", ["ssh h 'git -C /r push -f'", "git push -f"]),
+    ("ssh h 'git -C /r push -f'", ["git push -f"]),
+    ("echo hi # git -C r push -f", ["echo hi"]),
+    ("git push origin main 2>&1 --force", ["git push origin main 2>_1 --force"]),
 ])
 def test_git_invocations(cmd, want):
-    assert G._git_invocations(cmd) == want
+    """Each expected line is produced (the backstop and rereads may add more)."""
+    got = G._git_invocations(cmd)
+    assert all(w in got for w in want), got
 
 
 @pytest.mark.parametrize("args,want", [
@@ -278,6 +282,11 @@ HOSTILE = [
     ("git clean " * 30000, "allow"),
     ("git --no-pager " * 20000 + "push --force", "deny"),
     ('"$(' * 5000 + "git -C r push --force origin main", "deny"),
+    ("git -c alias.x=!$(" * 20000, None),
+    ("git -c 'alias.x=" + "a" * 5000 + "' " * 50 + "x", None),
+    ("# don't\n" * 20000 + "git -C r push --force origin main", "deny"),
+    # No EOF line: the whole rest is heredoc data, as in the shell, so nothing runs.
+    ("cat <<EOF\n" * 5000 + "git -C r push --force origin main", None),
 ]
 
 
@@ -328,6 +337,9 @@ R1_DENY = [
     ("-c alias", "git -c alias.yolo='push --force' yolo origin main", FORCE),
     ("-c alias, force flag in the args", "git -c alias.p=push p --force origin main", FORCE),
     ("-c ! alias", "git -c alias.x='!rm -rf /Users/alice/Code' x", "rm -rf"),
+    # LOW 7 (round 2): a ! alias holding a git call is read through the alias line, not
+    # the original text (which has no `git push` with --force after it).
+    ("-c ! alias holding git", "git -c alias.x='!git -C /w push --force' x", FORCE),
     ("-c remote push refspec", "git -c remote.origin.push=+HEAD:refs/heads/main push origin", FORCE),
     ("-c remote mirror", "git -c remote.origin.mirror=true push origin", FORCE),
     ("--config-env alias", "git --config-env=alias.p=ENVVAR p origin main", "--config-env"),
@@ -368,3 +380,82 @@ R1_ALLOW = [
 def test_review_round_1_controls_still_run(name, cmd):
     verdict, reason = decide(cmd)
     assert verdict == "allow", (cmd, reason)
+
+
+# ---------------------------------------------------------------------------------------
+# Review round 2 (Marc: round 3, 2026-11-24)
+# ---------------------------------------------------------------------------------------
+R2_DENY = [
+    # HIGH: a quote opened where the shell sees plain text moved the subcommand away.
+    ("comment with an apostrophe",
+     "# don't touch main\ngit -C '/work/smoke-clone' push --force origin HEAD:main", FORCE),
+    ("heredoc body with an apostrophe",
+     "git commit -F - <<'EOF'\nDon't\nEOF\ngit -C '/w' push --force origin main", FORCE),
+    ("backtick inside single quotes", "git -c 'x.y=`' push --force origin main", FORCE),
+    ("paren inside double quotes", 'git -c "x.y=(" push --force origin main', FORCE),
+    ("escaped quote outside quotes", 'git -c x.y=\\" push --force origin main', FORCE),
+    ("escaped quote inside $'...'", "git -c $'x.y=\\'' push --force origin main", FORCE),
+    ("read-only head before a comment",
+     "echo hi # don't\ngit -C r push --force origin main\necho '", FORCE),
+    ("read-only heredoc before the push",
+     "cat <<EOF\ncat don't\nEOF\ngit -C r push --force origin main\necho '", FORCE),
+    ("bash heredoc body", "bash <<'EOF'\ngit -C r push --force origin main\nEOF", FORCE),
+    # MEDIUM: aliases resolved in a loop.
+    ("alias starting with an option", "git -c alias.p='--no-pager push --force' p origin main", FORCE),
+    ("alias chain", "git -c alias.a=b -c alias.b='push --force' a", FORCE),
+    ("! alias with escaped blanks", "git -c alias.x=\\!git\\ -C\\ /w\\ push\\ --force x", FORCE),
+    ("mirror through an alias", "git -c alias.p=push -c remote.origin.mirror=true p origin", FORCE),
+    ("--config-env alias reached by an alias", "git --config-env=alias.q=E -c alias.p=q p", "configuration"),
+    ("alias loop", "git -c alias.a=b -c alias.b=a a", "configuration"),
+    # LOWs.
+    ("tag after a quoted git tag", 'env MSG="old git tag" git -C r tag -d v1', "delete a git tag"),
+    ("tag v1 -d", "git tag v1 -d", "delete a git tag"),
+    ("tag --sort then -d", "git tag --sort=-x -d v1", "delete a git tag"),
+    ("quoted --force", "git -C r push --for''ce origin main", FORCE),
+    ('quoted -f', 'git -C r push -""f origin main', FORCE),
+    ("escaped -f", "git -C r push -\\f origin main", FORCE),
+    ("$9 before the subcommand", "git -C r $9push --force origin main", FORCE),
+    ("-u cluster past the cap", "git -C r push -" + "u" * 80 + "f origin main", FORCE),
+    ("padded subcommand", 'git -C r p' + '""' * 40 + 'ush --force origin main', FORCE),
+    ("2>&1 before --force", "git -C r push origin main 2>&1 --force", FORCE),
+    ("include.path", "git -c include.path=/tmp/x push origin main", "configuration"),
+    ("includeIf path", "git -c includeIf.onbranch:main.path=/tmp/x push origin main", "configuration"),
+    ("remote named git", "git -C r push git --force", FORCE),
+]
+
+
+@pytest.mark.parametrize("name,cmd,desc", R2_DENY, ids=[c[0] for c in R2_DENY])
+def test_review_round_2_bypasses_are_refused(name, cmd, desc):
+    verdict, reason = decide(cmd)
+    assert verdict == "deny" and desc in reason, (cmd, reason)
+
+
+R2_ALLOW = [
+    ("comment naming a force push", "git status  # then git -C r push --force"),
+    ("heredoc to cat naming a push", "cat > notes.md <<'EOF'\nrun git push origin main\nEOF"),
+    ("apostrophe in a commit message", 'git -C r commit -m "don\'t force"'),
+    ("redirect, plain push", "git -C r push origin main 2>&1 | tail -3"),
+    ("-c user.name commit", 'git -c user.name=x commit -m "git -C r push --force"'),
+]
+
+
+@pytest.mark.parametrize("name,cmd", R2_ALLOW, ids=[c[0] for c in R2_ALLOW])
+def test_review_round_2_controls_still_run(name, cmd):
+    verdict, reason = decide(cmd)
+    assert verdict == "allow", (cmd, reason)
+
+
+# The stripped-quotes backstop (and the rereads) read quoted text as commands, so two
+# kinds of command that ran before are now refused. Pinned here so a change is seen.
+BACKSTOP_FALSE_POSITIVES = [
+    # 1. Prose naming a global-option git command, in a command that is not exempt.
+    ("prose in a tag message", 'git tag -a v1 -m "never git -C x push --force"'),
+    # 2. Quoted text whose dashes read as flags once the quotes are gone.
+    ("a -d inside a tag message", 'git tag -a v1 -m "fix the -d flag"'),
+]
+
+
+@pytest.mark.parametrize("name,cmd", BACKSTOP_FALSE_POSITIVES,
+                         ids=[c[0] for c in BACKSTOP_FALSE_POSITIVES])
+def test_backstop_false_positives_are_known(name, cmd):
+    assert decide(cmd)[0] == "deny", cmd

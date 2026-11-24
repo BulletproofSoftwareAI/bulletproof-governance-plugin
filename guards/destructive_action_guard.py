@@ -54,6 +54,7 @@ OVERRIDE
   added reflexively without the assistant noticing it is asserting consent.
 """
 
+import bisect
 import json
 import os
 import re
@@ -278,8 +279,9 @@ DESTRUCTIVE = [
 #: case-sensitively (the rules run with IGNORECASE, and -d only deletes a merged branch),
 #: as is a delete flag with a force flag in either order; a dash after `=` is an option's
 #: value (--sort=-refname), not a flag.
-GIT_CONFIG_ENV = ("a git alias or push setting taken from an environment variable "
-                  "(--config-env), which the guard cannot read")
+GIT_CONFIG_ENV = ("git configuration the guard cannot read decides what this git command "
+                  "runs (--config-env, include.path, an alias chain, or input too large "
+                  "to read)")
 GIT_DESTRUCTIVE = [
     ("push",
      r"[^\n|;&]*(?:(?<![\w-])--force(?![\w-])|(?<![\w-])-[a-zA-Z]*f[a-zA-Z]*(?![\w-])"
@@ -294,7 +296,7 @@ GIT_DESTRUCTIVE = [
      r"|(?=[^\n|;&]*(?<![\w=-])(?:-[a-zA-Z]*d|--delete\b))"
      r"(?=[^\n|;&]*(?<![\w=-])(?:-[a-zA-Z]*f|--force\b)))",
      "force-delete a git branch"),
-    ("tag", r"\s+(?:--?[a-zA-Z][\w-]*\s+)*(?:-[a-zA-Z]*d\b|--delete\b)",
+    ("tag", r"[^\n|;&]*(?<![\w=-])(?:-[a-zA-Z]*d\b|--delete\b)",
      "delete a git tag"),
     ("filter-branch|filter-repo", r"", "git history rewrite"),
     ("config-env-alias", r"", GIT_CONFIG_ENV),
@@ -393,215 +395,430 @@ GIT_GLOBAL_EXECUTES = frozenset({"-c", "--config-env", "--exec-path"})
 GIT_INERT_CONFIG = frozenset({"user.name", "user.email"})
 
 _SHELL_BLANK = " \t\r"
-_SHELL_OP = ";|&\n"
 _IFS = re.compile(r"\$IFS\b|\$\{IFS\}")
-_UNQUOTE = re.compile(r"""\$(?=['"])|["'\\]""")
 _GIT_WORD = re.compile(r"""(?:^|[^\w])git$""", re.IGNORECASE)
 _TRUE = frozenset({"", "true", "yes", "on", "1"})
+_DQ_SPECIAL = re.compile(r'[\\"$`]')
+_ANSI_SPECIAL = re.compile(r"[\\']")
+_HEREDOC_END = re.compile(r"[\s;|&<>()]")
+_UNQUOTE_RE = re.compile(r"""\\(.)|\$(?=['"])|["']""", re.S)
+_EMPTY_PARAM = re.compile(r"\$\{\w*\}|\$[0-9*@#?!$-]")
+_FLATTEN = re.compile(r"""["'`\\]""")
+_DQ_UNESCAPE = re.compile(r'\\([\\"$`])')
+_GIT_TEXT = re.compile("git", re.IGNORECASE)
+_BLANKS = re.compile(r"[\s&;|]")  # in a word, these are not separators
 
 
-def _shell_layers(s):
-    """Split `s` into words, layer by layer, in one pass and without recursion.
+_DROP_QUOTES = str.maketrans("", "", "\"'")
 
-    A layer is the top level, or the inside of a quote, $( ), ${ }, ( ) or backticks. The
-    inside of a quote is read as a command too, because it often is one (ssh host 'git
-    ...', sh -c "git ..."), with \\" as a quote of the layer below. $( ), ( ), ${ } and
-    backticks start a new quoting context, as in the shell: a quote closes the nearest
-    open quote of its kind only within the current context (closing any quotes opened
-    inside it), and ) } or a backtick close only their own layer. An opener with no
-    closer leaves its layer open; every layer is still read. Returns one list per layer
-    of (kind, start, end), kind "w" for a word and "op" for ; | & or a newline. A
-    backslash-newline and $IFS are blanks."""
+
+def _unquote(text):
+    """`text` with shell quoting removed (\\x -> x, quotes and $'/$" dropped)."""
+    if "\\" not in text:       # the common case, without a Python call per quote
+        return text.replace("$'", "'").replace('$"', '"').translate(_DROP_QUOTES)
+    return _UNQUOTE_RE.sub(lambda m: m.group(1) or "", text)
+
+
+def _shell_parse(s):
+    """Read `s` as the shell does, in one pass and without recursion.
+
+    Returns (layers, rereads). `layers` has one token list per COMMAND context (the top
+    level, $( ), ( ), ${ } and backticks); a token is (kind, start, end, nested): kind
+    "w" for a word, "op" for ; | & or a newline; `nested` is True when a command context
+    opens inside the word. `rereads` lists (start, end, kind) spans that may hold a
+    command of their own: quoted text (kind "'" or '"') and heredoc bodies ("<<").
+
+    Shell rules: inside '...' only the closing ' counts; inside "..." only \\ escapes,
+    $( ), ${ } and backticks; $'...' reads \\-escapes. A # at the start of a word starts
+    a comment that runs to the end of the line. A heredoc body is not read as part of
+    the command it follows. In `2>&1`, `>&2` and `&>f` the & is a redirection, not a
+    separator. A backslash-newline and $IFS are blanks."""
     layers = [[]]
-    # [layer, closer, start of its current word, context]; the context is the stack index
-    # of the innermost $( ) / ( ) / ${ } / backtick layer (0 for the top level).
-    stack = [[0, None, None, 0]]
-    open_quotes = {}                 # (context, quote) -> how many are open
+    rereads = []
+    # A frame is [kind, layer, word_start, nested, start]. Command frames: kind "top",
+    # ")", "}" or "`" (the closer); quote frames: "'", '"' or "$'".
+    stack = [["top", 0, None, False, 0]]
+    cmd_frames = [0]                 # indexes into `stack` of the command frames
+    pending = []                     # heredocs waiting for the next newline: (delim, dash)
+    i, n = 0, len(s)
+
+    def cmd():
+        return stack[cmd_frames[-1]]
 
     def word_here(at):
-        top = stack[-1]
-        if top[2] is None:
-            top[2] = at
+        f = cmd()
+        if f[2] is None:
+            f[2] = at
+            f[3] = False
 
     def end_word(at):
-        top = stack[-1]
-        if top[2] is not None:
-            layers[top[0]].append(("w", top[2], at))
-            top[2] = None
+        f = cmd()
+        if f[2] is not None:
+            layers[f[1]].append(("w", f[2], at, f[3]))
+            f[2] = None
 
-    def push(closer, at, width, command):
+    def op(at):
+        end_word(at)
+        layers[cmd()[1]].append(("op", at, at + 1, False))
+
+    def push_cmd(closer, at, width):
         word_here(at)
+        cmd()[3] = True
         layers.append([])
-        ctx = len(stack) if command else stack[-1][3]
-        stack.append([len(layers) - 1, closer, None, ctx])
-        if not command:
-            open_quotes[(ctx, closer)] = open_quotes.get((ctx, closer), 0) + 1
+        stack.append([closer, len(layers) - 1, None, False, at + width])
+        cmd_frames.append(len(stack) - 1)
         return at + width
 
-    def pop_to(closer, at, width):
-        while True:
-            end_word(at)
-            frame = stack.pop()
-            if frame[1] in ('"', "'", '\\"'):
-                open_quotes[(frame[3], frame[1])] -= 1
-            if frame[1] == closer:
-                break
+    def pop_cmd(at):
+        end_word(at)
+        stack.pop()
+        cmd_frames.pop()
+
+    def push_quote(kind, at, width):
         word_here(at)
+        stack.append([kind, None, None, False, at + width])
         return at + width
 
-    def quote(q, at, width):
-        if open_quotes.get((stack[-1][3], q)):
-            return pop_to(q, at, width)
-        return push(q, at, width, False)
+    def pop_quote(end):
+        f = stack.pop()
+        rereads.append((f[4], end, '"' if f[0] == '"' else "'"))
 
-    i, n = 0, len(s)
+    def heredoc_bodies(at):
+        # `at` is the newline that ends the line holding the << operators.
+        pos = at + 1
+        for delim, dash in pending:
+            m = re.compile(r"(?m)^" + ("\t*" if dash else "") + re.escape(delim) + r"$") \
+                .search(s, pos)
+            end = m.start() if m else n
+            rereads.append((pos, end, "<<"))
+            pos = m.end() if m else n
+        del pending[:]
+        return pos
+
     while i < n:
+        kind = stack[-1][0]
+        if kind == "'":
+            k = s.find("'", i)
+            if k < 0:
+                i = n
+                break
+            pop_quote(k)
+            i = k + 1
+            continue
+        if kind == "$'":
+            m = _ANSI_SPECIAL.search(s, i)
+            while m and m.group() == "\\":
+                m = _ANSI_SPECIAL.search(s, m.end() + 1)
+            if not m:
+                i = n
+                break
+            pop_quote(m.start())
+            i = m.end()
+            continue
+        if kind == '"':
+            m = _DQ_SPECIAL.search(s, i)
+            if not m:
+                i = n
+                break
+            j = m.start()
+            c = s[j]
+            if c == "\\":
+                i = j + 2
+            elif c == '"':
+                pop_quote(j)
+                i = j + 1
+            elif c == "`":
+                i = push_cmd("`", j, 1)
+            elif s.startswith("$(", j):
+                i = push_cmd(")", j, 2)
+            elif s.startswith("${", j):
+                i = push_cmd("}", j, 2)
+            else:
+                i = j + 1
+            continue
+        # A command context.
         c = s[i]
-        literal = stack[-1][1] == "'"          # inside '...': no escapes, no $ forms
-        if c == "\\" and not literal:
+        if c == "\\":
             if s.startswith("\\\n", i):
                 end_word(i)
-                i += 2
-            elif s.startswith('\\"', i):
-                i = quote('\\"', i, 2)
             else:
                 word_here(i)
-                i += 2
-            continue
-        if not literal and c == "$" and _IFS.match(s, i):
+            i += 2
+        elif c in _SHELL_BLANK:
+            end_word(i)
+            i += 1
+        elif c == "\n":
+            op(i)
+            i = heredoc_bodies(i) if pending else i + 1
+        elif c in ";|":
+            op(i)
+            i += 1
+        elif c == "&":
+            if (i > 0 and s[i - 1] in "<>") or s.startswith("&>", i):
+                word_here(i)
+            else:
+                op(i)
+            i += 1
+        elif c == "#" and cmd()[2] is None:
+            k = s.find("\n", i)
+            i = n if k < 0 else k
+        elif c == "'":
+            i = push_quote("'", i, 1)
+        elif c == '"':
+            i = push_quote('"', i, 1)
+        elif s.startswith("$'", i):
+            i = push_quote("$'", i, 2)
+        elif c == "$" and _IFS.match(s, i):
             end_word(i)
             i = _IFS.match(s, i).end()
-            continue
-        if c in _SHELL_BLANK:
-            end_word(i)
-            i += 1
-        elif c in _SHELL_OP:
-            end_word(i)
-            layers[stack[-1][0]].append(("op", i, i + 1))
-            i += 1
-        elif c in "\"'":
-            i = quote(c, i, 1)
-        elif c in ")}`" and stack[-1][1] == c:
-            i = pop_to(c, i, 1)
+        elif s.startswith("$(", i):
+            i = push_cmd(")", i, 2)
+        elif s.startswith("${", i):
+            i = push_cmd("}", i, 2)
         elif c == "`":
-            i = push("`", i, 1, True)
-        elif not literal and s.startswith("$(", i):
-            i = push(")", i, 2, True)
-        elif not literal and s.startswith("${", i):
-            i = push("}", i, 2, True)
-        elif not literal and s.startswith("$'", i):
-            i = quote("'", i, 2)
-        elif c == "(" and not literal:
-            i = push(")", i, 1, True)
+            if kind == "`":
+                pop_cmd(i)
+                word_here(i)
+                i += 1
+            else:
+                i = push_cmd("`", i, 1)
+        elif c == "(":
+            i = push_cmd(")", i, 1)
+        elif c in ")}" and kind == c:
+            pop_cmd(i)
+            word_here(i)
+            i += 1
+        elif s.startswith("<<", i) and not s.startswith("<<<", i):
+            j = i + 2
+            dash = s.startswith("-", j)
+            j += dash
+            while j < n and s[j] in _SHELL_BLANK:
+                j += 1
+            m = _HEREDOC_END.search(s, j)
+            delim = _unquote(s[j:m.start() if m else n])
+            if delim:
+                pending.append((delim, dash))
+            word_here(i)
+            i += 2
         else:
             word_here(i)
             i += 1
-    while stack:
-        end_word(n)
-        stack.pop()
-    return layers
+    # Unclosed: quotes still open are reread to the end; command words end at n.
+    while len(stack) > 1:
+        if stack[-1][0] in ("'", '"', "$'"):
+            pop_quote(n)
+        else:
+            pop_cmd(n)
+    end_word(n)
+    return layers, rereads
 
 
-def _unquoted(word):
-    return _UNQUOTE.sub("", word)
-
-
-#: A word longer than this is cut to its first _WORD_CAP characters in the rewritten
-#: text (its start, where a +, --force or -f would be, is kept). Nested layers make
-#: words overlap, so copying each in full could cost O(n^2).
+#: A word longer than this is cut in the rewritten text (a short-flag cluster is kept
+#: as its set of letters, so -uuu...f still shows its f).
 _WORD_CAP = 64
-#: The most of a -c / --config-env value that is read.
+#: How much of a word holding a nested command context is read (such words overlap).
+_NESTED_CAP = 96
+#: The most of one -c / --config-env value that is read.
 _VALUE_CAP = 4096
 _CONFIG_OPTS = ("-c", "--config-env")
+_MAX_DEPTH = 6
+#: The line refused when the guard cannot read what a git command will run.
+_UNREADABLE = "git config-env-alias"
 
 
-def _is_git_word(s, a, b):
-    # Only the end of the word matters (/usr/bin/git, "git", \git), so only the end is read.
-    return bool(_GIT_WORD.search(_unquoted(s[max(a, b - 16):b])))
+def _word_text(s, tok):
+    _, a, b, nested = tok
+    w = _EMPTY_PARAM.sub("", _unquote(s[a:min(b, a + _NESTED_CAP)] if nested else s[a:b]))
+    if len(w) > _WORD_CAP:
+        if not nested and re.match(r"-[A-Za-z]+$", w):
+            return "-" + "".join(sorted(set(w[1:])))
+        return w[:_WORD_CAP]
+    return w
 
 
-def _head(s, a, b, cap=_WORD_CAP):
-    return _unquoted(s[a:min(b, a + cap)])
+def _is_git_word(s, tok):
+    _, a, b, _n = tok
+    return bool(_GIT_WORD.search(_unquote(s[max(a, b - 16):b])))
 
 
-def _git_invocations(s):
-    """Each quoting layer of `s` (see _shell_layers) as one line of text in which every
-    git call has its global options removed and its subcommand unquoted:
-    `git -C "/a b" --no-pager push --force` reads `git push --force`. Words are joined by
-    single blanks and cut to _WORD_CAP characters.
+def _shell_words(text):
+    try:
+        return shlex.split(text)
+    except ValueError:
+        return text.split()
 
-    A `-c` value that defines what runs is spelled out: an alias names the command it
-    stands for (`-c alias.p='push --force' p` reads `git push --force`; a `!cmd` alias
-    adds the command as a line), and for a push a remote's push refspec or mirror setting
-    is added as a line. An alias or push setting from --config-env, which the guard
-    cannot read, adds the line `git config-env-alias` (refused). Linear in len(s)."""
+
+def _skip_globals(words):
+    """Index of the subcommand in `words` (git's arguments after `git`), or None."""
+    i = 0
+    while i < len(words):
+        if not words[i].startswith("-"):
+            return i
+        i += 2 if words[i] in GIT_GLOBAL_WITH_ARG else 1
+    return None
+
+
+def _git_invocations(s, reread=True, shell_out=None):
+    """Lines in which every git call in `s` reads `git <subcommand> <arguments>`, with
+    git's global options removed and the words unquoted: `git -C "/a b" --no-pager push
+    --force` reads `git push --force`. One line per command context.
+
+    With `reread`, the quoted text and heredoc bodies of `s` are read again as commands
+    of their own (ssh host 'git ...', sh -c "git ...", bash <<EOF), through a bounded
+    worklist; and so is a copy of `s` with every quote, backtick and backslash removed,
+    as a backstop for any quoting the reader gets wrong.
+
+    -c values that decide what runs are read: aliases are resolved (up to 8 steps, an
+    option first in an alias included); a `!` alias's command is read as a command
+    (and added to `shell_out`, a list, when given); for a push, a remote's push refspec
+    and mirror settings are added. include.path, includeIf.*.path and --config-env of
+    an alias, push or include key cannot be read, so they give the refused line
+    _UNREADABLE, as does input that would take more than a linear amount of work."""
     lines = []
-    for toks in _shell_layers(s):
-        parts, k, n = [], 0, len(toks)
-        while k < n:
-            kind, a, b = toks[k]
-            if kind == "op":
-                parts.append(s[a])
-                k += 1
-                continue
-            if not _is_git_word(s, a, b):
-                parts.append(s[a:min(b, a + _WORD_CAP)])
-                k += 1
-                continue
-            opts, expect, j = [], None, k + 1
-            while j < n and toks[j][0] == "w":
-                _, wa, wb = toks[j]
-                if expect is not None:
-                    opts.append((expect, _head(s, wa, wb, _VALUE_CAP)
-                                 if expect in _CONFIG_OPTS else None))
-                    expect = None
-                else:
-                    head = _head(s, wa, wb)
-                    if not head.startswith("-"):
-                        break
-                    name, eq, _ = head.partition("=")
-                    if eq:
-                        opts.append((name, _head(s, wa, wb, _VALUE_CAP).partition("=")[2]
-                                     if name in _CONFIG_OPTS else None))
-                    elif head in GIT_GLOBAL_WITH_ARG:
-                        expect = head
-                    else:
-                        opts.append((head, None))
-                j += 1
-            if j >= n or toks[j][0] != "w":
-                parts.append("git")          # no subcommand
-                k = j
-                continue
-            _, sa, sb = toks[j]
-            if _is_git_word(s, sa, sb):      # `git --no-pager git push`: the next git
-                k = j
-                continue
-            name = _head(s, sa, sb)
-            sub = name
-            for opt, val in opts:
-                if val is None:
+    budget = 8 * len(s) + (1 << 20)
+    value_budget = 4 * len(s) + 65536
+    work = [(s, 0)]
+    if reread:
+        flat = _FLATTEN.sub("", s.replace("\\\n", " "))
+        if flat != s:
+            work.append((flat, _MAX_DEPTH))
+    while work:
+        text, depth = work.pop()
+        layers, rereads = _shell_parse(text)
+        if reread and depth < _MAX_DEPTH and rereads:
+            # Unclosed quotes overlap, so a span is copied only if it holds "git" (found
+            # by bisecting one list of positions), and each copy is charged to the budget.
+            git_at = [m.start() for m in _GIT_TEXT.finditer(text)]
+            for a, b, kind in rereads:
+                x = bisect.bisect_left(git_at, a)
+                if x >= len(git_at) or git_at[x] > b - 3:
                     continue
-                key, _, value = val.partition("=")
-                key = key.lower()
-                if opt == "-c":
-                    if key.startswith("alias."):
-                        if value.startswith("!"):
-                            lines.append(value[1:])
-                        elif key[6:] == name.lower():
-                            sub = value
-                    elif name.lower() == "push" and re.match(r"remote\..+\.push$", key):
-                        lines.append("git push " + value)
-                    elif name.lower() == "push" and re.match(r"remote\..+\.mirror$", key) \
-                            and value.lower() in _TRUE:
+                budget -= b - a
+                if budget < 0:
+                    lines.append(_UNREADABLE)
+                    return lines
+                part = text[a:b]
+                work.append((_DQ_UNESCAPE.sub(r"\1", part) if kind == '"' else part,
+                             depth + 1))
+        for toks in layers:
+            # in_call: a git call is under way in this segment, so a later word `git` is
+            # one of its arguments (a remote named git), not a new call.
+            parts, k, n, in_call = [], 0, len(toks), False
+            while k < n:
+                tok = toks[k]
+                if tok[0] == "op":
+                    parts.append(text[tok[1]])
+                    in_call = False
+                    k += 1
+                    continue
+                if in_call or not _is_git_word(text, tok):
+                    parts.append(_BLANKS.sub("_", _word_text(text, tok)))
+                    k += 1
+                    continue
+                opts, expect, j = [], None, k + 1
+                while j < n and toks[j][0] == "w":
+                    t = toks[j]
+                    if expect is not None:
+                        val = None
+                        if expect in _CONFIG_OPTS:
+                            value_budget -= min(t[2] - t[1], _VALUE_CAP)
+                            val = _unquote(text[t[1]:min(t[2], t[1] + _VALUE_CAP)])
+                        opts.append((expect, val))
+                        expect = None
+                    else:
+                        head = _word_text(text, t)
+                        if not head.startswith("-"):
+                            break
+                        name, eq, _ = head.partition("=")
+                        if eq:
+                            val = None
+                            if name in _CONFIG_OPTS:
+                                value_budget -= min(t[2] - t[1], _VALUE_CAP)
+                                val = _unquote(text[t[1]:min(t[2], t[1] + _VALUE_CAP)]
+                                               ).partition("=")[2]
+                            opts.append((name, val))
+                        elif head in GIT_GLOBAL_WITH_ARG:
+                            expect = head
+                        else:
+                            opts.append((head, None))
+                    j += 1
+                if value_budget < 0:
+                    lines.append(_UNREADABLE)
+                    return lines
+                if j >= n or toks[j][0] != "w":
+                    parts.append("git")
+                    k = j
+                    continue
+                if _is_git_word(text, toks[j]):     # `git --no-pager git push`
+                    k = j
+                    continue
+                aliases, push_values, mirror, unreadable = {}, [], False, False
+                for opt, val in opts:
+                    if val is None:
+                        continue
+                    key, _, value = val.partition("=")
+                    key = key.lower()
+                    if opt == "--config-env":
+                        if key.startswith(("alias.", "include")) or \
+                                re.match(r"remote\..+\.(push|mirror)$", key):
+                            unreadable = True
+                    elif key.startswith("alias."):
+                        aliases[key[6:]] = value
+                    elif key == "include.path" or re.match(r"includeif\..*\.path$", key):
+                        unreadable = True
+                    elif re.match(r"remote\..+\.push$", key):
+                        push_values.append(value)
+                    elif re.match(r"remote\..+\.mirror$", key) and value.lower() in _TRUE:
+                        mirror = True
+                sub = _word_text(text, toks[j])
+                extra = []
+                for _step in range(8):
+                    value = aliases.get(sub.lower())
+                    if value is None:
+                        break
+                    if value.startswith("!"):
+                        work.append((value[1:], depth + 1))
+                        if shell_out is not None:
+                            shell_out.append(value[1:])
+                        break
+                    words = _shell_words(value)
+                    at = _skip_globals(words)
+                    if at is None:
+                        break
+                    sub, extra = words[at], words[at + 1:] + extra
+                else:
+                    unreadable = unreadable or sub.lower() in aliases
+                if unreadable:
+                    lines.append(_UNREADABLE)
+                if sub.lower() == "push":
+                    lines.extend("git push " + v for v in push_values)
+                    if mirror:
                         lines.append("git push --mirror")
-                elif key == "alias." + name.lower() or (
-                        name.lower() == "push" and re.match(r"remote\..+\.(push|mirror)$", key)):
-                    lines.append("git config-env-alias")
-            parts.append("git " + sub)
-            k = j + 1
-        if parts:
-            lines.append(" ".join(parts))
+                parts.append(" ".join(["git", sub] + [_BLANKS.sub("_", w) for w in extra]))
+                in_call = True
+                k = j + 1
+            if parts:
+                lines.append(" ".join(parts))
     return lines
+
+
+def _plain_segments(cmd):
+    """The command's segments as the shell splits them (comments, heredoc bodies and
+    quoting read as the shell reads them), each rebuilt as a string of shell-quoted
+    words for _segment_is_read_only."""
+    layers, _ = _shell_parse(cmd)
+    out = []
+    for toks in layers:
+        words = []
+        for tok in toks + [("op", 0, 0, False)]:
+            if tok[0] == "op":
+                if words:
+                    out.append(" ".join(shlex.quote(w) for w in words))
+                words = []
+            else:
+                _, a, b, nested = tok
+                words.append(_unquote(cmd[a:min(b, a + _NESTED_CAP)] if nested else cmd[a:b]))
+    return out
 
 
 def _git_subcommand(args):
@@ -777,7 +994,12 @@ def command_is_read_only(cmd):
         return False
     if _text_tool_executes(cmd):
         return False
-    return all(_segment_is_read_only(s) for s in _SEGMENT_SPLIT.split(_mask_quotes(cmd)))
+    if not all(_segment_is_read_only(s) for s in _SEGMENT_SPLIT.split(_mask_quotes(cmd))):
+        return False
+    # The quote masker does not know comments or heredoc bodies: an apostrophe in
+    # `# don't` hid the next line inside a masked span. The segments as the shell reads
+    # them must be read-only too.
+    return all(_segment_is_read_only(s) for s in _plain_segments(cmd))
 
 
 def fail_open(reason=""):
@@ -1099,7 +1321,7 @@ def main():
     # original unmasked text on purpose.
     masked = _mask_quotes(cmd)
     if INDISCRIMINATE_STAGING.search(masked) or \
-            INDISCRIMINATE_STAGING.search("\n".join(_git_invocations(masked))):
+            INDISCRIMINATE_STAGING.search("\n".join(_git_invocations(cmd, reread=False))):
         ask(
             "STOP — indiscriminate staging.\n\n"
             f"Command: {cmd.strip()[:300]}\n\n"
@@ -1124,8 +1346,13 @@ def main():
     local_hits = [desc for pat, desc in DESTRUCTIVE
                   if re.search(pat, cmd, re.IGNORECASE)]
     local_hits += _rm_flag_hits(cmd)
-    # git: the original text, and each git call with its global options removed.
-    local_hits += _git_hits(cmd + "\n" + "\n".join(_git_invocations(cmd)))
+    # git: the original text, and each git call with its global options removed. A `!`
+    # alias's command is read by the other matchers too.
+    alias_cmds = []
+    local_hits += _git_hits(cmd + "\n" + "\n".join(_git_invocations(cmd, shell_out=alias_cmds)))
+    for sc in alias_cmds:
+        local_hits += [desc for pat, desc in DESTRUCTIVE if re.search(pat, sc, re.IGNORECASE)]
+        local_hits += _rm_flag_hits(sc)
 
     # Cloud-side hits are tracked separately: the scratchpad path exemption below
     # must NOT apply to them. A command whose only absolute paths are scratch can
