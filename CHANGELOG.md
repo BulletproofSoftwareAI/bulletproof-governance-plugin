@@ -4,6 +4,29 @@ All notable changes to this plugin. Versions follow semver; the version source i
 `.claude-plugin/plugin.json` (mirrored in `plugin.json`, `.claude-plugin/marketplace.json`
 and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
+## 0.3.15 — 2026-11-28
+
+### Changed
+- **One install name: `governance@bulletproof`** (#39). README and `docs/INSTALL.md` give the
+  real install command: governance installs alone from the Bulletproof plugin catalog as
+  `governance@bulletproof`, its one install name inside or outside the suite (data directory
+  `governance-bulletproof`). The repo's own marketplace stays for development; its separate id
+  and audit trail (`governance-governance`) are stated.
+
+### Fixed
+- **The disable-all-hooks tripwire knows the catalog ids** (#39).
+  `scripts/disable_all_hooks_tripwire.py` also treats `governance@bulletproof` and
+  `context-guard@bulletproof` as enforcing plugins, so a project settings file that disables
+  either under the catalog id is caught; before, only the development ids were. The hardened-mode
+  installer pins (`scripts/harden-hook-env.sh`, `scripts/install-second-workstation-core-guards.sh`)
+  are recomputed with `scripts/repin-installers.py` for the changed tripwire.
+
+### Tests
+- `scripts/tests/test_disable_all_hooks_tripwire.py` covers both catalog ids.
+
+### Documentation
+- README: the repository is public; the suite's v1.0.0 pins `governance--v0.3.14` (#38).
+
 ## 0.3.14 — 2026-11-24
 
 ### Fixed
