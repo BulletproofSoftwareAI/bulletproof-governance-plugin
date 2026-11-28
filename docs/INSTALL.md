@@ -36,12 +36,19 @@ listed in `requirements.in` but left out of the lock as an unsafe package.
 
 ## 2. Register the plugin with Claude Code
 
-This repository is its own plugin marketplace (`.claude-plugin/marketplace.json`):
+Install it from the Bulletproof plugin catalog (this installs governance only):
 
 ```bash
-claude plugin marketplace add /path/to/bulletproof-governance-plugin   # or the GitHub URL
-claude plugin install governance@governance
+claude plugin marketplace add BulletproofSoftwareAI/bulletproof-marketplace
+claude plugin install governance@bulletproof
 ```
+
+`governance@bulletproof` is the one install name, whether you install governance alone or with the
+rest of the suite. For development, this repository is also its own single-plugin marketplace
+(`.claude-plugin/marketplace.json`): `claude plugin marketplace add /path/to/bulletproof-governance-plugin`,
+then `claude plugin install governance@governance`. That install id has its own data directory
+(`~/.claude/plugins/data/governance-governance/`), so its audit trail is separate from
+`governance@bulletproof`'s.
 
 The hooks self-register through `hooks/hooks.json`. **By default only two
 `PreToolUse` hooks are armed** — the external-communication / data-classification
@@ -61,7 +68,7 @@ The plugin metadata lives in `.claude-plugin/plugin.json` (the version source) a
 
 ### Updating
 
-`claude plugin update governance@governance` pulls a new release. Claude Code skips
+`claude plugin update governance@bulletproof` pulls a new release. Claude Code skips
 the update when the version number is unchanged, so every release bumps the version
 in `.claude-plugin/plugin.json` (`tests/test_version_sync.py` checks that
 `plugin.json`, `marketplace.json` and `pyproject.toml` agree). Read

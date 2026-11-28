@@ -61,11 +61,20 @@ blocked all tool calls. See [Arming more hooks](docs/HOW-TO-USE.md#arming-more-h
 
 ## Install (as a Claude Code plugin)
 
+governance installs on its own from the Bulletproof plugin catalog; this pulls governance only:
+
 ```bash
-claude plugin marketplace add <path-or-URL-of-this-repo>
-claude plugin install governance@governance
-# later: claude plugin update governance@governance   (read CHANGELOG.md first)
+claude plugin marketplace add BulletproofSoftwareAI/bulletproof-marketplace
+claude plugin install governance@bulletproof
+# later: claude plugin update governance@bulletproof   (read CHANGELOG.md first)
 ```
+
+`governance@bulletproof` is the plugin's one install name, alone or with the rest of the suite, and
+its data directory is `~/.claude/plugins/data/governance-bulletproof/`. This repository is also a
+single-plugin marketplace for development (`claude plugin marketplace add /path/to/this/checkout`,
+then `governance@governance`); that id keeps a **separate** data directory and audit trail
+(`governance-governance`), so pick one and stay with it. Ports and install names of every
+Bulletproof product: [PORTS.md](https://github.com/BulletproofSoftwareAI/bulletproof-marketplace/blob/main/PORTS.md).
 
 > [!WARNING]
 > **`claude plugin uninstall` deletes the audit trail.** Claude Code removes the plugin's

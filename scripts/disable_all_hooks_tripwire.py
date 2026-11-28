@@ -33,9 +33,14 @@ import sys
 # absent: an install may disable them in ~/.claude/settings.json and re-enable
 # the conductor per project, which this tripwire would otherwise treat as hooks
 # switched off from below.
+# Each plugin is listed under every install id it can have: `<plugin>@bulletproof` from the
+# suite catalog (the documented install) and `<plugin>@<plugin>` from the repo's own
+# development marketplace.
 ENFORCING_PLUGINS = (
+    "governance@bulletproof",
     "governance@governance",
     "claude-memory-plugin@claude-memory-plugin",
+    "context-guard@bulletproof",
     "context-guard@context-guard",
 )
 READ_ONLY_TOOLS = frozenset({"Read", "Glob", "Grep", "LS", "NotebookRead"})
