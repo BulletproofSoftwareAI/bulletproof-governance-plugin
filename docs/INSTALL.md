@@ -59,8 +59,8 @@ registered: arming them all at once once blocked every tool call. See
 [CONFIGURATION.md](CONFIGURATION.md) for every setting.
 
 > **The approval gate fails closed.** Until an out-of-band approver is configured
-> (the bundled one is Telegram, see CONFIGURATION.md), an `Artifact` publish or an
-> email send/draft is denied with an explanation. Other outbound categories (git
+> (the bundled one is Telegram, see CONFIGURATION.md), an `Artifact` publish, an
+> email send/draft or a calendar invite is denied with an explanation. Other outbound categories (git
 > push, deploys, web fetches) are recorded, not blocked.
 
 The plugin metadata lives in `.claude-plugin/plugin.json` (the version source) and

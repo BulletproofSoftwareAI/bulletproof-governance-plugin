@@ -30,7 +30,8 @@ default**. See [Arming more hooks](#arming-more-hooks).
      returns `{"decision": "block"}`. **Fails closed** on unknown errors,
      fail-open on missing deps / infra outages.
    - For `memory_store` calls, `memory_integrity_hook.py` runs the 4-stage
-     integrity pipeline. **Fails closed.**
+     integrity pipeline. A reject or quarantine verdict blocks the write. **Fails
+     open** on an exception (logged to `memory-integrity-errors.log`).
    - `pre_tool_check.py` runs the trust broker (for `Task` delegations) and the
      policy engine (for all tools), producing `allow` / `deny` / `human_gate`.
      **Fails open.**

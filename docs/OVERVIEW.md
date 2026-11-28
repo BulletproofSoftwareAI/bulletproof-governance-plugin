@@ -84,9 +84,10 @@ Shipped but not registered (arm them one at a time, HOW-TO-USE.md): `session_sta
 - **No bundled Qdrant/Ollama.** The security modules connect to a Qdrant
   instance (`QDRANT_URL`, default `localhost:6333`) and, where used, Ollama
   (`localhost:11434`) that you run separately.
-- **Per-agent runtime manifests are gitignored** (`state/manifests/`) — they are
-  environment-specific and are written at runtime; they are not published in this
-  repo. Only the shared configuration YAMLs under `state/` are tracked.
+- **No per-agent manifests.** They are environment-specific: you add them to the
+  data directory's `manifests/` (CONFIGURATION.md, "Where governance keeps its data").
+  The repo tracks only the templates under `state/`: the four policy YAMLs and
+  `state/manifests/unknown.yaml`, the manifest for the top-level session.
 
 ## See also
 

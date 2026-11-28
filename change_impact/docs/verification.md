@@ -115,6 +115,7 @@ interpreter the hooks use, with `HOME` pointed at scratch directories.
 | `test_py39.py` | Every runtime file compiles and imports under `/usr/bin/python3` 3.9, stdlib only, no network or process-spawning surface |
 | `test_perf.py`, `test_timing_load.py` | Latency budgets (section 4), and how timing bounds scale under machine load |
 | `test_harness_skip.py` | A skipped case is visible and counted, and is a failure on the configured host |
+| `test_remediation_b2.py`, `test_remediation_r2.py` | Reproductions and pins from two external review rounds of the Stop gate (G1-G6 and L3-L6, then R2-1..R2-3: trivial tool-based verification, fail-closed shadow-log reads, unparseable writes) |
 
 Before a root install, the installer's own dry run checks the reviewed tree without root and
 writes nothing outside its temp directories:

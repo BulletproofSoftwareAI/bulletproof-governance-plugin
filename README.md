@@ -26,7 +26,7 @@ Claude Code plugin with pre/post-tool hooks.
 - **Memory governor** — classifies content (public/internal/…) and enforces rules
   before memory writes.
 - **HITL API** — a human-in-the-loop review surface for gated actions.
-- **Approval gate** — outbound sends (Artifact publish, email) need the operator's
+- **Approval gate** — outbound sends (Artifact publish, email, calendar invites) need the operator's
   out-of-band approval of that exact content hash. Fails closed. The third-party-data
   hard stop runs only when `CLAUDE_DATA_CLASSIFICATION_GATE=1` is in the environment
   Claude Code starts with: it applies to the whole session, not per skill, because a
@@ -191,7 +191,6 @@ minor spelling artifacts.
 - **A file can change between the approval gate's read and the tool's read.** The approval hash covers the canonical tool input and the whole of every referenced file as the gate read it. A file replaced after that is outside what a hook can prevent.
 - **Hardened mode supports macOS only** (see `docs/HARDENED-MODE.md`). The test suite passes on Linux as well as macOS since 0.3.5; the 13 Linux failures listed for 0.3.4 were macOS assumptions in tests.
 - **Installed hardened copies differ from the 0.3.5 pins until reinstalled.** Five pinned files changed, the tripwire among them (see `CHANGELOG.md`, 0.3.5, Upgrade notes).
-- **OpenSSF Scorecard has not run yet.** The workflow uses `scorecard-action` v2.5.0, and its analysis was skipped while the repository was private, because it uploads to code scanning. The repository is public since 2026-11-28, so the next push to `main` or the weekly scheduled run is the first that runs the analysis; its result is unverified until then.
 - **The timing yardstick's reference is derived, not measured on a quiet machine.** The tests scale their timing bounds by how much slower the machine runs a fixed yardstick than `YARDSTICK_REF_MS` (1.2 ms), a value computed from a run in low-power mode (`change_impact/tests/_harness.py` says how). It should be re-measured on a quiet machine.
 
 ## Place in the Bulletproof suite
@@ -202,7 +201,7 @@ governance is one of the Claude Code plugins in release one of the
 published on 2026-11-28 (tag `v1.0.0`, commit `b3fc93e`). What that release records:
 
 - `components.lock` pins this repository at tag `governance--v0.3.14`, commit
-  `4b54cf8b484bcbf911e60fdb87daa699e611ad0e` (this repository's `main`), for the
+  `4b54cf8b484bcbf911e60fdb87daa699e611ad0e` (the commit that tag points to), for the
   `workspace` image.
 - `build/components/governance.files` lists the paths copied into that image. `tests/`,
   `media/`, `docs/media/`, `.github/`, `launchd/` (macOS only) and the development files are

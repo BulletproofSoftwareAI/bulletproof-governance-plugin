@@ -314,7 +314,7 @@ directory"); `/usr/bin/python3` is trusted by its location.
     run. Only that interpreter was tested; a governance venv built on a macOS framework
     Python (python.org or Homebrew) was not. The shipped workspace is Linux, which has no
     framework build. A re-exec through
-    `env -i` with an allowlist is planned for the next release.
+    `env -i` with an allowlist is planned; 0.3.14 does not have it.
   - **The venv's base-install check has gaps** (`governance/lib/paths.py`,
     `trusted_interpreter`): a venv with no `pyvenv.cfg`, or whose `pyvenv.cfg` has no
     `home` line or a relative one, is not refused; only the top level of the base
