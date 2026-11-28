@@ -154,7 +154,7 @@ issues only `security_dashboard`, so admin tokens are minted outside the API.
 | `session_start.py` | Never blocks session start. |
 | `pre_tool_security.py` | Fail **closed** on unknown errors; fail **open** on missing deps or infra-class errors (DB/network/FS) so a package or backend outage does not brick every tool call. |
 | `memory_integrity_hook.py` | Fail **open** on an exception: the error is logged to `memory-integrity-errors.log` and the memory write is allowed. A pipeline verdict (reject or quarantine) and a use-policy rejection block the write. |
-| `pre_tool_check.py` | Fail **open** on an exception (logged), so a bug or missing dependency cannot stop every tool call. Verdicts are enforced: `deny` and `human_gate` both block (`GOVERNANCE_HUMAN_GATE_MODE=audit` turns a human gate back into an audited allow). A named agent with no manifest gets the restrictive default (no tools); only the top-level session falls back to `state/manifests/unknown.yaml`. |
+| `pre_tool_check.py` | Fail **open** on an exception (logged), so a bug or missing dependency cannot stop every tool call. Verdicts are enforced: `deny` and `human_gate` both block (`GOVERNANCE_HUMAN_GATE_MODE=audit` turns a human gate back into an audited allow). A named agent with no manifest gets the restrictive default (no tools); only the top-level session falls back to `unknown.yaml` in the data directory's `manifests/` (seeded from `state/manifests/unknown.yaml`). |
 | `approval_gate_run.sh` (approval gate launcher) | Fail **closed** for outbound tools (`Artifact`, `WebFetch`, `WebSearch`, `mcp__*`) when the gate cannot run or exits non-zero; other tools pass. |
 | `post_tool_*` / cleanup | Fail **open** / non-blocking. |
 

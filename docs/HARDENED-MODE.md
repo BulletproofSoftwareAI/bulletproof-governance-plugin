@@ -152,8 +152,9 @@ mid-run), and follow each script's own header (`--status`, `--check`, `--dry-run
 ### Platform notes
 
 macOS is the only platform the current scripts support. On Linux, managed settings
-live under `/etc/claude-code/` (path to be verified against current Claude Code
-documentation before implementation) and `dscl`/`/Library` paths do not exist.
+live in `/etc/claude-code/managed-settings.json` (the Bulletproof suite's workspace image
+ships its root-owned policy mode there; CONFIGURATION.md, "Root-owned policy
+directory") and `dscl`/`/Library` paths do not exist.
 
 ### Open decisions
 

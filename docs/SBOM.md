@@ -21,7 +21,9 @@ only 6 of the packages could be resolved, and had 6 licenses). One transitive pa
 not MIT, BSD, Apache or PSF licensed: `certifi` is MPL-2.0. trivy reads only
 `requirements.txt` here, so `requirements-dev.txt` and the build-only `setuptools` are not
 in it. Regenerate it after any change to the lock; until then it describes the lock as of
-its `metadata.timestamp`:
+its `metadata.timestamp`. One later lock change was applied by hand on 2026-11-28:
+`portalocker` 3.2.0 → 4.4.2 (commit 16eed13, 2026-11-23; still BSD-3-Clause), so the
+document matches the current `requirements.txt`:
 
 ```bash
 # ./trivy is the trivy 0.74.0 Linux binary (for example copied out of aquasec/trivy:0.74.0)
