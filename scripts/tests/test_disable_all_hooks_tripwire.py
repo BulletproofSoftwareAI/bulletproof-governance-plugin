@@ -85,6 +85,14 @@ class ProjectTree(_TreeBase):
         reason = self.deny()["hookSpecificOutput"]["permissionDecisionReason"]
         self.assertIn("governance@governance", reason)
 
+    def test_enforcing_plugin_disabled_under_catalog_id_denies(self):
+        # The documented install id is <plugin>@bulletproof (the suite catalog).
+        for name in ("governance@bulletproof", "context-guard@bulletproof"):
+            with self.subTest(plugin=name):
+                self.write("settings.json", {"enabledPlugins": {name: False}})
+                reason = self.deny()["hookSpecificOutput"]["permissionDecisionReason"]
+                self.assertIn(name, reason)
+
     def test_non_enforcing_plugin_disabled_allows(self):
         self.write("settings.json", {"enabledPlugins": {"playground@claude-plugins-official": False}})
         self.assertEqual(self.deny(), {})
