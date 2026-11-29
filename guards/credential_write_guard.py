@@ -66,7 +66,10 @@ WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
 # a file -- it is embedded, mirrored to the Postgres COLD tier and Memgraph, and
 # recalled into future sessions automatically. memory_store's payload key is
 # `content`, which extract_written_text() already reads, so this is wiring.
-MEMORY_TOOLS = {"mcp__claude-memory__memory_store"}
+# Both registration names of the memory server: `claude-memory` (older installs) and
+# `bulletproof-memory` (the name the bulletproof-memory docs use). Claude Code names an
+# MCP tool after the registration, so the same server arrives under either prefix.
+MEMORY_TOOLS = {"mcp__claude-memory__memory_store", "mcp__bulletproof-memory__memory_store"}
 GUARDED_TOOLS = WRITE_TOOLS | MEMORY_TOOLS
 
 # Structural credential shapes. Each entry: (name, regex, group holding the

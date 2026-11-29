@@ -99,6 +99,7 @@ def test_crash_on_non_outbound_stays_silent():
     assert mod._looks_outbound("Read") is False
     assert mod._looks_outbound("Bash") is False
     assert mod._looks_outbound("mcp__claude-memory__memory_recall") is False
+    assert mod._looks_outbound("mcp__bulletproof-memory__memory_recall") is False
 
 
 @pytest.mark.parametrize("tool", [

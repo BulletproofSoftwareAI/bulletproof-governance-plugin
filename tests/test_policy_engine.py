@@ -226,3 +226,36 @@ class TestPolicyDecision:
         assert d.action == "deny"
         assert d.reason == "not permitted"
         assert d.gate_type == "permitted_tools"
+
+
+# --- Both registration names of the memory server, against the shipped state/tool-tiers.yaml ---
+SHIPPED_TIERS = Path(__file__).resolve().parent.parent / "state" / "tool-tiers.yaml"
+
+
+@pytest.fixture
+def shipped_engine(audit_bus):
+    import yaml
+    from governance.lib.policy_engine import PolicyEngine
+    return PolicyEngine(audit_bus=audit_bus, tool_tiers=yaml.safe_load(SHIPPED_TIERS.read_text()))
+
+
+@pytest.mark.parametrize("prefix", ["mcp__claude-memory__", "mcp__bulletproof-memory__"])
+def test_shipped_tiers_memory_store_exempt_for_both_prefixes(shipped_engine, prefix):
+    assert shipped_engine._classify_tool(prefix + "memory_store") == "exempt"
+
+
+@pytest.mark.parametrize("prefix", ["mcp__claude-memory__", "mcp__bulletproof-memory__"])
+def test_shipped_tiers_memory_forget_listed_elevated_for_both_prefixes(shipped_engine, prefix):
+    tiers = yaml_tiers()
+    assert prefix + "memory_forget" in tiers["elevated"]
+    assert shipped_engine._classify_tool(prefix + "memory_forget") == "elevated"
+
+
+def test_shipped_tiers_unrelated_memory_store_is_not_exempt(shipped_engine):
+    """Negative control: a memory_store on any other server is an unknown tool (elevated)."""
+    assert shipped_engine._classify_tool("mcp__notes-store__memory_store") == "elevated"
+
+
+def yaml_tiers():
+    import yaml
+    return yaml.safe_load(SHIPPED_TIERS.read_text())

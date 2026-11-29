@@ -14,11 +14,13 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 HOOK = ROOT / "hooks" / "memory_integrity_hook.py"
 
 
-def _run(tmp_path, tool_input, config=None):
+def _run(tmp_path, tool_input, config=None, tool_name="mcp__claude-memory__memory_store"):
     data = tmp_path / "data"
     data.mkdir(exist_ok=True)
     env = {
@@ -34,7 +36,7 @@ def _run(tmp_path, tool_input, config=None):
         # By default no such file: the built-in defaults are used.
         "SECURITY_CONFIG_PATH": str(config or tmp_path / "no-security-config.yaml"),
     }
-    payload = json.dumps({"tool_name": "mcp__claude-memory__memory_store", "tool_input": tool_input})
+    payload = json.dumps({"tool_name": tool_name, "tool_input": tool_input})
     proc = subprocess.run([sys.executable, str(HOOK)], input=payload, env=env,
                           capture_output=True, text=True, timeout=60, cwd=str(tmp_path))
     log = data / "logs" / "memory-integrity-errors.log"
@@ -47,6 +49,23 @@ def test_write_without_timestamp_reaches_the_pipeline(tmp_path):
     assert out.get("decision") == "block", (out, log)
     assert "Missing provenance fields" in out.get("reason", ""), out
     assert "UnboundLocalError" not in log, log
+
+
+@pytest.mark.parametrize("tool_name", ["mcp__claude-memory__memory_store",
+                                       "mcp__bulletproof-memory__memory_store"])
+def test_both_memory_registrations_reach_the_pipeline(tmp_path, tool_name):
+    """The hook fires for either registration name of the memory server."""
+    out, log = _run(tmp_path, {"content": "a plain fact", "type": "fact"}, tool_name=tool_name)
+    assert out.get("decision") == "block", (tool_name, out, log)
+    assert "Missing provenance fields" in out.get("reason", ""), out
+
+
+@pytest.mark.parametrize("tool_name", ["mcp__obsidian__append_content",
+                                       "mcp__bulletproof-memory__memory_recall"])
+def test_unrelated_tool_is_not_intercepted(tmp_path, tool_name):
+    """Negative control: the same input on a tool that is not memory_store passes untouched."""
+    out, log = _run(tmp_path, {"content": "a plain fact", "type": "fact"}, tool_name=tool_name)
+    assert out == {}, (tool_name, out, log)
 
 
 def test_fail_open_handler_logs_what_it_allowed(tmp_path):

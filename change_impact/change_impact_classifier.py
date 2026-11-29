@@ -7838,8 +7838,8 @@ HIGH_VERBS = set("delete remove revoke disable deactivate archive stop pause ter
 BROAD_VERBS = set("create add activate start install attach enable restart reboot kill shutdown rotate deploy "
                   "rollback execute run".split())
 GITHUB_HIGH_VERBS = {"delete", "archive", "transfer", "rename"}
-EXCLUDED_MCP_SERVERS = ["claude-memory", "claude_ai_memory", "obsidian", "playwright", "firecrawl", "context7",
-                        "claude_ai_claude_docs", "claude_ai_elevenlabs", "askuserquestion"]
+EXCLUDED_MCP_SERVERS = ["claude-memory", "bulletproof-memory", "claude_ai_memory", "obsidian", "playwright",
+                        "firecrawl", "context7", "claude_ai_claude_docs", "claude_ai_elevenlabs", "askuserquestion"]
 INFRA_MCP_SERVERS = ["hostinger", "n8n", "docker", "netbird", "cloudflare", "supabase", "coolify",
                      "portainer", "proxmox", "aws", "gcp", "vercel", "wazuh", "tailscale", "github"]
 MCP_ID_KEYS = ["virtualMachineId", "vmId", "id", "workflowId", "domain", "domainName", "containerId", "container",

@@ -54,7 +54,8 @@ in `state/tool-tiers.yaml`:
   ("fail toward scrutiny").
 - **standard** — subject to manifest permission + tier-matrix checks
   (e.g. `Edit`, `Write`, `Bash`, `Task`).
-- **elevated** — highest scrutiny (e.g. `mcp__claude-memory__memory_forget`,
+- **elevated** — highest scrutiny (e.g. `mcp__claude-memory__memory_forget` /
+  `mcp__bulletproof-memory__memory_forget`,
   `NotebookEdit`, and anything matched by `elevated_patterns`). With a `MAJOR`
   conductor tier, an elevated tool always triggers a human gate.
 
@@ -78,7 +79,13 @@ manifest, and emits a `delegation_event`.
 
 ## Memory-write governance
 
-When an agent calls `mcp__claude-memory__memory_store`, the memory governor
+The memory tools are listed and matched under both registration names of the memory
+server: `claude-memory` and `bulletproof-memory` (the name the bulletproof-memory docs
+use). Claude Code names an MCP tool after the registration, so
+`mcp__claude-memory__memory_store` and `mcp__bulletproof-memory__memory_store` are the
+same tool, and every guard, tier and exclusion below treats them alike.
+
+When an agent calls `memory_store`, the memory governor
 classifies the content and gates it:
 
 | Classification | Action |
@@ -137,7 +144,7 @@ fresh-session probe, never as a batch:
 | Hook | Event and matcher | Notes |
 |---|---|---|
 | `pre_tool_security_wrapper.sh` | `PreToolUse`, `""` | Guardian threat detection. Needs `GOVERNANCE_PYTHON` pointing at an interpreter with `qdrant_client`, and `QDRANT_API_KEY` (or `GOVERNANCE_SECRETS_HELPER`). Fails CLOSED on policy errors; measure its latency before arming. |
-| `memory_integrity_hook.py` | `PreToolUse`, your memory-store MCP tool (for example `mcp__claude-memory__memory_store`) | Needs `session_start.py` registered too: without the session id it records, every memory write is blocked ("Missing provenance fields"). |
+| `memory_integrity_hook.py` | `PreToolUse`, your memory-store MCP tool (`mcp__bulletproof-memory__memory_store` or `mcp__claude-memory__memory_store`, as registered; the matcher `mcp__.*memory_store` covers both) | Needs `session_start.py` registered too: without the session id it records, every memory write is blocked ("Missing provenance fields"). |
 | `post_tool_metrics.py`, `post_tool_security.py`, `post_task_cleanup.py` | `PostToolUse` | Harmless in principle but unmeasured, so they stay out of the default. |
 | `session_start.py` | `SessionStart` | Skip it if another plugin already injects session-start context, or the context is duplicated. |
 

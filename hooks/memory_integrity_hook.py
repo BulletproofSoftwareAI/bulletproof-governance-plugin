@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Memory Integrity PreToolUse hook — 4-stage pipeline for memory writes.
 
-Matches: mcp__claude-memory__memory_store
+Matches: any tool whose name contains memory_store, so both registration names of the
+memory server: mcp__claude-memory__memory_store and mcp__bulletproof-memory__memory_store.
 Runs BEFORE pre_tool_check.py. FAIL OPEN on an exception (logged to
 memory-integrity-errors.log); a pipeline verdict and a use-policy rejection block.
 
