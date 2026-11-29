@@ -22,7 +22,7 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _harness import GOV_DIR, PY, check, eq, main  # noqa: E402
+from _harness import GOV_DIR, PY, check, eq, main, pw_home  # noqa: E402
 
 import impact_ledger as L  # noqa: E402
 
@@ -797,8 +797,7 @@ def case_test_home_env_only_in_test_mode():
     check(L.resolve_home(test_mode=False, env={"CHANGE_IMPACT_TEST_HOME": fake}) != fake, "installed ignores")
     env_home = L.resolve_home(test_mode=False, env={"HOME": fake})
     check(env_home != fake, "$HOME never read")
-    import pwd
-    eq(env_home, pwd.getpwuid(os.getuid()).pw_dir, "pw home")
+    eq(env_home, pw_home(), "pw home")
 
 
 CASES_T7 = [

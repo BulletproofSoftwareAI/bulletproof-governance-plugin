@@ -16,7 +16,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _harness import GOV_DIR, PY, check, eq, run_cases  # noqa: E402
+from _harness import GOV_DIR, PY, check, eq, run_cases, pw_home  # noqa: E402
 import _gate_helpers as G  # noqa: E402
 
 LAUNCH = "launchctl bootout gui/501/com.example.change-impact-smoke"
@@ -356,8 +356,7 @@ def case_default_paths_use_managed_settings():
     eq(ctx.settings_path, gm.MANAGED_SETTINGS, "production settings path")
     eq(ctx.sentinel_path, gm.SENTINEL, "production sentinel path")
     check(ctx.require_root, "production requires root ownership")
-    import pwd
-    eq(ctx.home, pwd.getpwuid(os.getuid()).pw_dir, "home from pwd, never $HOME or TEST_HOME")
+    eq(ctx.home, pw_home(), "home from pwd, never $HOME or TEST_HOME")
     th = G.tmpdir()
     ctx = gm.make_context(test_mode=True, env={"CHANGE_IMPACT_TEST_HOME": th, "CHANGE_IMPACT_TEST_TRUST_ANY": "1"})
     eq(ctx.home, th, "test home")

@@ -630,8 +630,13 @@ def main(argv=None) -> int:
     ap.add_argument("--score", default=None)
     a = ap.parse_args(argv)
     import pwd
-    projects = a.projects_dir or os.path.join(pwd.getpwuid(os.getuid()).pw_dir, ".claude", "projects")
+    projects = a.projects_dir
     try:
+        if not projects:
+            try:
+                projects = os.path.join(pwd.getpwuid(os.getuid()).pw_dir, ".claude", "projects")
+            except KeyError:
+                raise UsageError("uid %d has no password-database entry; pass --projects-dir" % os.getuid())
         if not os.path.isdir(projects):
             raise UsageError("projects dir not found")
         labels = read_labels(a.score) if a.score else None

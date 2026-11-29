@@ -108,7 +108,20 @@ def sha12_ws(text: str) -> str:
 # Home, hosts, users (§2.2 home-resolution rule, D4; §16 H-3 pwd home)
 # ---------------------------------------------------------------------------
 
-HOME_DIR = pwd.getpwuid(os.getuid()).pw_dir
+NO_PW_HOME = "/nonexistent"
+
+
+def _pw_home() -> str:
+    """The password-database home, never $HOME (§16 H-3); NO_PW_HOME when the uid has no
+    entry (a container run with --user <uid>, a CI sandbox). The gate's test mode sets the
+    home it resolved through set_home."""
+    try:
+        return pwd.getpwuid(os.getuid()).pw_dir
+    except KeyError:
+        return NO_PW_HOME
+
+
+HOME_DIR = _pw_home()
 
 
 def set_home(path: str) -> None:

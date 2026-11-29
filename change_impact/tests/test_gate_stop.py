@@ -14,7 +14,7 @@ import secrets
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _harness import check, eq, run_cases  # noqa: E402
+from _harness import check, eq, run_cases, pw_home  # noqa: E402
 import _gate_helpers as G  # noqa: E402
 
 FIXTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "ask_user_question_result.json")
@@ -139,7 +139,7 @@ def case_home_is_from_pwd_not_env():
     G.write_ledger(evil, sid, [G.entry(dependents=[G.dep()])])
     payload = {"session_id": sid, "transcript_path": "/nonexistent/%s.jsonl" % sid, "hook_event_name": "Stop",
                "stop_hook_active": False}
-    real = os.path.join(os.path.expanduser("~" + __import__("pwd").getpwuid(os.getuid()).pw_name),
+    real = os.path.join(pw_home(),
                         ".claude", "state", "impact-ledgers", sid + ".json")
     check(not os.path.exists(real), "precondition: no real ledger for a fresh session id")
     r = __import__("subprocess").run([G.PY, "-I", G.GATE, "--stop"], input=json.dumps(payload), capture_output=True,

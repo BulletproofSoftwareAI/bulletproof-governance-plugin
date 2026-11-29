@@ -105,7 +105,10 @@ def require_configured_account(what: str) -> None:
     a different account, so a mismatch says nothing about the code. On the configured host
     a skip is a failure (_harness.SKIP_FORBIDDEN_UID)."""
     import pwd
-    me = pwd.getpwuid(os.getuid()).pw_name
+    try:
+        me = pwd.getpwuid(os.getuid()).pw_name
+    except KeyError:
+        me = "uid %d (no password-database entry)" % os.getuid()
     if me != USER:
         from _harness import SkipCase
         raise SkipCase("%s compares against the configured account's live files (%s); running as %s"

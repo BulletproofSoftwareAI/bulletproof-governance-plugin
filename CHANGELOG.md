@@ -4,6 +4,24 @@ All notable changes to this plugin. Versions follow semver; the version source i
 `.claude-plugin/plugin.json` (mirrored in `plugin.json`, `.claude-plugin/marketplace.json`
 and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
+## Unreleased
+
+### Fixed
+- **A uid with no password-database entry no longer crashes the governance code.** A
+  container run with `docker --user <uid>` or a CI sandbox starts processes whose uid is not
+  in `/etc/passwd`, and `pwd.getpwuid(os.getuid())` raised `KeyError` (Code Hardener scan
+  2026-11-16: `scripts/verified_run.py` failed at import with "uid not found: 20016"). The
+  home still comes only from the password database, never from `$HOME` (spec §16 H-3):
+  `verified_run.py` now imports and refuses with exit 2, naming the missing entry;
+  the change-impact gate, ledger, classifier and smoke fall back to `/nonexistent`, where
+  nothing is installed, so they run in test mode with the test home or a fresh isolated
+  home; the ledger's generic-identifier list gets no account name (never `$USER`);
+  `shadow_replay.py` asks for `--projects-dir`. The test helpers that looked up the
+  account skip or use the same fallback. With the entry present nothing changes.
+  `tests/test_uid_without_passwd.py` covers each site with and without the entry. The
+  installer sha256 pins for the changed pinned files are recomputed
+  (`scripts/repin-installers.py`).
+
 ## 0.3.16 — 2026-11-29
 
 ### Fixed

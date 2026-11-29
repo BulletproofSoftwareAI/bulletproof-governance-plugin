@@ -123,8 +123,26 @@ class LockTimeout(Exception):
 # Home and test mode (H-3, R4-H3, §18 R4-2)
 # ---------------------------------------------------------------------------
 
+NO_PW_HOME = "/nonexistent"
+
+
 def pw_home() -> str:
-    return pwd.getpwuid(os.getuid()).pw_dir
+    """The password-database home, never $HOME (§16 H-3). A uid with no entry (a container
+    run with --user <uid>, a CI sandbox) gets NO_PW_HOME: nothing is installed under it, so
+    TEST_MODE is True and HOME_DIR is the test home or a fresh isolated dir."""
+    try:
+        return pwd.getpwuid(os.getuid()).pw_dir
+    except KeyError:
+        return NO_PW_HOME
+
+
+def _pw_name() -> str:
+    """The account's password-database name, lower-cased; "" when the uid has no entry. Never
+    $USER/$LOGNAME: a name added here stops counting as a target identifier."""
+    try:
+        return pwd.getpwuid(os.getuid()).pw_name.lower()
+    except KeyError:
+        return ""
 
 
 def _under(path: str, base: str) -> bool:
@@ -769,7 +787,7 @@ _GENERIC_IDENTS = frozenset((
     "settings", "hooks", "crontab", "ssh", "host", "user")) | frozenset(
     # The operator's account name(s) name no particular target either: the pwd name of the
     # running account plus overlay key "operator_users" (default: the example account).
-    [pwd.getpwuid(os.getuid()).pw_name.lower()]
+    [_pw_name()]
     + [str(u).lower() for u in _estate_value("operator_users", ["alice"])])
 
 
