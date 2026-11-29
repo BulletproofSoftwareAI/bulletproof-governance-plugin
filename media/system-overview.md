@@ -1,221 +1,255 @@
-# Briefing Document: bulletproof-governance-plugin 0.3.14
+# Bulletproof Governance Plugin 0.3.14 Briefing Document
 
-*This document describes bulletproof-governance-plugin 0.3.14 in Bulletproof suite v1.0.0, released 2026-11-28, public at github.com/BulletproofSoftwareAI/bulletproof-governance-plugin, open for anyone to install.*
+Note: This document describes bulletproof-governance-plugin 0.3.14 in Bulletproof suite v1.0.0, released 2026-11-28, public at github.com/BulletproofSoftwareAI/bulletproof-governance-plugin, open for anyone to install.
 
 ---
 
 ## Executive Summary
 
-**bulletproof-governance-plugin** provides an agent-governance framework for Claude Code, inserting an identity, trust, audit, policy, and memory governance layer between non-human AI agents and host operating system tools. Shipped as a Claude Code plugin with pre- and post-tool execution hooks, it enforces operational boundaries without requiring changes to underlying agent prompt logic.
+The **bulletproof-governance-plugin** is an enterprise-grade agent-governance framework designed for Claude Code. It inserts a comprehensive control and audit layer between the AI model and its tool execution environment. Built entirely in pure Python (version 3.11 or higher), the framework operates via Claude Code's native pre-tool and post-tool hook system. It provides agent identity verification, cross-agent trust brokering, tamper-evident audit logging, host and tier policy enforcement, memory write classification, out-of-band communication gates, change-impact analysis, and interactive safety guards.
 
-In Bulletproof suite release v1.0.0, the governance plugin is included at version **0.3.14** (tagged 2026-11-24, source commit `4b54cf8`). The product is published by Bulletproof Software (`bulletproofsoftware.ai`) under the Apache-2.0 license and is publicly available for installation.
+In Bulletproof suite release **v1.0.0** (released on **2026-11-28**), the plugin is included at version **0.3.14**. The repository is fully public under the GitHub organization `BulletproofSoftwareAI` at `github.com/BulletproofSoftwareAI/bulletproof-governance-plugin`, and installation is open to all users via the catalog `BulletproofSoftwareAI/bulletproof-marketplace` using the plugin identifier `governance@bulletproof`.
 
-The framework operates under a two-tier architecture:
-1. **Plugin Tier (Default):** Runs within user space without root permissions. It handles tool governance, approval routing, and audit logging via hooks self-registered in `hooks/hooks.json`.
-2. **Hardened Mode Tier (Optional/Proposed):** Utilizes root-owned code, macOS managed settings, and a launcher (`verified_run.py`) to prevent a session from altering or disabling its governing policies.
-
-By default, the plugin executes a conservative safety model where only two pre-tool hooks are armed: the external-communication approval gate (`approval_gate_hook.py`) and the trust-broker pre-tool check (`pre_tool_check_wrapper.sh`). Version 0.3.14 significantly strengthens the opt-in destructive-action guard by implementing global option parsing and shell-accurate tokenization for `git` execution trees, eliminating previous guard bypass vectors.
+Version 0.3.14 delivers critical security enhancements to the destructive-action guard, introducing shell-accurate lexing, linear-time git global option parsing, dynamic alias resolution, and exact subcommand tracking to prevent evasion of git safety rules. Combined with the root-owned policy directory mode introduced in 0.3.13, the governance layer provides deterministic protection against accidental drift and hostile prompt injection across single-agent and multi-agent workflows.
 
 ---
 
-## Detailed Analysis of Key Themes
+## Key Themes Analysis
 
-### 1. What It Is & Core Capabilities
+### 1. Product Purpose and Architecture (What It Is)
 
-The governance layer provides comprehensive security controls across several core functional domains:
+The plugin acts as a control plane for AI agent execution, establishing identity boundaries and preventing unauthorized filesystem, network, or process modifications. 
 
-* **Identity Manifests (`governance/lib/manifest.py`):** Establishes static YAML manifests for every agent (stored in the data directory's `manifests/` folder), defining allowed tools (`permitted_tools`), data classification ceilings, and capability boundaries. It resolves inheritance chains and computes SHA-256 hashes for tamper evidence.
-* **Trust Broker (`governance/lib/trust_broker.py`):** Mediates cross-agent delegation (via `Task` calls). It enforces session breadth limits, autonomy-depth budgets (`max_autonomy_depth`), classification boundaries, and trust-level ceilings before issuing ephemeral delegation tokens.
-* **Audit Bus (`governance/lib/audit_bus.py`):** A single-writer SQLite event log operating in WAL mode. It enforces append-only semantics using `INSERT OR IGNORE` queries and strict `0600` file permissions. An optional service-token write gate (`GOVERNANCE_AUDIT_REQUIRE_TOKEN=1`) ensures only authorized callers write to `audit.db`.
-* **Policy Engine (`governance/lib/policy_engine.py`):** Categorizes tools into `exempt`, `standard`, and `elevated` tiers. It cross-references tool calls against host allowlists, manifest permissions, and conductor tier matrices to issue `allow`, `deny`, or `human_gate` verdicts.
-* **Memory Governor (`governance/lib/memory_governor.py`):** Classifies memory-write content into `public`, `internal`, `confidential`, or `restricted` tiers. Writes exceeding an agent's classification ceiling or marked `restricted` are blocked, while `confidential` writes are queued for human review.
-* **External-Communication Approval Gate (`governance/lib/approval_gates.py`):** Implements a fail-closed check on high-risk outbound actions (such as publishing artifacts or drafting emails). Actions require an out-of-band SHA-256 approval of the exact tool input and payload files. Supported approver backends include Telegram (`guards/telegram_approval.py`) and a local web app IPC backend (`guards/web_approval.py`).
-* **Change-Impact Gate (`change_impact/`):** Denies high-risk environment modifications (such as modifications to SSH keys, hooks, systemd/launchd, cron, or firewalls) unless supported by an explicit ledger entry detailing dependent services.
-* **Opt-in Guards (`guards/`):** Specialized security modules including destructive-action protection, credential-write prevention, secret-output redaction, self-kill protection, estate-constraint validation, interactive stop gates, and an install-gate guard.
+#### Core Pillars of Governance
+*   **Identity Manifests:** Static YAML declarations kept in the data directory (`manifests/`) that define an agent's permissions, capabilities, and permitted tool lists.
+*   **Trust Broker:** Mediates inter-agent delegation (`Task` calls), enforcing autonomy depth budgets, session breadth caps, classification boundaries, and trust-level ceilings.
+*   **Audit Bus:** A SQLite-backed, append-only event store running in WAL mode with `0600` file permissions. Uses `INSERT OR IGNORE` logic and includes an in-memory fallback JSON buffer.
+*   **Policy Engine:** Categorizes tools into exempt, standard, or elevated tiers, enforces network host allowlists, and applies conductor tier matrices.
+*   **Memory Governor:** Classifies memory-write content into public, internal, confidential, or restricted tiers, enforcing agent classification ceilings before persistence.
+*   **HITL API:** A read-only HTTP surface providing observability over gated actions without exposing remote write or approval endpoints.
+*   **Approval Gate:** Fails closed; requires out-of-band operator SHA-256 content approval for outbound communications (Artifact publishing, email drafting/sending, calendar invites).
+*   **Change-Impact Gate:** Denies high-risk environment changes (keys, SSH, hooks/settings, systemd/launchd, cron, firewalls, Docker) until a ledger entry documents target dependencies and mitigations.
+*   **Opt-in Safety Guards:** Specialized protection modules targeting destructive command forms, credential writes, secret output redaction (including container `/secrets` mounts), process self-termination, and tool installation.
+*   **Hardened Mode:** An optional macOS security tier that executes gates under root ownership through managed settings, preventing governed sessions from tampering with policy files.
 
-### 2. Architecture & How It Works
+---
 
-The plugin interfaces directly with Claude Code's lifecycle via lifecycle hook definitions:
+### 2. Operational Mechanics (How It Works)
 
-```
-[Agent Tool Call] 
-       │
-       ▼
-[PreToolUse Hooks]
-  ├── approval_gate_hook.py (Outbound external send check -> Fail-Closed)
-  └── pre_tool_check_wrapper.sh -> pre_tool_check.py (Trust Broker & Policy Engine -> Fail-Open)
-       │
-       ▼
-[Tool Execution]
-       │
-       ▼
-[PostToolUse Hooks (Opt-in)]
-  ├── post_tool_metrics.py (Updates baselines)
-  ├── post_tool_security.py (Scans response for injection/leakage)
-  └── post_task_cleanup.py (Deregisters agent on Task completion)
-```
+The plugin hooks into Claude Code's tool execution workflow. When a tool call is initiated, registered hooks evaluate the context before execution (`PreToolUse`) or process the output after execution (`PostToolUse`).
 
-Data flows into a centralized audit pipeline managed by singletons (`governance/lib/singletons.py`). External systems (such as Docker containers running security microservices) transmit HMAC-signed audit batches to a host-side HTTP receiver (`governance/lib/audit_ingest_api.py`) listening strictly on `127.0.0.1:8127`. This design preserves the single-writer invariant for `audit.db`.
+#### Default Hook Configuration
+To prevent tool blockages, only two `PreToolUse` hooks are armed by default in `hooks/hooks.json`:
+1.  `approval_gate_hook.py`: Evaluates external communication and data classification for outbound tool calls.
+2.  `pre_tool_check_wrapper.sh`: Runs `pre_tool_check.py` to evaluate trust broker delegation and policy engine constraints.
 
-Vector operations and threat detection rely on optional Qdrant collections (using 768-dimensional vectors with cosine distance) and local Ollama instances (`nomic-embed-text`).
+Other hooks ship on disk but remain unarmed by default, including `session_start.py` (`SessionStart`), `pre_tool_security.py` (`PreToolUse`), `memory_integrity_hook.py` (`PreToolUse`), `post_tool_metrics.py` (`PostToolUse`), `post_tool_security.py` (`PostToolUse`), and `post_task_cleanup.py` (`PostToolUse`).
+
+#### Tool Tier Hierarchy
+*   **Exempt:** Always allowed, audited asynchronously (e.g., `Read`, `Glob`, `Grep`). Unknown tools are never exempt and default to elevated.
+*   **Standard:** Subject to manifest permissions and tier matrix checks (e.g., `Edit`, `Write`, `Bash`, `Task`).
+*   **Elevated:** Highest scrutiny (e.g., `mcp__claude-memory__memory_forget`, `NotebookEdit`). Under a `MAJOR` conductor tier, elevated tools automatically trigger a human gate.
+
+#### Memory-Write Pipeline
+When an agent calls `mcp__claude-memory__memory_store`, content is evaluated against regex classification patterns:
+*   **Public / Internal:** Allowed immediately and tagged with provenance metadata.
+*   **Confidential:** Marked `pending_review` and queued for manual inspection via `/governance-review`.
+*   **Restricted:** Blocked from persistence until explicit out-of-session approval.
+*   **Above Agent Ceiling:** Blocked if the content classification exceeds the calling agent's declared `data_classification`.
+
+#### Data Directory Layout
+State lives outside the plugin code directory to ensure survival across updates. Resolved via `GOVERNANCE_DATA_DIR`, `CLAUDE_PLUGIN_DATA` (`~/.claude/plugins/data/governance-bulletproof/`), or `${CLAUDE_CONFIG_DIR}/governance`.
+
+| Data Directory Path | Function |
+| :--- | :--- |
+| `audit.db` | SQLite append-only audit event store (`0600` permissions, WAL mode). |
+| `audit-buffer.json` | Fallback JSON storage when the database is temporarily locked or unavailable. |
+| `active-manifests.json` | Session-scoped active manifest registry (3600-second TTL, file-locked). |
+| `session-state.json` | Current session ID, conductor manifest hash, and pending human gate state. |
+| `manifests/` | Per-agent static YAML manifests (seeded with `unknown.yaml`). |
+| `audit.token` | 64-character hex audit service token for write-gate validation. |
+| `logs/` | Hook logs (`hook-wrapper.log`, `policy-errors.log`, `security-errors.log`). |
+
+---
 
 ### 3. Design and Safety Properties
 
-The system is architected around strict safety invariants and operational fallbacks:
+#### Fail-Safe Behaviors
 
-| Component | Default Error Strategy | Operational Rationale |
+| Module | Failure Mode | Behavior on Exception or Error |
 | :--- | :--- | :--- |
-| **`approval_gate_hook.py`** | Fail-Closed | Prevents unauthorized external data exfiltration or unreviewed outbound actions during failure modes. |
-| **`pre_tool_check.py`** | Fail-Open | Logs errors to `pre-tool-check-failopen.log` while allowing execution so runtime code errors do not brick internal tool workflow. |
-| **`pre_tool_security.py`** | Fail-Closed on policy errors; Fail-Open on infra outages | Blocks explicit threat matches but avoids systemic failure if local Qdrant or Ollama services are down. |
-| **`memory_integrity_hook.py`** | Fail-Open on internal exception | Logs exceptions to `memory-integrity-errors.log` and allows write, but enforces pipeline block/quarantine verdicts. |
-| **Secret Redactor (`redact-secrets.py`)** | Fail-Closed | Withholds output entirely if redactor processing fails or interpreter paths are missing/non-absolute. |
+| `approval_gate_hook.py` | **Fail Closed** | Denies outbound tools (`PUBLISH`, `MAIL`) if gate cannot execute or approver is unconfigured. |
+| `pre_tool_check.py` | **Fail Open** | Logs exception and allows tool call so bugs do not block session execution. Policy verdicts (deny/human_gate) are strictly enforced. |
+| `pre_tool_security.py` | **Fail Closed / Open** | Fails closed on policy parsing errors; fails open on missing dependencies or infrastructure (Qdrant/DB) outages. |
+| `memory_integrity_hook.py` | **Fail Open** | Logs error to `memory-integrity-errors.log` and allows write unless blocked by explicit pipeline verdict. |
+| `redact-secrets.py` | **Fail Closed** | Denies execution and withholds output if redactor script is missing or Python path is non-absolute. |
 
-#### Storage & Root Governance
-* **Persistent Data Directory:** Since version 0.3.0, runtime data (`audit.db`, logs, manifests, session state, and editable policy copies) is stored outside the plugin installation directory in `CLAUDE_PLUGIN_DATA` (`~/.claude/plugins/data/governance-<marketplace>/`) or `GOVERNANCE_DATA_DIR`. This ensures plugin upgrades do not purge historical audit records or local configuration edits.
-* **Root-Owned Policy Directory Mode (`GOVERNANCE_POLICY_DIR`):** Introduced in 0.3.13, when `GOVERNANCE_POLICY_DIR` is configured via a root-owned source (such as `/etc/claude-code/managed-settings.json`), policy YAML files and manifests are loaded exclusively from that location. The loader requires root ownership and `0700`/`0600` permissions across the entire directory path. In this mode, environment variable overrides (e.g., `SECURITY_CONFIG_PATH`, `GUARDIAN_AUTONOMY_LEVEL`, `CLAUDE_AGENT_ID`) are explicitly ignored to prevent non-root user sessions from altering governance rules.
+#### Dual Approver Architecture
+Outbound communications in the enforced tier require external approval of the canonical SHA-256 digest of the tool input and referenced files:
+*   **Telegram Backend (`guards/telegram_approval.py`):** Polling-based approver checking bot interactive responses.
+*   **Web Backend (`guards/web_approval.py`):** Added in 0.3.7. Interacts with a local web interface run by a separate user account. Requests write to `approvals/requests/<id>.json` and poll `approvals/decisions/<id>.json`. The decision file is valid only if written by another user ID (`GOVERNANCE_WEB_APPROVER_UIDS`) with `0640` mode and matching SHA-256 request signatures.
 
-### 4. Installation & Setup
+When both approvers are configured, both are polled simultaneously and the first valid decision wins.
 
-#### Prerequisites
-* **Python:** Version >= 3.11 with `pyyaml` (core). Optional security modules require `httpx`, `numpy`, `qdrant-client`, `fastapi`, and `PyJWT` (>= 2.14.0).
-* **Claude Code:** Installed with plugin support.
+#### Root-Owned Policy Mode (Since 0.3.13)
+When `GOVERNANCE_POLICY_DIR` is set via root-managed settings:
+*   Policy YAMLs (`tool-tiers.yaml`, `host-allowlist.yaml`, `classification-patterns.yaml`, `security-config.yaml`) and agent manifests are loaded exclusively from the configured root directory.
+*   The directory, every parent directory, and all files must be owned by `root` with no group or world write bits. Symlinks are checked with `O_NOFOLLOW` and `fstat`. Any permission defect triggers fallback to strict built-in security defaults.
+*   Environment variable overrides (`SECURITY_CONFIG_PATH`, `GUARDIAN_AUTONOMY_LEVEL`, `MEMORY_ANOMALY_THRESHOLD`, `INJECTION_SIMILARITY_THRESHOLD`, `FORENSIC_RETENTION_DAYS`, `GOVERNANCE_MANIFESTS_DIR`) are ignored.
+*   Hook wrappers strip `PATH` down to `/usr/bin:/bin`, run Python with `-I` (isolated mode), and restrict interpreters to root-owned virtual environments (`/usr/local/governance-venv/bin/python3`) or system Python (`/usr/bin/python3`).
 
-#### Standard Plugin Installation
+---
+
+### 4. Installation and Registration
+
+Installation instructions follow the authoritative catalog release flow:
+
+#### 1. Requirements
+*   Python >= 3.11 with `pyyaml`.
+*   Claude Code environment supporting plugin hooks.
+*   Optional security dependencies: `httpx`, `numpy`, `qdrant-client`, `fastapi`, `PyJWT >= 2.14.0`.
+
+#### 2. Plugin Registration via Catalog
+To register and install the plugin from the Bulletproof marketplace catalog:
+
 ```bash
-# Register repository as a marketplace
-claude plugin marketplace add /path/to/bulletproof-governance-plugin
-claude plugin install governance@governance
+claude plugin marketplace add BulletproofSoftwareAI/bulletproof-marketplace
+claude plugin install governance@bulletproof
 ```
 
-#### Data Directory Resolution Order
-1. `GOVERNANCE_DATA_DIR` (if explicitly set).
-2. `CLAUDE_PLUGIN_DATA` (`~/.claude/plugins/data/governance-<marketplace>/`).
-3. Worked-out cache path relative to executable scripts.
-4. `${CLAUDE_CONFIG_DIR:-~/.claude}/governance/`.
+To update an existing installation:
+```bash
+claude plugin update governance@bulletproof
+```
 
-On first initialization, default policy templates (`tool-tiers.yaml`, `host-allowlist.yaml`, `classification-patterns.yaml`, `security-config.yaml`, and `manifests/unknown.yaml`) are automatically copied from `state/` into the active data directory.
+#### 3. Core Package Installation (Development / Standalone)
+If installing the Python package directly from a cloned repository:
 
-#### Provisioning Security Collections
-To initialize the nine Qdrant collections (`agent_behavioral_baselines`, `agent_identity_sessions`, `memory_quarantine`, `memory_rejected`, `knowledge_anchors`, `injection_signatures`, `coordination_scores`, `guardian_audit_log`, `forensic_events`), run:
+```bash
+pip install -e .
+pip install -r requirements.txt
+```
+
+#### 4. Optional Security Qdrant Provisioning
+To initialize the nine Qdrant vector collections used by runtime security modules:
+
 ```bash
 python scripts/create_security_collections.py
 ```
-This script reads credentials from `QDRANT_API_KEY` or `BPM_ENV_FILE` (default `~/.bulletproof-memory/.env`) and connects to `QDRANT_URL` (default `http://localhost:6333`).
 
-### 5. Usage & Administration
+This provisions `agent_behavioral_baselines`, `agent_identity_sessions`, `memory_quarantine`, `memory_rejected`, `knowledge_anchors`, `injection_signatures`, `coordination_scores`, `guardian_audit_log`, and `forensic_events` (768-dimension vectors, cosine distance) at `http://localhost:6333`.
 
-#### Core Slash Commands
-* **/governance-status:** Provides a read-only health summary detailing event counts in `audit.db`, active buffer backlogs, pending memory reviews, and recent policy denials.
-* **/governance-audit:** Queries the audit store. Supports filtering parameters such as `agent=<id>`, `type=<event_type>`, `outcome=<outcome>`, or exporting logs via `/governance-audit export` (outputs JSONL).
-* **/governance-review:** Interactive interface to inspect confidential memory writes marked `pending_review`, allowing operators to approve, deny, or skip items.
+---
+
+### 5. Configuration, Administration, and Usage
+
+#### Interactive Slash Commands
+*   `/governance-status`: Displays audit DB event totals, pending review counts, recent policy denials, active manifests, and buffer backlog status.
+*   `/governance-audit`: Performs queries against the audit trail. Supports filtering by agent, event type, or outcome, and includes JSONL export capabilities (`/governance-audit export`).
+*   `/governance-review`: Interactive CLI utility to inspect confidential memory writes marked `pending_review`, allowing operators to approve, deny, or skip items.
 
 #### HITL Observability API
-Running `scripts/run-hitl-api.sh` launches a read-only HTTP server (`governance/lib/hitl_api.py`) on port `8126`. It exposes endpoints (`/hitl/health`, `/hitl/gates`, `/hitl/pending`) to inspect gate states. It intentionally contains **no approve/deny write endpoint**, enforcing out-of-band resolution. Authenticated via `GOVERNANCE_HITL_TOKEN` in the `Authorization: Bearer` header.
+Launched via `scripts/run-hitl-api.sh` (running `governance/lib/hitl_api.py`), this service exposes read-only endpoints on `127.0.0.1:8126` (requires `Authorization: Bearer $GOVERNANCE_HITL_TOKEN`):
+*   `GET /hitl/health`: Returns database connectivity, gate counts, and pending gate totals.
+*   `GET /hitl/gates`: Lists recent gate evaluations and latency metrics.
+*   `GET /hitl/pending`: Lists unresolved human gates.
 
-#### Arming Additional Hooks
-To register hooks shipped on disk but unarmed by default (e.g., `pre_tool_security_wrapper.sh`, `memory_integrity_hook.py`), modify `hooks/hooks.json` and bump the plugin version in `.claude-plugin/plugin.json` (verified via `tests/test_version_sync.py`).
+#### Audit Ingest Receiver
+For containerized workloads, `governance/lib/audit_ingest_api.py` runs an HTTP receiver on `127.0.0.1:8127` managed by `scripts/run-audit-ingest.sh`. It accepts HMAC-SHA256 signed JSON batches (up to 200 events, maximum 512 KB) under strict namespace constraints:
+*   `economics-api` key ID: Permits only `economics.*` event types.
+*   `runtime-security` key ID: Permits only `security.*` event types.
 
-### 6. Configuration & Policy Management
+---
 
-Policy files located in the data directory control runtime behavior:
+### 6. What Is New in Version 0.3.14
 
-* **`tool-tiers.yaml`:** Categorizes tools. Exempt tools (e.g., `Read`, `Glob`, `Grep`) pass without scrutiny. Elevated tools (e.g., `NotebookEdit`, `mcp__claude-memory__memory_forget`) require explicit authorization. Unknown tools default to `elevated`.
-* **`host-allowlist.yaml`:** Lists permitted outbound domain names and IP ranges. Shipped with initial sample values (`example.com`, `bulletproofsoftware.ai`) that must be customized.
-* **`classification-patterns.yaml`:** Defines regular expressions for data matching (API keys, JWT tokens, PII, internal IP structures) to assign classification tiers.
-* **`security-config.yaml`:** Configures threshold parameters for behavioral monitors, injection similarity scores (`0.85`), anomaly detection (`4.5`), and Guardian autonomy levels (`SEMI_AUTONOMOUS`).
+Version 0.3.14 (released 2026-11-24 in suite v1.0.0) addresses evasion vulnerabilities in the destructive-action guard identified during testing.
 
-#### Approval Gate Backends
-1. **Telegram Approver (`guards/telegram_approval.py`):** Configured via `GOVERNANCE_APPROVAL_BOT_ENV` (default `~/.claude/state/governance-approval-bot.env`). Requires `GOVERNANCE_BOT_TOKEN` and `GOVERNANCE_APPROVER_ID`.
-2. **Web Approver (`guards/web_approval.py`):** Configured via `GOVERNANCE_APPROVER_ENV` (default `~/.claude/state/governance-approver.env`). Uses file-system IPC within a specified `GOVERNANCE_WEB_APPROVAL_DIR` (e.g., `/data/approvals`). Polls `<approvals>/decisions/<id>.json` for up to 480 seconds, strictly requiring decision files to be owned by authorized non-requester account UIDs (`GOVERNANCE_WEB_APPROVER_UIDS`).
+#### Primary Fixes and Enhancements
 
-### 7. What Is New in Version 0.3.14
+1.  **Git Global Options Parsing:**
+    *   Previously, git checks expected subcommands directly after the `git` binary, allowing commands like `git -C <dir> push --force origin HEAD:main` to bypass refusal rules.
+    *   The guard now parses global options inserted between `git` and the subcommand, including `-C <path>`, `-c <k=v>`, `--git-dir`, `--work-tree`, `--namespace`, `--shallow-file`, `--no-pager`, and `--bare`.
+    *   Handles quoted or escaped values, nested `$()`, `${}`, backticks, backslash-newlines, `$IFS`, and binary invocations like `/usr/bin/git`, `"git"`, or `\git`.
+    *   Evaluates commands in linear time per segment, eliminating quadratic evaluation overhead present in earlier force-push checks.
 
-Version 0.3.14 (released 2026-11-24) introduces structural updates to the destructive-action guard (`guards/destructive_action_guard.py`) to prevent shell evasion tricks while optimizing performance:
+2.  **Dynamic Command and Alias Resolution:**
+    *   Evaluates `-c` inline aliases (e.g., `-c alias.x='push --force'`) and external `!cmd` aliases as their underlying commands.
+    *   Inspects push refspecs (`+...`) and mirror settings.
+    *   Refuses unreadable config sources, such as `--config-env` or `include.path` / `includeIf.*.path` directives.
 
-* **Git Global Options Parsing:** The guard tokenizes `git` commands and strips global options before evaluation. Commands containing flags like `-C <path>`, `-c <k=v>`, `--git-dir`, `--work-tree`, `--namespace`, `--shallow-file`, `--no-pager`, and `--bare` (including quoted, backslash-escaped, or shell-expanded forms) are evaluated accurately.
-* **Alias & Config-Value Resolution:** The guard parses `-c` flag command aliases (e.g., `-c alias.x='push --force'`). It resolves aliases in bounded loops, interprets `!cmd` aliases as standalone commands, and rejects unreadable aliases supplied via `--config-env` or `include.path`.
-* **Shell-Faithful Parsing:** Emulates shell parsing rules (handling single/double quotes, heredocs, `#` comments, `2>&1` redirections, and quoted flags like `--for''ce`). Nested `git` executions inside quotes or heredocs (e.g., `ssh host 'git -C ...'`) are unnested and evaluated independently.
-* **Refined Subcommand Inspection:** Global options are skipped along with their argument values when determining subcommands for the read-only exemption. Commands utilizing `-c`, `--config-env`, or `--exec-path` lose read-only exemptions (with an exception for basic `user.name` and `user.email` commits).
-* **Remote Scratch-Path Rules:** A force-push command specifying a scratch path (`git -C /private/tmp/scratch push --force`) is no longer permitted under the scratch-path exemption, as the remote repository state is not scratch.
-* **Expanded Force-Push & Branch Matchers:** Explicitly detects refspecs with leading `+` (e.g., `+HEAD:main`), `--mirror`, and short-flag clusters like `-uf`. Distinguishes case-sensitively between `git branch -D` (refused) and `git branch -d` (allowed for merged branches).
-* **Performance Optimization:** Each `git` rule is evaluated once per command segment after global option removal, achieving linear processing time $O(n)$ compared to the quadratic complexity $O(n^2)$ of prior versions.
+3.  **Shell-Accurate Command Lexing:**
+    *   Correctly parses single quotes (where only closing quotes terminate), double quotes (evaluating escapes, `${}`, `$()`, backticks), heredoc bodies, comments (`#`), and redirections (`2>&1`).
+    *   Re-evaluates quoted strings containing `git` as standalone commands.
+    *   Strips quotes and backslashes to evaluate hidden flags (e.g., `--for''ce`).
 
-#### Known Limitations in 0.3.14
-The text-based guard retains known edge-case limitations documented in `SECURITY.md`:
-* Comments containing `#` inside `${ }` expansions (e.g., `${#x}`) can confuse line-end comment parsing.
-* Quoted heredoc delimiters containing spaces or backslash-newlines inside words may trigger misinterpretations.
-* Commands containing subcommands expanded via variables (e.g., `$NOPE push`) or commands nested past 6 quoting layers are not parsed by the text guard.
-*(Note: Claude Code's native permission prompts and primary rulesets remain active behind the guard; full argv-wrapper extraction is planned for release two).*
+4.  **Read-Only Exemption Corrections:**
+    *   Accurately isolates subcommands by skipping global options and their parameters (preventing `git -C status push --force` from being exempted as `status`).
+    *   Disallows read-only exemptions if `-c`, `--config-env`, or `--exec-path` are set (except standard identity overrides like `-c user.name=` or `-c user.email=`).
+
+5.  **Scratch Path Exemption Tightening:**
+    *   Force-pushes are no longer exempted simply because the local working directory is in a temporary or scratch location (such as `/private/tmp/claude-*/clone`), because the remote target remains non-scratch.
+
+6.  **Expanded Destructive Pattern Coverage:**
+    *   Detects refspecs with leading plus signs (`+HEAD:main`), `--mirror` flags, and short option clusters (`-uf`).
+    *   Supports arbitrary flag ordering for `git reset -q --hard`, `git branch -f -D`, `git clean -d -f`, and `git tag --delete`.
+    *   Enforces case-sensitive matching for `git branch -D` to prevent safe branch deletions (`git branch -d`) from being incorrectly refused.
+
+#### Known Limitations in Version 0.3.14
+The text-based guard retains specific edge-case limitations that are mitigated by Claude Code's standard approval prompts and main rulesets:
+*   Comments inside expansion strings (e.g., `${#x}`).
+*   Escaped quotes within comment blocks or quoted heredoc delimiters.
+*   Subcommand or binary variable expansions (e.g., `$NOPE push`, `${G:-git}`).
+*   Nested git executions like `git submodule foreach git -C . push --force`.
+*   Unrefused forms such as `git push --delete`, `git branch -M/-C`, or `.git/config` internal aliases.
 
 ---
 
 ## Important Quotes with Context
 
-### 1. On Data Retention and Plugin Uninstallation
-> *"claude plugin uninstall deletes the audit trail. Claude Code removes the plugin's data directory (~/.claude/plugins/data/governance-<marketplace>/, which holds audit.db, the logs and your edited policy files) when you uninstall from the last scope, and prints nothing about it."*
-> — **Excerpts from `bulletproof-governance-plugin__README.md`**
+1.  **On Core Architectural Purpose:**
+    > "bulletproof-governance-plugin adds a governance layer to Claude Code — agent identity manifests, a trust broker, an audit bus that only appends (by convention), a policy engine, and a memory governor that classifies and guards what gets written to memory."
+    *   *Context:* Defines the essential control components integrated into the Claude Code environment.
 
-**Context:** This highlights a critical operational behavior of Claude Code's native plugin manager. Because default plugin storage resides within `CLAUDE_PLUGIN_DATA`, uninstalling the plugin silently purges security audit logs and customized policy configurations. Administrators are advised to specify `GOVERNANCE_DATA_DIR` pointing to an external path or execute `claude plugin uninstall --keep-data`.
+2.  **On Audit Trail Persistence and Data Directory Protection:**
+    > "claude plugin uninstall deletes the audit trail. Claude Code removes the plugin's data directory... when you uninstall from the last scope, and prints nothing about it. To keep it, uninstall with claude plugin uninstall --keep-data..."
+    *   *Context:* Warns operators about default uninstall behavior in Claude Code, emphasizing the need to set `GOVERNANCE_DATA_DIR` outside the default cache directory.
 
-### 2. On Threat-Model Limits of the Plugin Tier
-> *"A Claude Code plugin is installed into a directory the session's own user owns. Any gate that lives there can, in principle, be edited, renamed or disabled by the same session it governs... The plugin tier is therefore advisory against a determined agent: it stops accidents and casual drift, not deliberate tampering."*
-> — **Excerpts from `bulletproof-governance-plugin__docs_HARDENED-MODE.md`**
+3.  **On Conservative Hook Arming:**
+    > "By default only two PreToolUse hooks are armed — the external-communication / data-classification approval gate (approval_gate_hook.py) and the trust-broker pre-tool check (pre_tool_check_wrapper.sh). The other hooks ship on disk but are deliberately not registered: arming them all at once once blocked every tool call."
+    *   *Context:* Highlights the operational rationale behind registering a minimal default hook set to ensure stability upon initial deployment.
 
-**Context:** This quote establishes the core security boundary of the architecture. It explains why the optional Hardened Mode exists: standard plugin-level hooks run in user space and cannot guarantee security enforcement if an AI agent gains arbitrary file-write privileges over its own execution tree.
+4.  **On Read-Only HITL API Design:**
+    > "No external approval control point. The HITL API (governance/lib/hitl_api.py) is deliberately read-only — it exposes gate observability, not an approve/deny endpoint. A policy-engine human_gate blocks the call and is recorded; the operator resolves it outside the session..."
+    *   *Context:* Explains the deliberate architectural decision to omit remote write endpoints in order to eliminate remote approval injection risks.
 
-### 3. On Out-of-Band Human Approval Design
-> *"The HITL API is a read-only HTTP surface over the approval-gate audit trail. It has no approve/deny endpoint by design — the gate has no external control point, so a write-back endpoint would be a fake control."*
-> — **Excerpts from `bulletproof-governance-plugin__docs_ADMINISTRATOR.md`**
+5.  **On Root-Owned Policy Hardening (0.3.13):**
+    > "With GOVERNANCE_POLICY_DIR set... the four policy YAMLs and the agent manifests are read from that directory, not the data directory, and only when it, every parent and the file are root-owned with no group or other write. Anything else is refused and the guard uses its strict default."
+    *   *Context:* Outlines the enterprise security mode introduced in version 0.3.13 to prevent agent sessions from altering governance rules.
 
-**Context:** Explains the design philosophy behind `hitl_api.py`. The framework deliberately avoids offering an HTTP API endpoint to toggle gate approvals within an active session, as an API endpoint exposed to the host could be targeted by an agent. Approvals must occur out-of-band via independent channels (Telegram or secure local file-based IPC).
-
-### 4. On Root-Owned Policy Mode Integrity
-> *"With GOVERNANCE_POLICY_DIR set... policy files come only from that directory... The directory, every directory and symlink on the way to it, and each file must be owned by root with no group or other write... In that mode the environment overrides that could loosen the guard are ignored."*
-> — **Excerpts from `bulletproof-governance-plugin__CHANGELOG.md` (0.3.13)**
-
-**Context:** Details the security hardening introduced in version 0.3.13. When operating under enterprise-managed settings, environment variables that could otherwise be modified by an agent (such as `SECURITY_CONFIG_PATH` or `GUARDIAN_AUTONOMY_LEVEL`) are neutralized unless backed by root-owned filesystem permissions.
-
-### 5. On Evasion Protection in Version 0.3.14
-> *"The destructive-action guard reads git's global options. Every git check needed the subcommand straight after git, so git -C <dir> push --force origin HEAD:main was not refused... The guard reads the command once, layer by layer, without recursion, and matches each git call with its global options removed as well as the original text."*
-> — **Excerpts from `bulletproof-governance-plugin__CHANGELOG.md` (0.3.14)**
-
-**Context:** Explains the primary vulnerability resolved in version 0.3.14. Previously, inserting global flags like `-C` between the binary name `git` and destructive subcommands like `push --force` allowed commands to bypass the guard's regex matching. The updated engine strips global arguments prior to rule matching.
+6.  **On Destructive Guard Flag Interception (0.3.14):**
+    > "Every git check needed the subcommand straight after git, so git -C <dir> push --force origin HEAD:main was not refused... The force-push, reset --hard, clean, branch -D, tag -d, filter-branch/ filter-repo and wildcard-staging checks now also match with -C <path>, -c <k=v>, --git-dir, --work-tree, --namespace, --shallow-file... and other global options in between."
+    *   *Context:* Details the primary security fix in version 0.3.14, resolving global option parsing bypasses in git tool evaluations.
 
 ---
 
-## Actionable Insights & Operational Recommendations
+## Actionable Insights
 
-### For Security Administrators & System Operators
+1.  **Catalog Installation:**
+    *   Deploy the plugin using the official marketplace catalog via `claude plugin marketplace add BulletproofSoftwareAI/bulletproof-marketplace` followed by `claude plugin install governance@bulletproof`.
+    *   Set `GOVERNANCE_DATA_DIR` to an external directory before launching sessions to ensure audit logs survive plugin uninstalls or cache purges.
 
-1. **Deploy Outside the Plugin Cache Directory:**
-   Set `GOVERNANCE_DATA_DIR=/var/log/governance` (or another dedicated persistent directory outside `~/.claude/`) in the environment where Claude Code starts to ensure `audit.db` and log files survive plugin uninstalls and updates.
+2.  **Policy Customization and Hardening:**
+    *   On first run, copy templates from `state/` into the data directory. Replace placeholder entries in `host-allowlist.yaml` with authorized corporate domains and registries.
+    *   In production deployments, enable Root-Owned Policy Mode by pointing `GOVERNANCE_POLICY_DIR` to a root-owned directory structure (`0755` directories, `0644` files) via system-level managed settings.
 
-2. **Customize Default Network and Host Allowlists:**
-   Immediately replace the default template entries in `<data_dir>/host-allowlist.yaml` (`example.com`, `bulletproofsoftware.ai`) with your organization's specific endpoints, registries, and internal proxy addresses.
+3.  **Out-of-Band Approval Setup:**
+    *   Configure approver credentials using dedicated configuration files (`/usr/local/governance-lib/governance-approval-bot.env` or `/usr/local/governance-lib/governance-approver.env`) rather than environment variables, ensuring files are mode `0600` and root-owned.
+    *   Ensure operators understand that unconfigured approval gates fail closed for all outbound tools in the enforced tier (`PUBLISH`, `MAIL`).
 
-3. **Enforce Root-Owned Policy Directory Mode in Production:**
-   In managed desktop or server environments, deploy policy configuration YAML files to a root-owned directory (e.g., `/opt/bp/etc/governance/policy`) and specify `GOVERNANCE_POLICY_DIR` inside `/etc/claude-code/managed-settings.json`. Ensure directories are locked to `chmod 700` and files to `chmod 600` under `root:root`.
+4.  **Controlled Hook Expansion:**
+    *   Arm additional hooks (such as `pre_tool_security_wrapper.sh` or `memory_integrity_hook.py`) incrementally by editing `hooks/hooks.json`.
+    *   Always bump the version string in `.claude-plugin/plugin.json` when modifying hooks to force Claude Code to reload the updated hook configuration.
 
-4. **Arm Opt-in Guards Incrementally:**
-   Do not arm all shipping hooks at once. Register optional hooks (such as `pre_tool_security_wrapper.sh` or `guards/install_gate_guard.py`) individually in `hooks/hooks.json` or managed settings. Validate operational latency and functionality in a test session after each addition.
-
-5. **Configure Fail-Closed Out-of-Band Approvals:**
-   Set up Telegram or Web approver backends for the approval gate. Ensure the approval configuration file (e.g., `/usr/local/governance-lib/governance-approval-bot.env`) is root-owned so agent sessions cannot point the approver bot to an arbitrary account.
-
-6. **Validate Upgrade Paths to 0.3.14:**
-   When upgrading to 0.3.14, audit all custom automated scripts using `git` commands. Ensure standard administrative branch deletions use lowercase `-d` (`git branch -d`) rather than forced deletion `-D` (`git branch -D`), as version 0.3.14 enforces strict case sensitivity on destructive flag patterns.
-
----
-
-## Comparative Reference Summary
-
-| Feature / Component | Version 0.3.13 | Version 0.3.14 |
-| :--- | :--- | :--- |
-| **Git Global Option Parsing (`-C`, `-c`, `--git-dir`)** | Bypassed if global flags inserted before subcommand | Fully parsed, stripped, and evaluated |
-| **Git Alias & Refspec Inspection** | Limited evaluation of alias chains | Resolves `-c alias.x`, `!cmd`, and `+refspec` forms |
-| **Force Push Scratch-Path Exemption** | Allowed `git -C /tmp/... push --force` | Explicitly refused (remote is not scratch) |
-| **`git branch -d` Handling** | Case-insensitively matched `-D` rule (refused) | Case-sensitive matching (allows merged branch deletion) |
-| **Guard Match Processing Time** | Quadratic $O(n^2)$ time on complex commands | Linear $O(n)$ evaluation time |
-| **Audit Log Storage** | Persistent per-user Data Directory | Persistent per-user Data Directory |
-| **Root-Owned Policy Support (`GOVERNANCE_POLICY_DIR`)** | Enabled (ignores hostile env variables) | Retained & enforced |
+5.  **Git Command Monitoring (0.3.14):**
+    *   Verify that custom continuous integration scripts do not rely on `--config-env` or external `include.path` git directives, as version 0.3.14 explicitly refuses these forms to prevent alias obfuscation.
