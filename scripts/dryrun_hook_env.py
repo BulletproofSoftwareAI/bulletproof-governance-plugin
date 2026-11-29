@@ -48,6 +48,8 @@ TOOL_INPUTS = {
     "AskUserQuestion": {"questions": []},
     "mcp__claude-memory__memory_store": {"content": "dry run", "memory_type": "fact"},
     "mcp__claude-memory__memory_recall": {"query": "dry run"},
+    "mcp__bulletproof-memory__memory_store": {"content": "dry run", "memory_type": "fact"},
+    "mcp__bulletproof-memory__memory_recall": {"query": "dry run"},
     "mcp__obsidian__append_content": {"filepath": "x.md", "content": "srv2"},
     "mcp__hostinger-mcp__VPS_syncFirewallV1": {},
 }
@@ -58,7 +60,8 @@ def pick_tool(matcher):
     if m in ("", "*"):
         return "Bash"
     for name in ("Bash", "Write", "Read", "Grep", "WebFetch", "Skill", "Task", "AskUserQuestion",
-                 "mcp__claude-memory__memory_store", "mcp__claude-memory__memory_recall"):
+                 "mcp__claude-memory__memory_store", "mcp__claude-memory__memory_recall",
+                 "mcp__bulletproof-memory__memory_store", "mcp__bulletproof-memory__memory_recall"):
         if re.fullmatch(m, name):
             return name
     if "obsidian" in m:

@@ -302,7 +302,7 @@ The patterns below are matched against the normalised absolute path with `re.sea
   **Verb selection.** The **verb** is the first token, scanning left to right, that is in READ_VERBS ∪ HIGH_VERBS ∪ BROAD_VERBS. Every token before it counts as namespace or server noise (`dns`, `vps`, `n8n`, `bulk`, …) and is skipped. If no token is a verb, the call is not a trigger. **Read precedence:** the selected verb is the only one that counts. If it is a read verb, the call is not a trigger, even when a later token is a mutating word (for example `get_deleted_items` → `get` → not a trigger).
 
   **Classification:**
-  1. **Excluded servers** (substring match on the lower-cased server; never a trigger): `claude-memory`, `claude_ai_memory`, `obsidian`, `playwright`, `firecrawl`, `context7`, `claude_ai_claude_docs`, `claude_ai_elevenlabs`, `askuserquestion`. memory_forget and similar tools stay with `destructive_action_guard`.
+  1. **Excluded servers** (substring match on the lower-cased server; never a trigger): `claude-memory`, `bulletproof-memory`, `claude_ai_memory`, `obsidian`, `playwright`, `firecrawl`, `context7`, `claude_ai_claude_docs`, `claude_ai_elevenlabs`, `askuserquestion`. memory_forget and similar tools stay with `destructive_action_guard`.
   2. Verb ∈ READ_VERBS, or no verb → not a trigger.
   3. **INFRA servers** (substring): `hostinger`, `n8n`, `docker`, `netbird`, `cloudflare`, `supabase`, `coolify`, `portainer`, `proxmox`, `aws`, `gcp`, `vercel`, `wazuh`, `tailscale`, `github`.
   4. **HIGH (H-MCP-INFRA):** an INFRA server **and** verb ∈ HIGH_VERBS.
@@ -323,6 +323,7 @@ The patterns below are matched against the normalised absolute path with `re.sea
   | `mcp__github__update_issue` | BROAD |
   | `mcp__github__delete_repository` | HIGH |
   | `mcp__claude-memory__memory_store` | none (excluded) |
+  | `mcp__bulletproof-memory__memory_store` | none (excluded) |
   | `mcp__obsidian__append_content` | none (excluded) |
   | `mcp__x__get_deleted_items` | none (read precedence) |
 

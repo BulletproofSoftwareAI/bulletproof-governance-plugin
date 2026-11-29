@@ -4,6 +4,23 @@ All notable changes to this plugin. Versions follow semver; the version source i
 `.claude-plugin/plugin.json` (mirrored in `plugin.json`, `.claude-plugin/marketplace.json`
 and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
+## Unreleased
+
+### Fixed
+- **The memory guards fire for the `bulletproof-memory` registration too.** The
+  bulletproof-memory server's docs register it as `bulletproof-memory`, so its tools arrive as
+  `mcp__bulletproof-memory__*`, but these places named only `mcp__claude-memory__*`:
+  `credential_write_guard.py` (a credential written into memory was not blocked),
+  `state/tool-tiers.yaml` (`memory_store` fell to the unknown-tool default, elevated, instead of
+  exempt; `memory_forget` was elevated only by that default) and the change-impact
+  classifier's excluded-server list (memory calls were not excluded, so a `command`, `cmd`,
+  `script` or `code` argument was classified as a command run through MCP).
+  Each now accepts both prefixes; `claude-memory` installs behave as before.
+  `destructive_action_guard.py` and `memory_integrity_hook.py` already matched on the tool
+  suffix; tests now prove that for both prefixes, with an unrelated MCP tool as the negative
+  control. The installer sha256 pins for the two changed pinned files are recomputed
+  (`scripts/repin-installers.py`).
+
 ## 0.3.15 — 2026-11-28
 
 ### Changed

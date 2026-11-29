@@ -69,7 +69,8 @@ OVERRIDE_TOKEN = "CONFIRMED_DESTRUCTIVE=1"
 # Non-Bash tools whose effect is irreversible. Bash is pattern-matched below;
 # these are matched on tool NAME, because the danger is the operation itself
 # rather than any argument. Matched case-insensitively as a substring of the
-# fully-qualified tool name (e.g. "mcp__claude-memory__memory_forget").
+# fully-qualified tool name (e.g. "mcp__claude-memory__memory_forget" or
+# "mcp__bulletproof-memory__memory_forget": either registration name matches).
 #
 # The override for these is a confirmation phrase in the tool's own arguments is
 # NOT possible, so instead the assistant must ask, then the operator answers, and

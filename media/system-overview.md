@@ -48,10 +48,10 @@ Other hooks ship on disk but remain unarmed by default, including `session_start
 #### Tool Tier Hierarchy
 *   **Exempt:** Always allowed, audited asynchronously (e.g., `Read`, `Glob`, `Grep`). Unknown tools are never exempt and default to elevated.
 *   **Standard:** Subject to manifest permissions and tier matrix checks (e.g., `Edit`, `Write`, `Bash`, `Task`).
-*   **Elevated:** Highest scrutiny (e.g., `mcp__claude-memory__memory_forget`, `NotebookEdit`). Under a `MAJOR` conductor tier, elevated tools automatically trigger a human gate.
+*   **Elevated:** Highest scrutiny (e.g., `mcp__claude-memory__memory_forget` or `mcp__bulletproof-memory__memory_forget`, `NotebookEdit`). Under a `MAJOR` conductor tier, elevated tools automatically trigger a human gate.
 
 #### Memory-Write Pipeline
-When an agent calls `mcp__claude-memory__memory_store`, content is evaluated against regex classification patterns:
+When an agent calls `memory_store` (registered as `claude-memory` or `bulletproof-memory`), content is evaluated against regex classification patterns:
 *   **Public / Internal:** Allowed immediately and tagged with provenance metadata.
 *   **Confidential:** Marked `pending_review` and queued for manual inspection via `/governance-review`.
 *   **Restricted:** Blocked from persistence until explicit out-of-session approval.

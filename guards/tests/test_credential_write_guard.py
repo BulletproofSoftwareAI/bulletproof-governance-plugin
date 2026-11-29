@@ -230,6 +230,20 @@ def main():
            "content": f'PASSPHRASE="{fake_phrase}"\n'},
           "deny", forbid_in_reason=fake_phrase)
 
+    # --- memory writes: both registration names of the memory server are guarded ---
+    for prefix in ("mcp__claude-memory__", "mcp__bulletproof-memory__"):
+        check(f"aws key into memory_store ({prefix})", prefix + "memory_store",
+              {"content": f"the deploy key is {FAKE_AWS}", "type": "fact"},
+              "deny", forbid_in_reason=FAKE_AWS)
+        check(f"plain fact into memory_store ({prefix})", prefix + "memory_store",
+              {"content": "the deploy runs at 02:00", "type": "fact"}, "allow")
+    # Negative controls: an unrelated MCP tool carrying the same content is not this
+    # gate's business, and neither is a memory READ.
+    check("unrelated MCP tool with a key is not guarded", "mcp__obsidian__append_content",
+          {"filepath": "x.md", "content": f"the deploy key is {FAKE_AWS}"}, "allow")
+    check("memory_recall is not guarded", "mcp__bulletproof-memory__memory_recall",
+          {"query": f"key {FAKE_AWS}"}, "allow")
+
     # --- scope + fail-open ---
     check("Bash is not this gate's business", "Bash",
           {"command": f'echo "{FAKE_HEX64}"'},

@@ -1057,6 +1057,14 @@ mcp("mcp__hostinger-mcp__VPS_createSnapshotV1", {"virtualMachineId": 1}, "broad"
 mcp("mcp__github__update_issue", {"repo": "o/r", "issue_number": 3}, "broad", "B-MCP-MUTATE")
 mcp("mcp__github__delete_repository", {"repo": "o/r"}, "high", "H-MCP-INFRA", ["mcp:github:delete_repository:o/r"])
 mcp("mcp__claude-memory__memory_store", {"content": "systemctl stop nginx"}, None)
+# Both registration names of the memory server are excluded, even with a command-shaped
+# argument. Negative control: the same input on an unrelated server IS classified.
+mcp("mcp__bulletproof-memory__memory_store", {"content": "systemctl stop nginx"}, None)
+mcp("mcp__claude-memory__memory_store", {"content": "x", "command": "systemctl stop nginx"}, None)
+mcp("mcp__bulletproof-memory__memory_store", {"content": "x", "command": "systemctl stop nginx"}, None)
+mcp("mcp__bulletproof-memory__memory_forget", {"query": "x", "command": "crontab -r"}, None)
+mcp("mcp__notes-store__memory_store", {"content": "x", "command": "systemctl stop nginx"}, "high",
+    "M:H-SYSTEMCTL", ["systemd:mcp-notes-store:nginx.service"])
 mcp("mcp__obsidian__append_content", {"content": "x"}, None)
 mcp("mcp__x__get_deleted_items", {}, None)
 # T13 (M-L13): read precedence also holds when a later token IS a HIGH verb

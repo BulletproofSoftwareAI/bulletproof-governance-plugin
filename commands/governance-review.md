@@ -37,7 +37,7 @@ You are reviewing memory writes that were classified as **confidential** and tag
    - Event detail (truncated to 200 chars)
 
 4. **For each item, ask the user:**
-   - **Approve**: Update the memory's metadata `gov_approval_status` to `"approved"` via `mcp__claude-memory__memory_store`
+   - **Approve**: Update the memory's metadata `gov_approval_status` to `"approved"` via `memory_store` (`mcp__bulletproof-memory__memory_store` or `mcp__claude-memory__memory_store`, depending on how the memory server is registered)
    - **Deny**: Remove the memory from Qdrant via the memory plugin's purge capability
    - **Skip**: Move to next item
 

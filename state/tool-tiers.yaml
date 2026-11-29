@@ -6,6 +6,7 @@ exempt:
   - "TaskGet"
   - "AskUserQuestion"
   - "mcp__claude-memory__memory_store"  # memory writes are non-destructive; allowed at all tiers (memory_forget stays elevated)
+  - "mcp__bulletproof-memory__memory_store"  # the same server registered as bulletproof-memory (its documented name)
   # CLUE-SOC additive entries (Phase 4, REQ-XCT-001..005, source of truth: clue-soc/domains/soc/tools-allowlist.yaml)
   - "edr.query"
   - "idp.query"
@@ -37,6 +38,7 @@ standard:
 
 elevated:
   - "mcp__claude-memory__memory_forget"
+  - "mcp__bulletproof-memory__memory_forget"
   - "NotebookEdit"
   # CLUE-SOC additive entries (Phase 4) — user-affecting but reversible, one-click analyst approval
   - "idp.reset_password"

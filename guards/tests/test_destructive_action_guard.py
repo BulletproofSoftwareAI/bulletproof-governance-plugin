@@ -105,6 +105,11 @@ DENY = [
 
 MCP_DENY = [
     ("memory_prune", "mcp__claude-memory__memory_prune", {}),
+    ("memory_prune (bulletproof-memory)", "mcp__bulletproof-memory__memory_prune", {}),
+    ("memory_forget query delete", "mcp__claude-memory__memory_forget",
+     {"mode": "delete", "confirm": True, "query": "stale"}),
+    ("memory_forget query delete (bulletproof-memory)", "mcp__bulletproof-memory__memory_forget",
+     {"mode": "delete", "confirm": True, "query": "stale"}),
     ("delete DNS", "mcp__hostinger-mcp__DNS_deleteDNSRecordsV1", {"domain": "x.com"}),
 ]
 MCP_ALLOW = [
@@ -113,6 +118,14 @@ MCP_ALLOW = [
     ("memory_forget no confirm", "mcp__claude-memory__memory_forget",
      {"mode": "delete", "confirm": False, "memory_ids": ["a"]}),
     ("harmless read tool", "mcp__claude-memory__memory_recall", {"query": "x"}),
+    ("memory_forget search mode (bulletproof-memory)", "mcp__bulletproof-memory__memory_forget",
+     {"mode": "search", "query": "stale"}),
+    ("memory_forget no confirm (bulletproof-memory)", "mcp__bulletproof-memory__memory_forget",
+     {"mode": "delete", "confirm": False, "memory_ids": ["a"]}),
+    ("harmless read tool (bulletproof-memory)", "mcp__bulletproof-memory__memory_recall", {"query": "x"}),
+    # Negative control: an unrelated MCP tool with delete-shaped arguments is not a memory delete.
+    ("unrelated MCP tool", "mcp__obsidian__append_content",
+     {"filepath": "x.md", "content": "y", "mode": "delete", "confirm": True, "query": "stale"}),
 ]
 
 

@@ -87,6 +87,8 @@ NOT_OUTBOUND = [
     "Read", "Grep", "Glob", "Edit", "Write", "TodoWrite", "NotebookEdit",
     "mcp__claude-memory__memory_recall",
     "mcp__claude-memory__memory_store",
+    "mcp__bulletproof-memory__memory_recall",
+    "mcp__bulletproof-memory__memory_store",
     "mcp__MCP_DOCKER__get_file_contents",
     "mcp__MCP_DOCKER__list_commits",
     "mcp__MCP_DOCKER__search_code",
