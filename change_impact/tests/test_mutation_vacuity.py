@@ -1253,7 +1253,14 @@ def _temp_home(parent: str) -> str:
 # (fixture session ids harvested from the suites, temp-dir prefixes). Any hit
 # aborts the run with exit 1 and names the mutants that were in flight.
 
-REAL_HOME = __import__("pwd").getpwuid(os.getuid()).pw_dir
+def _pw_home() -> str:
+    try:
+        return __import__("pwd").getpwuid(os.getuid()).pw_dir
+    except KeyError:
+        return "/nonexistent"  # no passwd entry: the home the gate and ledger fall back to
+
+
+REAL_HOME = _pw_home()
 REAL_STATE = [os.path.join(REAL_HOME, ".claude", "state", d) for d in ("impact-ledgers", "change-impact-shadow")]
 # Not "change-impact-smoke-": the installer's step-10 smoke (smoke.py --installed-subset)
 # writes rows under that session prefix into the REAL shadow log by design, so a

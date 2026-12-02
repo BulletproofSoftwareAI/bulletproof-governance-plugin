@@ -25,7 +25,10 @@ VENDOR = os.path.join(SCRIPTS, "vendor")
 # The INSTALLED governance dir of the account running the tests (password-database home,
 # the same root verified_run.py uses). Host-dependent cases skip when nothing is installed.
 import pwd  # noqa: E402
-_PW_HOME = pwd.getpwuid(os.getuid()).pw_dir
+try:
+    _PW_HOME = pwd.getpwuid(os.getuid()).pw_dir
+except KeyError:  # no passwd entry (a container run with --user <uid>): nothing is installed
+    _PW_HOME = "/nonexistent"
 LIVE_GOV = os.path.join(_PW_HOME, ".claude", "scripts", "governance")
 LIVE_GATE = os.path.join(LIVE_GOV, "completion_claim_gate.py")
 BASE_SHA = "33f682fc200bff9848b41c71369bee44b05ec2310a4cfa4bc08a6430019a12d4"

@@ -12,14 +12,13 @@ from __future__ import annotations
 
 import json
 import os
-import pwd
 import shutil
 import subprocess
 import tempfile
 
-from _harness import GOV_DIR, PY, check, eq, main
+from _harness import GOV_DIR, PY, check, eq, main, pw_home
 
-REAL_HOME = pwd.getpwuid(os.getuid()).pw_dir
+REAL_HOME = pw_home()
 REAL_STATE = [os.path.join(REAL_HOME, ".claude", "state", d) for d in ("impact-ledgers", "change-impact-shadow")]
 MARKERS = ("isolation-probe-", "change-impact-smoke-", "agent-session-x", "11111111-2222-4333-8444-555555555555", "other-session", "smoke-session",
            "smoke-stop")

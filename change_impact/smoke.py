@@ -68,8 +68,16 @@ class SmokeError(Exception):
     pass
 
 
+NO_PW_HOME = "/nonexistent"
+
+
 def pw_home() -> str:
-    return pwd.getpwuid(os.getuid()).pw_dir
+    """The password-database home, never $HOME; NO_PW_HOME when the uid has no entry (a
+    container run with --user <uid>, a CI sandbox), the same home the gate falls back to."""
+    try:
+        return pwd.getpwuid(os.getuid()).pw_dir
+    except KeyError:
+        return NO_PW_HOME
 
 
 def iso(t: float) -> str:

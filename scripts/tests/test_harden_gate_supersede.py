@@ -19,7 +19,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.dirname(HERE)
 HARDEN = os.path.join(SCRIPTS, "harden-hook-env.sh")
 import pwd  # noqa: E402
-_PW_HOME = pwd.getpwuid(os.getuid()).pw_dir
+try:
+    _PW_HOME = pwd.getpwuid(os.getuid()).pw_dir
+except KeyError:  # no passwd entry (a container run with --user <uid>): nothing is installed
+    _PW_HOME = "/nonexistent"
 # Host-dependent: the installed gate of the running account, and (optionally) the source of
 # the gate that supersedes it, named by SUPERSEDING_GATE. Cases skip when either is absent.
 LIVE_GATE = os.path.join(_PW_HOME, ".claude", "scripts", "governance", "completion_claim_gate.py")

@@ -56,7 +56,10 @@ def case_skip_forbidden_only_for_the_configured_account():
     user, uid = H._configured_owner()
     check(user is not None and uid is not None, "OWNER/OWNER_UID read from harden-hook-env.sh")
     import pwd
-    me = pwd.getpwuid(os.getuid()).pw_name
+    try:
+        me = pwd.getpwuid(os.getuid()).pw_name
+    except KeyError:
+        me = None  # no password-database entry: never the configured account
     want = uid if (me == user and os.getuid() == uid) else -1
     eq(H.SKIP_FORBIDDEN_UID, want, "skips are forbidden only for %s (uid %d)" % (user, uid))
 

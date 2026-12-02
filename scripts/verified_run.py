@@ -45,7 +45,19 @@ import sys
 # The governed account's governance dir, from the password database (root-controlled), never
 # from $HOME: the hook process environment is untrusted. The uid guard in every managed
 # command ensures only the governed account reaches this launcher.
-GOVROOT = os.path.join(pwd.getpwuid(os.getuid()).pw_dir, ".claude", "scripts", "governance")
+
+
+def _pw_home():
+    """The password-database home, or None when this uid has no entry (a container run with
+    --user <uid>, a CI sandbox). $HOME is never the substitute: main() refuses instead."""
+    try:
+        return pwd.getpwuid(os.getuid()).pw_dir
+    except KeyError:
+        return None
+
+
+_PW_HOME = _pw_home()
+GOVROOT = os.path.join(_PW_HOME, ".claude", "scripts", "governance") if _PW_HOME else None
 ALLOWED_INTERPRETERS = ("/usr/bin/python3", "/bin/bash")
 LIB_PYTHONPATH = "/usr/local/governance-lib"
 PYCACHE_PREFIX = "/usr/local/governance-lib/pycache"
@@ -116,11 +128,13 @@ def clean_child_env(env):
 
 def die(msg):
     sys.stderr.write("GOVERNANCE TAMPER CHECK FAILED: %s. Refusing to run the hook; ask the operator "
-                     "to inspect %s (sudo ls -la).\n" % (msg, GOVROOT))
+                     "to inspect %s (sudo ls -la).\n" % (msg, GOVROOT or "the governance root"))
     sys.exit(2)
 
 
 def main(argv):
+    if GOVROOT is None:
+        die("uid %d has no password-database entry, so its governance root is unknown" % os.getuid())
     if len(argv) < 2:
         die("usage: verified_run.py <interpreter> <script> [args]")
     interp, script, args = argv[0], argv[1], argv[2:]

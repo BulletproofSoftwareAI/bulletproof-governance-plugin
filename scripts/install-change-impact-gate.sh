@@ -40,7 +40,7 @@ SETTINGS="/Library/Application Support/ClaudeCode/managed-settings.json"
 SENTINEL="$LIB/change-impact-gate.mode"
 BACKUP="$LIB/managed-settings.json.bak-change-impact"
 RUNNER="$LIB/verified_run.py"
-LAUNCHER_SHA256=d7933f375b8738dfb25b305e2e891f11a899fa016203db857e435c7720d406bd
+LAUNCHER_SHA256=30affcd75a50fed86389ea0f8fbe2767124ea495e9b974c76f7707ded4f562e1
 # The V-7 launcher it replaces: accepted by --check only, reported PENDING.
 LAUNCHER_PREV_SHA256=e1dc8b83b9420b18d4cdcda4476484a54d077c307315e9c2a997e788a7efe547
 OWNER_UID=501
@@ -53,11 +53,11 @@ GATE_FILES="change_impact_gate.py impact_ledger.py change_impact_classifier.py"
 # CISO L1: sha256 of every manifest file at this commit, checked after staging, so the staged
 # bytes do not rest on git SHA-1 alone. Generated with the installer (splice.py).
 MANIFEST_SHA256="
-change_impact/change_impact_gate.py acb0264255573d046bb287c79a7c49526358260da1a1b0d35a71918ecbd66d9d
-change_impact/impact_ledger.py dbad04a159ef9c671938813879852938bc0db09865c431cf478b92a7d72b8985
-change_impact/change_impact_classifier.py a085034752e52b62da52324906ea3dc7c001a544d04be290da330da63f4f7791
+change_impact/change_impact_gate.py 50325c2ddb53275238dd87c5c3d0715d58aa2c166ee444231441b13d71194b4f
+change_impact/impact_ledger.py d3684207f67dd9c6469a974a1e3a259a90328ea6727f68f79bc5e42112481a56
+change_impact/change_impact_classifier.py 647807e4dadc235579f9b209780502ed4f5cb7904bd6e070a6c4e3a0e6d78a17
 change_impact/$BSC.py 8935de4ced2316df5f937310e5feab5b69a919d90c2244a1d841a018837e33f8
-change_impact/$SMK.py abf2ee38cf4432cda2a8bfab60e8be613074537c6d25120d13855690488abbd1
+change_impact/$SMK.py f85486d93b1a8e5738a02753ae5bba41737da0e1fae3feaba04f463562439dea
 scripts/change-impact-ctl.sh 7cda08476c43b9c96195b6d6fd5fe1a15f3e0bb5485f2fdf0dba196936275c6c
 "
 # CISO M1: the shared modules the gate imports, copied in step 6 from $GOV (or, for --check

@@ -75,9 +75,18 @@ L = None   # impact_ledger, imported lazily
 # Home, test mode, context (H-3, R4-H3, §18 R4-2)
 # ---------------------------------------------------------------------------
 
+NO_PW_HOME = "/nonexistent"
+
+
 def _pw_home() -> str:
+    """The password-database home, never $HOME (§16 H-3). A uid with no entry (a container
+    run with --user <uid>, a CI sandbox) gets NO_PW_HOME: nothing is installed under it, so
+    compute_test_mode is True and the state home is the test home or a fresh isolated dir."""
     import pwd
-    return pwd.getpwuid(os.getuid()).pw_dir
+    try:
+        return pwd.getpwuid(os.getuid()).pw_dir
+    except KeyError:
+        return NO_PW_HOME
 
 
 def _under(path: str, base: str) -> bool:

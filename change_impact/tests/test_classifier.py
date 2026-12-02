@@ -13,7 +13,7 @@ import tempfile
 from typing import List, Optional
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _harness import check, eq, main  # noqa: E402
+from _harness import SkipCase, check, eq, main  # noqa: E402
 
 import change_impact_classifier as C  # noqa: E402
 
@@ -320,7 +320,11 @@ def _symlink_cases():
         check(F + "/users/alice/.ssh/authorized_keys" in hits[0].targets, "realpath target: %s" % hits[0].targets)
 
     def link_into_scratch_exempt():
-        repo_dir = tempfile.mkdtemp(prefix=".ci-m2repo-", dir=__import__("pwd").getpwuid(os.getuid()).pw_dir)  # a real non-scratch dir
+        try:
+            pw_dir = __import__("pwd").getpwuid(os.getuid()).pw_dir
+        except KeyError:
+            raise SkipCase("uid %d has no password-database entry, so there is no real non-scratch home" % os.getuid())
+        repo_dir = tempfile.mkdtemp(prefix=".ci-m2repo-", dir=pw_dir)  # a real non-scratch dir
         real_tmp = os.path.join(base, "real.env")
         with open(real_tmp, "w") as fh:
             fh.write("A=1\n")

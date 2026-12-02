@@ -82,6 +82,18 @@ def _skip_forbidden_uid() -> int:
 
 SKIP_FORBIDDEN_UID = _skip_forbidden_uid()
 
+# The home the gate and the ledger take for this uid: the password-database home, or
+# "/nonexistent" when the uid has no entry (a container run with --user <uid>, a CI sandbox).
+NO_PW_HOME = "/nonexistent"
+
+
+def pw_home() -> str:
+    import pwd
+    try:
+        return pwd.getpwuid(os.getuid()).pw_dir
+    except KeyError:
+        return NO_PW_HOME
+
 
 # Load-aware timing bounds (coordinator, review of a25efb8). On a quiet machine (1-min load at or
 # below QUIET_LOAD, the QA definition of a clean timing run) a bound is asserted exactly as
