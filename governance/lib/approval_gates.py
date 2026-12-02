@@ -450,6 +450,25 @@ def is_approved(digest: str, wait: int = 0) -> tuple[bool, str]:
     return ok, why
 
 
+# How long evaluate() may wait, after putting a request in front of the operator, for the
+# out-of-band approver to report an approval, so a prompt approval releases the same call
+# instead of deny, approve, retry. GOVERNANCE_APPROVAL_WAIT_S: whole seconds, default 0 (no
+# wait: one check, exactly as before), capped at APPROVAL_WAIT_CAP_S. A PreToolUse hook killed
+# by its timeout lets the call go on, so the wait must end well inside the hook's evaluate
+# budget (hooks/approval_gate_hook.py EVALUATE_BUDGET_S, 570 s of the 600 s timeout in
+# hooks/hooks.json); tests/test_approval_gates.py pins the relation. The variable can only
+# delay a send or leave it at one check: it never approves anything. Nonsense means 0.
+APPROVAL_WAIT_CAP_S = 300
+
+
+def _approval_wait_seconds() -> int:
+    raw = os.environ.get("GOVERNANCE_APPROVAL_WAIT_S", "").strip()
+    try:
+        return max(0, min(APPROVAL_WAIT_CAP_S, int(raw))) if raw else 0
+    except ValueError:
+        return 0
+
+
 def _web_approver_path() -> Path:
     """guards/web_approval.py, by the same rule as _approver_path: the installed copy only
     from a root-owned directory, else the bundled one. Never chosen by the environment."""
@@ -625,6 +644,18 @@ def evaluate(tool_name: str, tool_input: dict, gated_skill: bool = False) -> dic
                 digest, payload_preview(tool_name, tool_input))
         except Exception:  # noqa: BLE001
             asked = False
+
+        # Optional wait for the operator (GOVERNANCE_APPROVAL_WAIT_S, off by default). Only
+        # once a request has actually reached them: with no channel there is nothing to wait
+        # for. The decision is still the approver's own verify_live(); a wait that ends without
+        # an approval is the same deny as before, and says how long it waited.
+        wait = _approval_wait_seconds()
+        if asked and wait > 0:
+            approved, why, _configured = _telegram_check(digest, wait)
+            if approved:
+                return {"decision": "allow", "sha256": digest,
+                        "reason": f"operator-approved content {digest[:16]} — {why}"}
+            why = f"{why} (waited {wait}s for the operator)"
 
         channel = ("An approval request with an Approve button is on the operator's "
                    "Telegram. The operator taps it; you do not."

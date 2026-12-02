@@ -97,6 +97,7 @@ the same directory reuses its own `migrated/` folder.
 | `GOVERNANCE_MANIFESTS_DIR` | `governance/lib/manifest.py` | Static agent manifests. | `<data dir>/manifests` |
 | `GOVERNANCE_AUDIT_REQUIRE_TOKEN` | audit bus | Enforce the service-token write gate. | advisory |
 | `GOVERNANCE_APPROVAL_DIR` | approval gate | Local approval receipts (audit only — never consulted for a decision). | `~/.claude/state/approvals` |
+| `GOVERNANCE_APPROVAL_WAIT_S` | approval gate | Seconds the gate waits, after putting an approval request in front of the operator through the out-of-band approver, for that approver to report the approval, so a prompt approval releases the same call instead of deny, approve, retry. Only after a request actually reached the operator; a wait that ends unapproved is the usual deny (it says how long it waited). Whole seconds, capped at 300 so the gate still ends inside the hook's timeout; anything else means 0. It can only delay a send, never approve one. Not used by the `web` approver, which waits on its own (`GOVERNANCE_WEB_*`). | `0` (one check, no wait) |
 | `GOVERNANCE_OBSERVED_LOG` | approval gate | Log of outbound calls in the observe tier. | `~/.claude/state/outbound-observed.log` |
 | `GOVERNANCE_BOT_TOKEN`, `GOVERNANCE_APPROVER_ID` | `guards/telegram_approval.py` | **Keys in the approver config file, not environment variables.** The bundled out-of-band approver (Telegram) is off until the file holds both. The approver id is the numeric Telegram user id whose button press counts as approval. Values set in the environment are ignored: a project `env` block reaches every hook, so it could otherwise name its own bot and approver. | unset |
 | `GOVERNANCE_APPROVAL_BOT_ENV` | `guards/telegram_approval.py` | Path of the user-tier approver config file. Not read when `/usr/local/governance-lib/governance-approval-bot.env` exists. The file must be a regular file (not a symlink), owned by you or root, not writable by group or other (keep it mode 600), in a directory that group and other cannot write; otherwise the gate stays closed. | `~/.claude/state/governance-approval-bot.env` |
@@ -338,7 +339,8 @@ Still read from the environment in that mode: the service endpoints (`OLLAMA_URL
 `OLLAMA_MODEL`, `QDRANT_URL`, `SECURITY_DASHBOARD_PORT`): pin them in managed settings;
 `GOVERNANCE_DATA_DIR`, `GOVERNANCE_AUDIT_DB`, `GOVERNANCE_APPROVAL_DIR` and
 `CONDUCTOR_STATE_PATH` (their defaults are the session user's to write anyway);
-`CLAUDE_DATA_CLASSIFICATION_GATE` and `GOVERNANCE_AUDIT_REQUIRE_TOKEN`.
+`CLAUDE_DATA_CLASSIFICATION_GATE` and `GOVERNANCE_AUDIT_REQUIRE_TOKEN`;
+`GOVERNANCE_APPROVAL_WAIT_S` (it can only delay an outbound send, by at most 300 s).
 
 `hooks/hooks.json` runs every shell wrapper as `/bin/bash -p` in both modes, so `BASH_ENV`,
 exported functions and a `bash` found on `PATH` never reach a hook.

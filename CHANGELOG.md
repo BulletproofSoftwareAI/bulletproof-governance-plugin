@@ -84,6 +84,14 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   another name; the shipped ids stay watched and the default list is unchanged. Installer pins
   recomputed for the tripwire (`harden-hook-env.sh`,
   `install-second-workstation-core-guards.sh`).
+- **The approval gate can wait for the operator.** `GOVERNANCE_APPROVAL_WAIT_S` (seconds,
+  default 0 = unchanged: one check, then deny) makes the gate, once its request has reached
+  the operator through the out-of-band approver, ask that approver again with
+  `verify_live(digest, wait=N)`, so an approval given within N seconds releases the same
+  call instead of deny, approve, retry. A wait that ends unapproved is the same deny and
+  says how long it waited; no wait when no request reached the operator. Capped at 300 s,
+  inside the approval hook's 570 s evaluate budget (a test pins the relation). The `web`
+  approver is unaffected (it already waits).
 
 ### Tests
 - `tests/test_delegation_session_scope.py`: migrated state with 50 dispatches under the old

@@ -144,6 +144,80 @@ def test_an_unapproved_send_puts_a_request_on_his_phone(monkeypatch):
     assert tg.requested == [r["sha256"]], "the operator must be asked, not just refused"
 
 
+class _ApprovesDuringWait(_FakeTelegram):
+    """The operator approves while the gate is waiting: only a check that waits sees it."""
+
+    def __init__(self, asked=True):
+        super().__init__()
+        self.waits = []
+        self.asked = asked
+
+    def verify_live(self, digest, wait=0):
+        self.waits.append(wait)
+        if wait > 0:
+            return True, "verified by Telegram (from.id checked)"
+        return False, "no verified approval yet"
+
+    def ensure_requested(self, digest, summary=""):
+        super().ensure_requested(digest, summary)
+        return self.asked
+
+
+def test_a_configured_wait_releases_the_same_call(monkeypatch):
+    monkeypatch.setenv("GOVERNANCE_APPROVAL_WAIT_S", "45")
+    tg = _use(monkeypatch, _ApprovesDuringWait())
+    r = ag.evaluate(GMAIL, {"body": "approved while the gate waits"})
+    assert r["decision"] == "allow", r["reason"]
+    assert tg.waits == [0, 45], "one plain check, then one wait after the request went out"
+    assert tg.requested == [r["sha256"]]
+
+
+def test_no_wait_unless_configured(monkeypatch):
+    """Control: the default is unchanged, one check and a deny."""
+    monkeypatch.delenv("GOVERNANCE_APPROVAL_WAIT_S", raising=False)
+    tg = _use(monkeypatch, _ApprovesDuringWait())
+    r = ag.evaluate(GMAIL, {"body": "nobody waits"})
+    assert r["decision"] == "deny"
+    assert tg.waits == [0]
+
+
+@pytest.mark.parametrize("raw,want", [("99999", 300), ("300", 300), ("0", 0), ("-5", 0), ("abc", 0),
+                                      ("", 0), ("2.5", 0)])
+def test_the_wait_is_capped_and_nonsense_is_off(monkeypatch, raw, want):
+    monkeypatch.setenv("GOVERNANCE_APPROVAL_WAIT_S", raw)
+    tg = _use(monkeypatch, _ApprovesDuringWait())
+    r = ag.evaluate(GMAIL, {"body": "cap check " + raw})
+    assert tg.waits == ([0, want] if want else [0])
+    assert r["decision"] == ("allow" if want else "deny")
+
+
+def test_no_wait_when_no_request_reached_the_operator(monkeypatch):
+    monkeypatch.setenv("GOVERNANCE_APPROVAL_WAIT_S", "45")
+    tg = _use(monkeypatch, _ApprovesDuringWait(asked=False))
+    r = ag.evaluate(GMAIL, {"body": "no channel reached"})
+    assert r["decision"] == "deny" and tg.waits == [0]
+    assert "NO APPROVAL CHANNEL REACHED" in r["reason"]
+
+
+def test_a_wait_that_ends_unapproved_is_the_same_deny(monkeypatch):
+    monkeypatch.setenv("GOVERNANCE_APPROVAL_WAIT_S", "20")
+    tg = _use(monkeypatch, _FakeTelegram())
+    r = ag.evaluate(GMAIL, {"body": "never approved"})
+    assert r["decision"] == "deny"
+    assert "waited 20s for the operator" in r["reason"]
+    assert tg.requested == [r["sha256"]]
+
+
+def test_the_wait_cap_fits_inside_the_hook_budget():
+    """A hook killed by its timeout lets the call go on: the longest wait, plus the checks
+    around it (one request and two approver calls, each bounded by a 5 s API timeout, and the
+    approver's last 1 s poll interval), must end inside the hook's evaluate budget."""
+    import re
+    src = (Path(__file__).resolve().parent.parent / "hooks" / "approval_gate_hook.py").read_text()
+    budget = float(re.search(r"(?m)^EVALUATE_BUDGET_S = ([0-9.]+)", src).group(1))
+    assert ag.APPROVAL_WAIT_CAP_S + 3 * 5 + 1 + 60 <= budget
+
+
 def test_no_channel_fails_closed(monkeypatch):
     """No Telegram, no approval. Never the other way round."""
     def boom():
