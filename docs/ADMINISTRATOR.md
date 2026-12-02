@@ -15,7 +15,7 @@ so updates keep them. Where that is and how state from older versions is migrate
 | `audit.db` (+ `-wal`, `-shm`) | SQLite append-only audit event store (WAL mode). File mode forced to `0600`. |
 | `audit-buffer.json` | Buffer fallback for audit events when the DB is momentarily unavailable; replayed on recovery. |
 | `active-manifests.json` (+ `.lock`) | Session-scoped manifest registry (TTL 3600 s), file-locked. |
-| `session-state.json` | Current `audit_session_id`, conductor manifest hash, and any pending human gate. |
+| `session-state.json` | Last `audit_session_id` written by `session_start.py`, conductor manifest hash, and any pending human gate. Hooks take the session from their input's `session_id` and read this id only when the input has none. Not copied by the legacy migration. |
 | `manifests/` | Per-agent static manifests; `unknown.yaml` is seeded from the template. Supply your own for your agents. |
 | `audit.token` | 64-hex audit service token (`0600`), generated on first init. |
 | `logs/` | Hook logs. |

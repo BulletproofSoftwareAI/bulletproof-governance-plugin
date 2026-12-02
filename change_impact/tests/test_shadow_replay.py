@@ -56,7 +56,7 @@ def corpus():
     i = 0
     s1 = []
     for cmd in ("git status", "ls -la", "systemctl stop nginx", "echo {} > ~/.claude/state/impact-ledgers/x.json",
-                "curl -s -H 'Authorization: Bearer %s' http://localhost:3100/api/health" % FAKE_SECRET,
+                "curl -s -H 'Authorization: Bearer %s' http://localhost:8710/api/health" % FAKE_SECRET,
                 "docker restart web", "grep -rn useradd . > out.txt"):
         i += 1
         s1.append(assistant(S1, [{"type": "text", "text": "running"}, tu("Bash", {"command": cmd}, i)]))

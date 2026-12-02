@@ -22,7 +22,8 @@ default**. See [Arming more hooks](#arming-more-hooks).
 
 1. **Session start.** `session_start.py` initializes the audit bus, registers the
    `conductor` manifest for the session, validates all static manifests, and
-   writes `<data dir>/session-state.json`. Session start is never blocked.
+   writes `<data dir>/session-state.json` (keyed on Claude Code's `session_id`, the
+   same id the other hooks read from their input). Session start is never blocked.
 
 2. **Before each tool call** (`PreToolUse`):
    - `pre_tool_security.py` runs threat detection (prompt injection, privilege
@@ -65,7 +66,9 @@ When an agent uses `Task` to delegate, the trust broker evaluates the request in
 order and can `allow`, `deny`, or `escalate`:
 
 - **breadth** — the source may not exceed its `max_delegation_count` for the
-  session;
+  session. The session is Claude Code's own (`session_id` in the hook input), so each
+  new session starts a new count; `<data dir>/session-state.json` is only the fallback
+  for a hook input without one;
 - **depth** — `max_autonomy_depth` must be > 0 (else escalate for human
   approval);
 - **classification boundary** — the target may not exceed the source's data
@@ -144,7 +147,7 @@ fresh-session probe, never as a batch:
 | Hook | Event and matcher | Notes |
 |---|---|---|
 | `pre_tool_security_wrapper.sh` | `PreToolUse`, `""` | Guardian threat detection. Needs `GOVERNANCE_PYTHON` pointing at an interpreter with `qdrant_client`, and `QDRANT_API_KEY` (or `GOVERNANCE_SECRETS_HELPER`). Fails CLOSED on policy errors; measure its latency before arming. |
-| `memory_integrity_hook.py` | `PreToolUse`, your memory-store MCP tool (`mcp__bulletproof-memory__memory_store` or `mcp__claude-memory__memory_store`, as registered; the matcher `mcp__.*memory_store` covers both) | Needs `session_start.py` registered too: without the session id it records, every memory write is blocked ("Missing provenance fields"). |
+| `memory_integrity_hook.py` | `PreToolUse`, your memory-store MCP tool (`mcp__bulletproof-memory__memory_store` or `mcp__claude-memory__memory_store`, as registered; the matcher `mcp__.*memory_store` covers both) | Takes the session from the hook input's `session_id` (Claude Code always sends it), so it no longer needs `session_start.py` for provenance; a hook input without one falls back to the id `session_start.py` records, and with neither every memory write is blocked ("Missing provenance fields"). |
 | `post_tool_metrics.py`, `post_tool_security.py`, `post_task_cleanup.py` | `PostToolUse` | Harmless in principle but unmeasured, so they stay out of the default. |
 | `session_start.py` | `SessionStart` | Skip it if another plugin already injects session-start context, or the context is duplicated. |
 

@@ -112,7 +112,7 @@ GOOD_PATTERNS = [
     "file:local:/users/alice/.ssh/authorized_keys",
     "launchd:local:com.alice.*",
     "file:local:/users/alice/code/x/.env*",
-    "http:localhost_3100:patch /api/environments/82c3fc04",
+    "http:localhost_8710:patch /api/environments/82c3fc04",
     "cmd:local:unclassifiable-launchd",
     "mcp:hostinger-mcp:vps_stopvirtualmachinev1:123",
     "docker:srv4:svcbot-api",
@@ -155,7 +155,7 @@ def case_kinds_cover_classifier_targets():
         ("Bash", {"command": "launchctl bootout gui/501/com.alice.memory-digest"}),
         ("Bash", {"command": "docker stop a b"}),
         ("Bash", {"command": "ssh srv4 systemctl stop fail2ban"}),
-        ("Bash", {"command": "curl -s -X PATCH http://localhost:3100/api/environments/82c3fc04 -d '{}'"}),
+        ("Bash", {"command": "curl -s -X PATCH http://localhost:8710/api/environments/82c3fc04 -d '{}'"}),
         ("Bash", {"command": "crontab -r"}),
         ("Bash", {"command": "pm2 stop api"}),
         ("Bash", {"command": "pkill -f ollama"}),
@@ -332,7 +332,7 @@ def case_entry_search_type_l1():
         e["dependents_search"]["commands"] = [cmd]
         problems_contain(L.validate_entry(e), "search-type")
     for cmd in ["grep -rn x ~/Code", "rg -n agent ~/Code", "find ~ -name '*.plist'", "ls -la ~/Library/LaunchAgents",
-                "jq . file.json", "curl -s localhost:3100/api/companies", "launchctl list | grep alice",
+                "jq . file.json", "curl -s localhost:8710/api/projects", "launchctl list | grep alice",
                 "systemctl list-dependencies --reverse nginx", "docker network inspect bridge",
                 "ssh srv4 'grep -rn svcbot /etc'", "crontab -l", "memory_recall agent ssh key",
                 "rag_search containment", "Grep authorized_keys", "Glob **/*.plist", "git grep -n key",
@@ -731,6 +731,27 @@ def case_prune():
     check(os.path.basename(newjunk) in left, "new junk kept")
 
 
+def case_prune_stop_detail():
+    """The gate's Stop detail files (<key>.stop.txt) age out like the other side files, and a
+    crashed write's tmp file is swept like a ledger tmp."""
+    new_home()
+    L.save("keep", ledger(entry()))
+    oldstop = os.path.join(L.ledger_dir(), "old-clean.stop.txt")
+    newstop = os.path.join(L.ledger_dir(), "new-clean.stop.txt")
+    stoptmp = os.path.join(L.ledger_dir(), "x.stop.txt.tmp.4242")
+    for p in (oldstop, newstop, stoptmp):
+        with open(p, "w") as fh:
+            fh.write("x")
+    _age(oldstop, 31)
+    _age(stoptmp, 1)
+    L.prune(force=True)
+    left = set(os.listdir(L.ledger_dir()))
+    check("old-clean.stop.txt" not in left, "old Stop detail deleted")
+    check("new-clean.stop.txt" in left, "new Stop detail kept")
+    check("x.stop.txt.tmp.4242" not in left, "a crashed Stop detail tmp is swept like a ledger tmp")
+    check("keep.json" in left, "the ledger itself is untouched")
+
+
 def case_prune_odds():
     new_home()
     L.save("old-clean", ledger(entry(dependents=[], none_reason="Nothing depends on this test canary key")))
@@ -851,6 +872,7 @@ CASES_T7 = [
     ("covered_closed_abandoned_invalid", case_covered_closed_abandoned_invalid),
     ("covered_by_second_entry", case_covered_by_second_entry),
     ("prune", case_prune),
+    ("prune_stop_detail", case_prune_stop_detail),
     ("prune_odds", case_prune_odds),
     ("repair", case_repair),
     ("test_mode_rule", case_test_mode_rule),

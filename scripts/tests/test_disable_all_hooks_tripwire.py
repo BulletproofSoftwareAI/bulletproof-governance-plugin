@@ -409,6 +409,93 @@ class CodexPathSetting(unittest.TestCase):
                 SHC.set_codex_path(text, bad)
 
 
+class CodexPathInUserSettings(_TreeBase):
+    """The tripwire walks from the project up to /, so it also reads the account's own
+    <home>/.claude/settings.json. A CODEX_PATH set there must not lock the account out."""
+
+    def test_default_install_allows_codex_path_in_user_settings(self):
+        # self.root plays <home>; the project is a directory below it.
+        self.write("settings.json", {"env": {"CODEX_PATH": CONFIGURED_CODEX}})
+        self.assertEqual(self.deny(), {})
+
+    def _shc(self, *extra):
+        argv = ["--user", "example", "--home", self.root, "--uid", "502", "--dry-run"] + list(extra)
+        with open(os.devnull, "w") as null:
+            old_out, old_err = sys.stdout, sys.stderr
+            sys.stdout = sys.stderr = null
+            try:
+                return SHC.main(argv)
+            except SystemExit as e:
+                return e.code
+            finally:
+                sys.stdout, sys.stderr = old_out, old_err
+
+    def test_codex_path_differing_from_user_settings_is_refused_at_install(self):
+        # With --codex-path X the tripwire would deny every tool call for an account whose
+        # settings set another CODEX_PATH; set-host-constants.py refuses that instead.
+        self.write("settings.json", {"env": {"CODEX_PATH": "/opt/homebrew/bin/codex"}})
+        self.assertEqual(self._shc("--codex-path", CONFIGURED_CODEX), 2)
+        self.write("settings.json", {"env": {"codex_path": "/opt/homebrew/bin/codex"}})
+        self.assertEqual(self._shc("--codex-path", CONFIGURED_CODEX), 2, "key case is ignored")
+        os.unlink(os.path.join(self.root, ".claude", "settings.json"))
+        self.write("settings.local.json", {"env": {"CODEX_PATH": "/opt/homebrew/bin/codex"}})
+        self.assertEqual(self._shc("--codex-path", CONFIGURED_CODEX), 2, "settings.local.json too")
+
+    def test_codex_path_matching_or_absent_is_accepted_at_install(self):
+        self.write("settings.json", {"env": {"CODEX_PATH": " %s " % CONFIGURED_CODEX.upper()}})
+        self.assertEqual(self._shc("--codex-path", CONFIGURED_CODEX), 0)
+        self.write("settings.json", {"env": {"OTHER": "x"}})
+        self.assertEqual(self._shc("--codex-path", CONFIGURED_CODEX), 0)
+        self.write("settings.json", {"env": {"CODEX_PATH": "/opt/homebrew/bin/codex"}})
+        self.assertEqual(self._shc(), 0, "no --codex-path: nothing to compare")
+
+
+class EnforcingPluginSetting(unittest.TestCase):
+    """The watched install ids: the shipped list, plus EXTRA_ENFORCING_PLUGINS
+    (set-host-constants.py --enforcing-plugin), never fewer."""
+    SHIPPED = ("governance@bulletproof", "governance@governance",
+               "claude-memory-plugin@claude-memory-plugin", "context-guard@bulletproof",
+               "context-guard@context-guard")
+
+    def configured(self, ids):
+        with open(SCRIPT, encoding="utf-8") as fh:
+            text = SHC.set_enforcing_plugins(fh.read(), ids)
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        p = os.path.join(d, "tripwire_plugins.py")
+        with open(p, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        return _load("tripwire_plugins", p)
+
+    @staticmethod
+    def disabled(mod, name):
+        return mod.findings_for_settings(json.dumps({"enabledPlugins": {name: False}}), "proj")
+
+    def test_default_list_is_unchanged(self):
+        self.assertEqual(T.EXTRA_ENFORCING_PLUGINS, ())
+        self.assertEqual(T.ENFORCING_PLUGINS, self.SHIPPED)
+        self.assertEqual(self.disabled(T, "governance@my-market"), [])
+
+    def test_configured_id_is_watched_and_shipped_ids_stay(self):
+        mod = self.configured(["governance@my-market"])
+        self.assertEqual(mod.ENFORCING_PLUGINS, self.SHIPPED + ("governance@my-market",))
+        self.assertIn("governance@my-market", self.disabled(mod, "governance@my-market")[0])
+        for name in self.SHIPPED:
+            self.assertTrue(self.disabled(mod, name), name)
+        two = self.configured(["governance@a", "context-guard@a", "governance@bulletproof"])
+        self.assertEqual(two.ENFORCING_PLUGINS, self.SHIPPED + ("governance@a", "context-guard@a"))
+
+    def test_setting_it_back_to_empty_restores_the_default(self):
+        self.assertEqual(self.configured([]).ENFORCING_PLUGINS, self.SHIPPED)
+
+    def test_unsafe_ids_are_refused(self):
+        with open(SCRIPT, encoding="utf-8") as fh:
+            text = fh.read()
+        for bad in ("governance", '"x"@y', "a@b c", "a@b\n", "@m", "p@", "a@b@c", "a@b'"):
+            with self.assertRaises(ValueError, msg=bad):
+                SHC.set_enforcing_plugins(text, [bad])
+
+
 class EnvProjectAndArgv(_TreeBase):
     def test_project_env_denies_bash(self):
         self.write("settings.json", {"env": {"PYTHONPATH": "/tmp/x"}})

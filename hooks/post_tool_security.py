@@ -162,17 +162,18 @@ def _scan_for_pii_bulk(text: str):
     return findings
 
 
-def _emit_to_guardian(threat_kind: str, severity: str, evidence: dict, tool_name: str):
+def _emit_to_guardian(threat_kind: str, severity: str, evidence: dict, tool_name: str,
+                      input_data=None):
     """Best-effort: route findings to Guardian + audit bus if available."""
     try:
         from governance.lib.singletons import (
-            get_guardian_agent, load_session_state)
+            get_guardian_agent, load_session_state, session_id_for)
         from governance.lib.security.threat_detection import ThreatEvent
 
         from governance.lib.paths import hook_agent_id
         agent_id = hook_agent_id()
         session_state = load_session_state()
-        session_id = session_state.get("audit_session_id", "")
+        session_id = session_id_for(input_data, session_state) or ""
 
         evt = ThreatEvent(
             threat_id=str(uuid.uuid4()),
@@ -220,7 +221,7 @@ def main():
             findings.append({"kind": "SECONDARY_INJECTION", "severity": "HIGH", **hit})
             _emit_to_guardian("PROMPT_INJECTION", "HIGH",
                               {"method": "outbound_signature", "pattern": hit["pattern"]},
-                              tool_name)
+                              tool_name, data)
 
         # 2. Secret leakage
         secret_hits = _scan_for_secrets(text)
@@ -228,7 +229,7 @@ def main():
             findings.append({"kind": "SECRET_IN_RESPONSE", **hit})
             _emit_to_guardian("DATA_EXFILTRATION", hit["severity"],
                               {"secret_type": hit["type"], "offset": hit["offset"]},
-                              tool_name)
+                              tool_name, data)
 
         # 3. PII bulk
         pii_hits = _scan_for_pii_bulk(text)
@@ -236,7 +237,7 @@ def main():
             findings.append({"kind": "PII_BULK", **hit})
             _emit_to_guardian("DATA_EXFILTRATION", hit["severity"],
                               {"pii_type": hit["type"], "count": hit["count"]},
-                              tool_name)
+                              tool_name, data)
 
         if not findings:
             print(json.dumps({}))

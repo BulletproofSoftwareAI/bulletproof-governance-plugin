@@ -34,7 +34,7 @@ ATOMS = [
     "-I", "nft", "flush", "ipset", "fail2ban-client", "set", "ufw", "dscl", ".", "-create",
     "/Users/x", "usermod", "chmod", "600", "chown", "~/.ssh/authorized_keys", "/etc/ssh/sshd_config",
     ".env", "curl", "-X", "PATCH", "DELETE", "-d", "--data=", "-XDELETE", "'{\"status\":\"archived\"}'",
-    "http://localhost:3100/api/x", "netbird", "security", "delete-generic-password", "ssh", "srv4",
+    "http://localhost:8710/api/x", "netbird", "security", "delete-generic-password", "ssh", "srv4",
     "root@203.0.113.14", "sudo", "bash", "-c", "sed", "-i", "tee", "mv", "cp", "scp", "kill",
     "pkill", "killall", "sshd", "$(", ")", "`", "'", "\"", ";", "|", "&&", "||", "&", ">", ">>",
     "<", "<<EOF", "<<'EOF'", "<<-X", "EOF", "X", "\n", "\\\n", "\\", "$HOME", "${HOME}", "~",

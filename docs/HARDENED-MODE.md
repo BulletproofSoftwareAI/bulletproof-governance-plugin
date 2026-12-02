@@ -75,7 +75,20 @@ set it to any value. To pin the Codex binary that projects may name, add
 `--codex-path <absolute path>` to the `set-host-constants.py` run. It writes
 `CODEX_PATH_ALLOWED` in the tripwire and re-pins the installers. From then on, a project env
 may set `CODEX_PATH` only to that path; the comparison ignores case and surrounding
-whitespace. Any other value is a governance knob, so tool calls are refused.
+whitespace. Any other value is a governance knob, so tool calls are refused. The tripwire
+walks from the project up to `/`, so it also reads your own `~/.claude/settings.json` and
+`settings.local.json`. If one of them sets `CODEX_PATH` to a different value,
+`set-host-constants.py` refuses the `--codex-path` (exit 2) instead of installing a tripwire
+that would refuse every tool call: pass the value your settings use, or change the setting.
+
+**Tripwire setting: watched plugin ids.** The tripwire also refuses tool calls while project
+settings disable an enforcing plugin (`enabledPlugins`). It watches the install ids the repo
+documents (`governance@bulletproof`, `governance@governance`, `context-guard@bulletproof`,
+`context-guard@context-guard`, `claude-memory-plugin@claude-memory-plugin`). If you install an
+enforcing plugin from a marketplace with another name, add its id with
+`--enforcing-plugin <plugin>@<marketplace>` (repeatable) to the `set-host-constants.py` run. It
+writes `EXTRA_ENFORCING_PLUGINS` in the tripwire and re-pins the installers. The shipped ids
+stay watched.
 
 Two rules keep the installers' integrity checks consistent:
 

@@ -69,7 +69,7 @@ BACKUP="$BK/managed-settings.json.pre-hook-env"
 
 # source path -> sha256 (written by scripts/repin-installers.py). The operator: verify
 # these against the repo commit before running with sudo.
-PINS="$SRCDIR/disable_all_hooks_tripwire.py 8328aef67e5f94c7418b15f0688d956c1c313b6448fc88cf05600d60958e08cd
+PINS="$SRCDIR/disable_all_hooks_tripwire.py c94ee008c1497387f9105528a2f45263b90e8424a05337d2924f3969f5a7768d
 $SRCDIR/verified_run.py 30affcd75a50fed86389ea0f8fbe2767124ea495e9b974c76f7707ded4f562e1
 $SRCDIR/hook_env_wrap.py beb3982a0dca3485d686b06d32e3b1d8351fa1e727fda901c8c2b026bae4e8ba
 $SRCDIR/governance_pycache.py c7e715231c1e24e8418ddaed256899b2c9e948589824a43e433c29c8cf550d0f

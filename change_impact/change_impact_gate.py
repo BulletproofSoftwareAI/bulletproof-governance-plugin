@@ -765,6 +765,7 @@ class TxScan:
         self.search_texts = {}       # part key -> [normalised tool input that evidenced it] (CISO R2)
         self.search_seen = set()     # part keys matched by a call that did not count (block wording)
         self.written = set()
+        self.gate_state = set()      # the gate's own ledger and Stop detail files (gate_state_files)
         self.ask_ids = set()
         self.quote_times = {}        # norm(quote) -> [datetime]
         self.chain = []
@@ -1178,6 +1179,21 @@ def _reads_written(reads, written) -> bool:
     return False
 
 
+def _reads_gate_state(reads, gate_state) -> bool:
+    """A read path IS one of the gate's own state files. Exact files only: unlike
+    _reads_written, a directory that merely holds them (the home, ~/.claude) does not count,
+    so an ordinary search from the working directory is not flagged."""
+    for r in reads:
+        if r in gate_state or os.path.normpath(r) in gate_state:
+            return True
+        try:
+            if os.path.realpath(r) in gate_state:
+                return True
+        except (OSError, ValueError):
+            pass
+    return False
+
+
 UNKNOWN_WRITES = ("verified, but a Bash command this session could not be parsed for writes; verify with a command "
                   "that does not read session files")
 
@@ -1190,6 +1206,9 @@ def superseded_view(lg, applied=frozenset()):
     if not isinstance(lg, dict):
         return lg
     entries = [e for e in lg.get("entries") or [] if isinstance(e, dict)]
+    # Only a string id can name or be named by superseded_by. An entry with any other id is
+    # left as it is, for validate_entry to report (a list or dict id used to raise here).
+    entries = [e for e in entries if isinstance(e.get("id"), str)]
     by_id = dict((e.get("id"), e) for e in entries)
     flags, moved = {}, {}
     for e in entries:
@@ -1209,9 +1228,11 @@ def superseded_view(lg, applied=frozenset()):
     view = dict(lg)
     out = []
     for e in lg.get("entries") or []:
-        if isinstance(e, dict) and e.get("id") in flags:
+        if not (isinstance(e, dict) and isinstance(e.get("id"), str)):
+            pass
+        elif e.get("id") in flags:
             e = dict(e, _search_by=flags[e.get("id")])
-        elif isinstance(e, dict) and e.get("id") in moved:
+        elif e.get("id") in moved:
             e = dict(e, applications=list(e.get("applications") or []) + moved[e.get("id")])
         out.append(e)
     view["entries"] = out
@@ -1322,6 +1343,10 @@ def transcript_problems(lg, tx: TxScan, applied=frozenset()) -> list:
                 is_tool = k.startswith("tool:")
                 reads_files = (not is_tool and L.is_trivial_verify(v.get("command"), ALL_PATHS, tx.verify_cwd.get(k)))
 
+                def session_text(reads):
+                    """The read is of a file written this session, or of the gate's own state."""
+                    return _reads_written(reads, tx.written) or _reads_gate_state(reads, tx.gate_state)
+
                 def tainted(hit):
                     """R2-3: the result came after the written-set became unknown."""
                     pos, reads = hit
@@ -1333,13 +1358,14 @@ def transcript_problems(lg, tx: TxScan, applied=frozenset()) -> list:
 
                 if k not in tx.ran:
                     p = "verified, but the verify command was never run this session"
-                elif not is_tool and L.is_trivial_verify(v.get("command"), tx.written, tx.verify_cwd.get(k)):
+                elif not is_tool and L.is_trivial_verify(v.get("command"), tx.written | tx.gate_state,
+                                                         tx.verify_cwd.get(k)):
                     p = "verified, but the verify command is trivial or only reads a file written this session"
                 elif not hits:
                     p = "verified, but the evidence text is not in any tool output this session"
-                elif is_tool and all(h[1] and _reads_written(h[1], tx.written) for h in hits):
+                elif is_tool and all(h[1] and session_text(h[1]) for h in hits):
                     p = "verified, but the verify command is trivial or only reads a file written this session"
-                elif all(tainted(h) or (is_tool and h[1] and _reads_written(h[1], tx.written)) for h in hits):
+                elif all(tainted(h) or (is_tool and h[1] and session_text(h[1])) for h in hits):
                     p = UNKNOWN_WRITES
                 elif all(any(_before(i, r) for i in tx.ev_inputs.get(ev) or []) for r, _reads in hits):
                     p = ("verified, but the evidence text also appears in a tool input this session (agent-written, "
@@ -1472,6 +1498,102 @@ def stop_reason(key: str, items: list, unverifiable_only: bool, why) -> str:
     return "\n".join(lines)
 
 
+def ledger_dir_path() -> str:
+    return os.path.join(isolation_guard(CTX.home), ".claude", "state", "impact-ledgers")
+
+
+STOP_DETAIL_SUFFIX = ".stop.txt"
+MAX_NOTICE_REFS = 6
+MAX_NOTICE_REF_CHARS = 24
+
+
+def stop_detail_path(key: str) -> str:
+    return os.path.join(ledger_dir_path(), key + STOP_DETAIL_SUFFIX)
+
+
+def write_stop_detail(key: str, text: str) -> str:
+    """Write the full Stop text (items, one repair per item, the resolve menu) next to the
+    ledger and return its path. Atomic, 0600, never follows a link. Raises OSError on refusal;
+    the caller then falls back to the full text inline, so the repairs are never lost."""
+    final = stop_detail_path(key)
+    bad = L._check_dir(os.path.dirname(final))
+    if bad:      # the same trust rule as the ledger itself: a real dir we own, mode 0700
+        raise OSError("ledger dir %s" % bad)
+    tmp = "%s.tmp.%d" % (final, os.getpid())
+    data = (text + "\n").encode("utf-8")
+    old = os.umask(0o077)
+    try:
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try:
+            try:
+                view = memoryview(data)
+                while view:
+                    view = view[os.write(fd, view):]
+            finally:
+                os.close(fd)
+            os.replace(tmp, final)   # replaces a link or FIFO itself; a directory there raises
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+    finally:
+        os.umask(old)
+    return final
+
+
+def clear_stop_detail(key: str) -> None:
+    """A pass removes the last block's detail file, so it never claims open items that are
+    closed. Best effort."""
+    try:
+        os.unlink(stop_detail_path(key))
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def stop_notice(items: list, unverifiable_only: bool, detail: str) -> str:
+    """The short Stop reason. Claude Code prints a Stop block reason in the terminal in full,
+    so it carries only the signature, which items are open, and where the repairs are."""
+    refs = []
+    for eid, n, _name, _problem in items:
+        ref = "%s" % (eid,) if n is None else "%s dep %s" % (eid, n)
+        # Mask before the cut: a cut first can leave a piece of a secret too short to be masked.
+        ref = " ".join(_mask(ref).split())[:MAX_NOTICE_REF_CHARS]   # one line, whatever the ledger holds
+        if ref not in refs:
+            refs.append(ref)
+    shown = ", ".join(refs[:MAX_NOTICE_REFS])
+    if len(refs) > MAX_NOTICE_REFS:
+        shown += " and %d more" % (len(refs) - MAX_NOTICE_REFS)
+    head = OWN_SIGNATURES[1] if unverifiable_only else OWN_SIGNATURES[0]
+    return ("%s — %d unresolved (%s).\n"
+            "Read %s for each item's problem and exact repair command, resolve them, then end the turn."
+            % (head, len(items), shown, detail))
+
+
+def gate_state_files(key: str) -> set:
+    """Every file in the ledger directory, plus this session's ledger and Stop detail. The gate
+    and the ledger CLI write them from text the agent supplied (dependent names, problems), so
+    a verify command that only reads one of them proves nothing: TxScan counts them as written
+    this session (the trivial-verify rule)."""
+    d = ledger_dir_path()
+    out = {os.path.join(d, key + ".json"), stop_detail_path(key)}
+    try:
+        out.update(os.path.join(d, name) for name in os.listdir(d))
+    except OSError:
+        pass
+    for path in list(out):
+        try:
+            out.add(os.path.realpath(path))
+        except (OSError, ValueError):
+            pass
+    return out
+
+
 def _stamp(key: str, **fields) -> None:
     try:
         with L.lock(key, timeout=APP_LOCK_TIMEOUT):
@@ -1523,7 +1645,7 @@ def run_stop(raw: str) -> None:
         emit_stop_pass()
         return
     key = fast_ledger_key(payload)
-    path = os.path.join(isolation_guard(CTX.home), ".claude", "state", "impact-ledgers", key + ".json")
+    path = os.path.join(ledger_dir_path(), key + ".json")
     # R5-T3 (spec §19.3): no process-env skip. A project settings env block reaches hooks
     # (V-7), so CLAUDE_CODE_ENTRYPOINT / *_SKIP_HEADLESS are never read here. Headless
     # agents that run under another account are excluded by the managed command's uid guard.
@@ -1560,7 +1682,9 @@ def run_stop(raw: str) -> None:
     tx = None
     unverifiable = []
     if items or needs_tx:
-        tx = TxScan(lg, applied).run(payload.get("transcript_path"), key, with_subagents=needs_tx)
+        tx = TxScan(lg, applied)
+        tx.gate_state = gate_state_files(key)
+        tx = tx.run(payload.get("transcript_path"), key, with_subagents=needs_tx)
         if needs_tx:
             if tx.unreadable:
                 unverifiable = unverifiable_items(lg, tx.unreadable, applied)
@@ -1577,6 +1701,7 @@ def run_stop(raw: str) -> None:
         stamp_now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         _stamp(key, last_stop_check=stamp_now)
     if not items and not unverifiable:
+        clear_stop_detail(key)
         log_row(row, "pass")
         emit_stop_pass()
         return
@@ -1602,7 +1727,14 @@ def run_stop(raw: str) -> None:
         _stamp(key, last_stop_block_at=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
     log_row(row, "blocked")
     why = tx.unreadable if tx is not None else None
-    emit_block(stop_reason(key, all_items, unverifiable_only=not items, why=why))
+    full = stop_reason(key, all_items, unverifiable_only=not items, why=why)
+    try:
+        detail = write_stop_detail(key, full)
+    except Exception as exc:  # noqa: BLE001 - no detail file: the full text goes inline instead
+        internal_error("write stop detail", exc, payload, path="stop")
+        emit_block(full)
+        return
+    emit_block(stop_notice(all_items, unverifiable_only=not items, detail=detail))
 
 
 # ---------------------------------------------------------------------------

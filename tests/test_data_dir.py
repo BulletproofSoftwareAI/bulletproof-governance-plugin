@@ -263,7 +263,8 @@ def test_migration_from_old_layout(tmp_path):
     assert _event_ids(d / "audit.db") == want_ids
     # Newest old copy wins for single files; nothing older overwrites it.
     assert "v020" in (d / "tool-tiers.yaml").read_text()
-    assert json.loads((d / "session-state.json").read_text()) == {"from": "v020"}
+    # session-state.json is archived, never made live: its session id is the old install's.
+    assert not (d / "session-state.json").exists()
     assert (d / "manifests" / "agent-v010.yaml").exists() and (d / "manifests" / "agent-v020.yaml").exists()
     assert (d / "manifests" / "unknown.yaml").exists()
     assert "v020" in (d / "logs" / "hook-wrapper.log").read_text()
@@ -272,6 +273,7 @@ def test_migration_from_old_layout(tmp_path):
         arch = d / "migrated" / ("governance-" + v)
         assert _rows(arch / "state" / "audit.db") == rows
         assert (arch / "governance-state" / "hook-wrapper.log").exists()
+        assert (arch / "state" / "session-state.json").exists()
     # Templates the old installs did not have are seeded from the new version.
     for name in ("host-allowlist.yaml", "classification-patterns.yaml", "security-config.yaml"):
         assert (d / name).read_bytes() == (new / "state" / name).read_bytes()
@@ -475,7 +477,7 @@ def test_repeat_migrate_from_never_overwrites_live_files(tmp_path):
     env = _clean_env(tmp_path / "home", CLAUDE_PLUGIN_DATA=pdata)
     d, _ = _ensure(new, env, tmp_path)
     live = ["tool-tiers.yaml", "host-allowlist.yaml", "manifests/agent-v020.yaml",
-            "manifests/agent-v010.yaml", "session-state.json", "logs/hook-wrapper.log"]
+            "manifests/agent-v010.yaml", "logs/hook-wrapper.log"]
     for rel in live:
         assert (d / rel).is_file(), rel
         (d / rel).write_text("live edit of %s after the migration\n" % rel)

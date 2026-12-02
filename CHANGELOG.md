@@ -21,6 +21,93 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   `tests/test_uid_without_passwd.py` covers each site with and without the entry. The
   installer sha256 pins for the changed pinned files are recomputed
   (`scripts/repin-installers.py`).
+- **The delegation breadth cap counts per Claude Code session.** `pre_tool_check.py` took
+  the audit session only from `<data>/session-state.json`, which only `session_start.py`
+  rewrites, and the default `hooks.json` does not arm it. A data dir holding an old
+  `audit_session_id` (copied by the legacy migration, or left by a SessionStart armed once)
+  therefore counted every `Agent`/`Task` dispatch of every later session against one
+  `max_delegation_count` (50 for the top-level session): after 50 in total, every dispatch
+  was denied "Delegation breadth limit reached (50/50)", for good. A fresh install had no id
+  at all, so the cap never fired. The hooks now take the session from the hook input's
+  `session_id` (what Claude Code sends with every call), falling back to the file only when
+  the input has none: `pre_tool_check.py`, `pre_tool_security.py`, `post_tool_metrics.py`,
+  `post_tool_security.py`, `post_task_cleanup.py` and `memory_integrity_hook.py`, through
+  one helper (`singletons.session_id_for`). `session_start.py` records the same id, so a
+  manifest it registers is found by the other hooks. `memory_integrity_hook.py`, when armed,
+  no longer needs `session_start.py` for the provenance session.
+- **The legacy migration no longer makes `session-state.json` live.** It is still archived
+  under `migrated/`; its session id and pending gate belong to the old install.
+- **The change-impact installer writes a fail-closed PreToolUse gate entry.**
+  `build_settings_candidate.py` (and its copies in `install-change-impact-gate.sh` and
+  `change-impact-ctl.sh`) built the gate's PreToolUse entry without `"onFailure": "block"`,
+  so a gate that crashed, could not start or timed out let the call through, and an install
+  rebuilt the entry without a flag added by hand. The PreToolUse entry now carries it; Stop
+  and SessionStart stay unset (a blocking crashed Stop gate would trap the session). The
+  VALIDATOR requires it, so `change-impact-ctl.sh --verify` from this version reports an
+  entry installed by an earlier one as differing until the installer is run again (the
+  rebuild replaces it in place). Installer pins recomputed (`scripts/repin-installers.py`).
+- **A ledger entry with a non-string id no longer makes the change-impact Stop gate pass.**
+  An entry whose `id` was a list or object raised `TypeError` (unhashable) in the gate's
+  superseded view and in the ledger's entry key before any check ran, and the gate failed
+  open. Only a string id is now used as a key; such an entry is reported as invalid and the
+  turn is blocked. Installer pins recomputed for the gate and the ledger.
+- **`set-host-constants.py --codex-path` refuses a value the account's own settings
+  contradict.** The tripwire walks from the project up to `/`, so it reads
+  `~/.claude/settings{,.local}.json` too: a `--codex-path` that differed from a `CODEX_PATH`
+  set there installed a tripwire that refused every non-read-only tool call. It is now an
+  install-time error (exit 2). Without `--codex-path` (the default) `CODEX_PATH` is not a
+  governance knob and is never refused; a test now covers that through a user settings file.
+- **Reading the change-impact gate's own files no longer verifies a dependent.** The ledger
+  files in `~/.claude/state/impact-ledgers/` hold text the agent itself supplied through the
+  ledger CLI (dependent names, evidence), so a "verify" that read one back (`cat <ledger>`,
+  `tool:Read` of it) could close a dependent with evidence the agent wrote. The Stop gate now
+  counts every file in that directory as written this session: such a verify is reported as
+  "trivial or only reads a file written this session". A search over a directory that only
+  contains the ledger directory still counts. Installer pins recomputed for the gate.
+
+### Changed
+- **The change-impact Stop block is a two-line notice.** Claude Code prints a Stop block
+  reason in the terminal in full, so the gate now emits the signature, the open item refs
+  (at most six, masked) and the path of a detail file, `<key>.stop.txt` beside the ledger in
+  `~/.claude/state/impact-ledgers/`, which holds the unchanged full text (each item's
+  problem and repair, the resolve menu). The file is written atomically at 0600, never
+  through a link and only into a ledger directory that passes the ledger's trust check; if
+  it cannot be written the full text is emitted inline as before. A pass removes it,
+  `impact_ledger.py` prune ages it out after 30 days (and sweeps crashed tmp files), and
+  reading it back is never verify evidence. The signature is unchanged, so the
+  once-per-chain check is too. Installer pins recomputed for the gate and the ledger.
+
+### Added
+- **The tripwire's watched plugin ids can be extended.** `set-host-constants.py
+  --enforcing-plugin <plugin>@<marketplace>` (repeatable) writes `EXTRA_ENFORCING_PLUGINS` in
+  `disable_all_hooks_tripwire.py`, for an enforcing plugin installed from a marketplace with
+  another name; the shipped ids stay watched and the default list is unchanged. Installer pins
+  recomputed for the tripwire (`harden-hook-env.sh`,
+  `install-second-workstation-core-guards.sh`).
+- **The approval gate can wait for the operator.** `GOVERNANCE_APPROVAL_WAIT_S` (seconds,
+  default 0 = unchanged: one check, then deny) makes the gate, once its request has reached
+  the operator through the out-of-band approver, ask that approver again with
+  `verify_live(digest, wait=N)`, so an approval given within N seconds releases the same
+  call instead of deny, approve, retry. A wait that ends unapproved is the same deny and
+  says how long it waited; no wait when no request reached the operator. Capped at 300 s,
+  inside the approval hook's 570 s evaluate budget (a test pins the relation). The `web`
+  approver is unaffected (it already waits).
+
+### Tests
+- `tests/test_delegation_session_scope.py`: migrated state with 50 dispatches under the old
+  id does not block a new session; on a fresh install the 51st dispatch in one session is
+  blocked; a new session starts a new count. `tests/test_data_dir.py` checks
+  `session-state.json` is archived, not copied; `tests/test_memory_integrity_hook_runs.py`
+  checks the provenance session comes from the hook input.
+- `change_impact/tests/test_build_settings_candidate.py`: `three_entries_exact` checks
+  `onFailure` per event; `cli_pre_gate_fails_closed` builds from a scratch copy of the
+  target settings and runs the installer's embedded VALIDATOR on the result, with and
+  without the flag.
+- `scripts/tests/test_disable_all_hooks_tripwire.py`: `CodexPathInUserSettings` (default
+  install with `CODEX_PATH` in user settings allows; a contradicting `--codex-path` is refused
+  at install, a matching or absent one is not) and `EnforcingPluginSetting`.
+- `change_impact/tests/test_gate_stop.py`: `non_string_entry_id_blocks` (list, object,
+  number and null ids, alone and beside a superseded pair).
 
 ## 0.3.16 — 2026-11-29
 
@@ -881,14 +968,14 @@ and the docs say what the code does. Upgrade notes are marked inline and collect
   changes, sha256 `cf5cdcea…`); the installer pins follow.
 
 ### Removed
-- Removed operator-specific integration rules: the change-impact classifier no longer
-  carries rules for a single deployment's agent platform. Gone: the `pc.sh` wrapper-script HTTP
-  form (and its `http:<platform>:` targets), the loopback port-3100 exception to the
-  local-dev-server rule (every loopback PATCH/DELETE on the local host is now B-HTTP), the
-  agent-shell wrapper path in H-FILE-SSH, the platform's entries in the daemon and
-  infrastructure-MCP lists, its account in the example estate, and the clauses that named
-  it in the dependents hints and the deny message. Generic rules whose examples named it
-  keep their tests with neutral names.
+- Removed operator-specific integration rules: the change-impact classifier no longer carries
+  rules for a single deployment's agent platform. Gone: the HTTP form of a local operator
+  CLI's wrapper script (and its `http:<platform>:` targets), the loopback exception for a
+  local API port in the local-dev-server rule (every loopback PATCH/DELETE on the local host
+  is now B-HTTP), the agent-shell wrapper path in H-FILE-SSH, the platform's entries in the
+  daemon and infrastructure-MCP lists, its account in the example estate, and the clauses
+  that named it in the dependents hints and the deny message. Generic rules whose examples
+  named it keep their tests with neutral names.
 
 ### Changed
 - The change-impact ledger's accept-broken action is now `accepted_by_operator`, and the CLI

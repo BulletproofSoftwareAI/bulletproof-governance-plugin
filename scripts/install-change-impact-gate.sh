@@ -53,12 +53,12 @@ GATE_FILES="change_impact_gate.py impact_ledger.py change_impact_classifier.py"
 # CISO L1: sha256 of every manifest file at this commit, checked after staging, so the staged
 # bytes do not rest on git SHA-1 alone. Generated with the installer (splice.py).
 MANIFEST_SHA256="
-change_impact/change_impact_gate.py 50325c2ddb53275238dd87c5c3d0715d58aa2c166ee444231441b13d71194b4f
-change_impact/impact_ledger.py d3684207f67dd9c6469a974a1e3a259a90328ea6727f68f79bc5e42112481a56
+change_impact/change_impact_gate.py b2968c2b5a61bc33df3071123bb0d8a1dda7980cd2706b4fcedf31c8a0ce6b2e
+change_impact/impact_ledger.py 709ff9c4ee5248a007ecfed57a4953eaaad407f66bc1868ef11d94ca6227e613
 change_impact/change_impact_classifier.py 647807e4dadc235579f9b209780502ed4f5cb7904bd6e070a6c4e3a0e6d78a17
-change_impact/$BSC.py 8935de4ced2316df5f937310e5feab5b69a919d90c2244a1d841a018837e33f8
+change_impact/$BSC.py 215a8c2befa9d7554da9b79446940980c1d760b5c98de1c6d1280f92f8e6e4dc
 change_impact/$SMK.py f85486d93b1a8e5738a02753ae5bba41737da0e1fae3feaba04f463562439dea
-scripts/change-impact-ctl.sh 7cda08476c43b9c96195b6d6fd5fe1a15f3e0bb5485f2fdf0dba196936275c6c
+scripts/change-impact-ctl.sh 7510f3bfd1f37ed731cb87e67e9b49b76112419b959c04245387be1d267350e9
 "
 # CISO M1: the shared modules the gate imports, copied in step 6 from $GOV (or, for --check
 # only, --shared-dir). The pins are the sha256 of this repo's shipped copies,
@@ -511,8 +511,13 @@ def gate_command(mode, fixed):
 
 def gate_block(event, fixed):
     mode, matcher, timeout = VAL_SPEC[event]
-    return {"matcher": matcher, "hooks": [{"type": "command", "command": gate_command(mode, fixed),
-                                           "timeout": timeout}]}
+    h = {"type": "command", "command": gate_command(mode, fixed), "timeout": timeout}
+    if event == "PreToolUse":
+        # Fail CLOSED. With onFailure unset, a gate that crashes, cannot start or times out
+        # lets the call through (Claude Code hooks reference). Stop and SessionStart stay
+        # unset: a crashed Stop gate that blocked would trap the session.
+        h["onFailure"] = "block"
+    return {"matcher": matcher, "hooks": [h]}
 
 
 def _no_dup_pairs(pairs):

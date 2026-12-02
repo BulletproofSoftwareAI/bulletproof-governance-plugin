@@ -153,6 +153,9 @@ def case_three_entries_exact():
         eq(b["matcher"], matcher, ev + " matcher")
         eq(h["timeout"], timeout, ev + " timeout")
         eq(h["type"], "command", ev + " type")
+        # The PreToolUse gate fails closed; Stop/SessionStart must not (a blocking crashed
+        # Stop gate would trap the session).
+        eq(h.get("onFailure"), "block" if ev == "PreToolUse" else None, ev + " onFailure")
         eq(len(b["hooks"]), 1, ev + " block holds only the gate hook")
         eq(h["command"], EXPECTED_PRE[: -len("--pre'")] + "--" + mode + "'", ev + " command")
 
@@ -707,6 +710,41 @@ def case_validator_rejects_wrong_matcher_timeout_extra_hook():
         eq(rc, 1, "rc (%s)" % out)
 
 
+def case_cli_pre_gate_fails_closed():
+    """The installer's own build path on a scratch target settings file: the CLI writes a
+    PreToolUse gate entry carrying "onFailure": "block" (a crashed, unstartable or timed-out
+    gate otherwise lets the call through), and the installer's embedded VALIDATOR (the copy
+    it runs as root) accepts it and rejects the same entry without it."""
+    import _root_scripts as RS
+    installer_validator = RS.extract_block(RS.require(RS.INSTALLER), "VALIDATOR", "installer")
+    d = _tmpdir()
+    try:
+        target = os.path.join(d, "managed-settings.json")
+        shutil.copy(FIXTURE, target)
+        out = os.path.join(d, "candidate.json")
+        r = _run_cli("--in", target, "--out", out)
+        eq(r.returncode, 0, "build rc (%r)" % r.stderr)
+        with open(out) as fh:
+            cand = json.load(fh)
+        got = {ev: h.get("onFailure") for ev, _, _, h in _gate_hooks(cand)}
+        eq(got, {"PreToolUse": "block", "Stop": None, "SessionStart": None}, "onFailure per event")
+
+        def run(c):
+            cp = _write_json(d, "check.json", c)
+            v = subprocess.run([PY, "-I", "-c", installer_validator, target, cp], capture_output=True,
+                               text=True, timeout=30, cwd="/")
+            return v.returncode, v.stdout
+        eq(run(cand), (0, "VALIDATOR PASS\n"), "installer VALIDATOR accepts the fail-closed entry")
+        for ev, _, _, h in _gate_hooks(cand):
+            if ev == "PreToolUse":
+                del h["onFailure"]
+        rc, msg = run(cand)
+        eq(rc, 1, "installer VALIDATOR rejects a PreToolUse gate without onFailure (%s)" % msg)
+        check("--pre block differs" in msg, msg)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def case_validator_rejects_gate_under_other_event():
     live = _fixture()
     cand = B.build(live)
@@ -1125,6 +1163,7 @@ CASES = [
     ("validator_rejects_noncanonical_commands", case_validator_rejects_noncanonical_commands),
     ("validator_rejects_wrong_matcher_timeout_extra_hook", case_validator_rejects_wrong_matcher_timeout_extra_hook),
     ("validator_rejects_gate_under_other_event", case_validator_rejects_gate_under_other_event),
+    ("cli_pre_gate_fails_closed", case_cli_pre_gate_fails_closed),
     ("validator_rejects_duplicate_keys", case_validator_rejects_duplicate_keys),
     ("validator_accepts_empty_env_and_event_lists", case_validator_accepts_empty_env_and_event_lists),
     ("cli_builds_empty_env_and_event_lists", case_cli_builds_empty_env_and_event_lists),

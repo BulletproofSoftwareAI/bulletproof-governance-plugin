@@ -91,6 +91,28 @@ def load_session_state() -> dict:
         return {}
 
 
+_MAX_SESSION_ID_LEN = 128  # the audit store's limit for audit_session_id
+
+
+def session_id_for(input_data, session_state: Optional[dict] = None) -> Optional[str]:
+    """The audit session a hook call belongs to.
+
+    Claude Code sends the session as "session_id" in every hook's stdin JSON; that value
+    wins. session-state.json's audit_session_id is only the fallback for a payload without
+    one. The file is rewritten only by the SessionStart hook, which the default hooks.json
+    does not arm, so keying on it made the per-session delegation cap span every session
+    (a stale id locked dispatches out for good) or never fire (no id at all).
+    """
+    sid = input_data.get("session_id") if isinstance(input_data, dict) else None
+    if isinstance(sid, str):
+        sid = sid.strip()
+        if 0 < len(sid) <= _MAX_SESSION_ID_LEN:
+            return sid
+    if session_state is None:
+        session_state = load_session_state()
+    return session_state.get("audit_session_id")
+
+
 def write_session_state(state: dict) -> None:
     state_path = paths.ensure_data_dir() / "session-state.json"
     state_path.parent.mkdir(parents=True, exist_ok=True)
