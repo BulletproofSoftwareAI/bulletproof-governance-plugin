@@ -2,7 +2,7 @@
 
 Usage: /usr/bin/python3 -I trust_check.py interpreter|file <absolute path>
 Exit 0 when the path may be used; otherwise exit 1 and print why. Standard library only;
-the rules are governance/lib/paths.py trusted_interpreter and trusted_root_file.
+the rules are governance/lib/paths.py interpreter_refusal and root_file_refusal.
 """
 import sys
 from pathlib import Path
@@ -16,8 +16,8 @@ def main(argv) -> int:
         return 2
     try:
         from governance.lib import paths
-        why = (paths.trusted_interpreter(argv[2]) if argv[1] == "interpreter"
-               else paths.trusted_root_file(argv[2]))
+        why = (paths.interpreter_refusal(argv[2]) if argv[1] == "interpreter"
+               else paths.root_file_refusal(argv[2]))
     except Exception as e:  # fail closed: an unchecked path is never used
         why = "%s refused (check failed: %s)" % (argv[2], type(e).__name__)
     if why:

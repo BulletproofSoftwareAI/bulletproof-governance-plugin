@@ -114,7 +114,7 @@ def hostile_env(base, d):
         p = os.path.join(d, "fakebin", tool)
         with open(p, "w") as fh:
             fh.write("#!/bin/sh\n/usr/bin/touch %s/fake_%s\nexit 0\n" % (pwn, tool))
-        os.chmod(p, 0o755)
+        os.chmod(p, 0o700)  # executable for the account running the dry run, nobody else
     with open(os.path.join(d, "pp", "sitecustomize.py"), "w") as fh:
         fh.write("open(%r + '/sitecustomize', 'w').close()\n" % pwn)
     with open(os.path.join(d, "bashenv.sh"), "w") as fh:

@@ -316,7 +316,7 @@ def _resolve_policy_dir(d: Path, allow_dotdot: bool = False):
     return cur, None
 
 
-def trusted_root_file(path, _hops: int = 0) -> Optional[str]:
+def root_file_refusal(path, _hops: int = 0) -> Optional[str]:
     """None when path is a regular file root owns and nobody else can write, reached through
     directories and symlinks that pass the policy-dir rules (_resolve_policy_dir); else
     why not. In policy mode the hook wrappers source or run a file only when this passes."""
@@ -343,16 +343,16 @@ def trusted_root_file(path, _hops: int = 0) -> Optional[str]:
             target = Path(os.readlink(str(q)))
         except OSError as e:
             return "%s refused (%s)" % (q, e.strerror or type(e).__name__)
-        return trusted_root_file(target if target.is_absolute() else parent / target, _hops + 1)
+        return root_file_refusal(target if target.is_absolute() else parent / target, _hops + 1)
     return _check_node(q, st, want_dir=False)
 
 
-def trusted_interpreter(py) -> Optional[str]:
+def interpreter_refusal(py) -> Optional[str]:
     """None when py (the governance venv's python) may run a hook in policy mode: the
-    interpreter and every link to it pass trusted_root_file, and the venv dir, its lib dir
+    interpreter and every link to it pass root_file_refusal, and the venv dir, its lib dir
     and each site-packages dir pass the dir rules, so no module can be planted. Else why
     not. A venv the agent's user can write is the same hole as GOVERNANCE_PYTHON."""
-    why = trusted_root_file(py)
+    why = root_file_refusal(py)
     if why:
         return why
     venv = Path(str(py)).parent.parent
@@ -368,7 +368,7 @@ def trusted_interpreter(py) -> Optional[str]:
     cfg = real / "pyvenv.cfg"
     if not os.path.lexists(str(cfg)):
         return None
-    why = trusted_root_file(cfg)
+    why = root_file_refusal(cfg)
     if why:
         return why
     # The base installation the venv runs on (its stdlib): `home` and the lib dirs beside it.
@@ -385,6 +385,12 @@ def trusted_interpreter(py) -> Optional[str]:
                 if why:
                     return why
     return None
+
+
+# The earlier names, kept for callers outside this module. Both functions return the reason
+# a path is refused (None when it may be used), so they are named for that.
+trusted_root_file = root_file_refusal
+trusted_interpreter = interpreter_refusal
 
 
 def _read_nofollow(path: Path, check: bool, nofollow: bool = True) -> str:
