@@ -8,7 +8,7 @@ so the root side can verify them. This repo ships them for the EXAMPLE account
 `alice` (home /Users/alice, uid 501). Before using hardened mode on your machine:
 
     python3 scripts/set-host-constants.py --user bob            # home/uid from the passwd db
-    python3 scripts/set-host-constants.py --user bob --home /Users/bob --uid 502 --repo ~/src/governance-plugin
+    python3 scripts/set-host-constants.py --user bob --home /Users/bob --uid 505 --repo ~/src/governance-plugin
     git diff                                                    # REVIEW before any sudo run
     git commit -m "host constants for bob" -- <the files listed>
 

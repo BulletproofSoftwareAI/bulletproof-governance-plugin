@@ -145,7 +145,7 @@ def case_c_ssh_payload_positives():
 def case_d_issue_patch_is_broad():
     for c in ['curl -s -X PATCH "$TRACKER_API_URL/api/issues/$TRACKER_TASK_ID" -H "Content-Type: application/json" '
               '-d \'{"status":"done"}\'',
-              "curl -X PATCH http://localhost:3100/api/issues/ADV-12/ -d '{\"status\":\"cancelled\"}'",
+              "curl -X PATCH http://localhost:8710/api/issues/ADV-12/ -d '{\"status\":\"cancelled\"}'",
               "gh api -X PATCH repos/o/r/issues/12 -f state=closed"]:
         hs = hits(c)
         check(not [h for h in hs if h.level in ("high", "tamper")], "issue PATCH not HIGH: %s -> %r" % (c, hs))

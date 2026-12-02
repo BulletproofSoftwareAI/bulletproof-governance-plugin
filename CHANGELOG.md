@@ -968,14 +968,14 @@ and the docs say what the code does. Upgrade notes are marked inline and collect
   changes, sha256 `cf5cdcea…`); the installer pins follow.
 
 ### Removed
-- Removed operator-specific integration rules: the change-impact classifier no longer
-  carries rules for a single deployment's agent platform. Gone: the `pc.sh` wrapper-script HTTP
-  form (and its `http:<platform>:` targets), the loopback port-3100 exception to the
-  local-dev-server rule (every loopback PATCH/DELETE on the local host is now B-HTTP), the
-  agent-shell wrapper path in H-FILE-SSH, the platform's entries in the daemon and
-  infrastructure-MCP lists, its account in the example estate, and the clauses that named
-  it in the dependents hints and the deny message. Generic rules whose examples named it
-  keep their tests with neutral names.
+- Removed operator-specific integration rules: the change-impact classifier no longer carries
+  rules for a single deployment's agent platform. Gone: the HTTP form of a local operator
+  CLI's wrapper script (and its `http:<platform>:` targets), the loopback exception for a
+  local API port in the local-dev-server rule (every loopback PATCH/DELETE on the local host
+  is now B-HTTP), the agent-shell wrapper path in H-FILE-SSH, the platform's entries in the
+  daemon and infrastructure-MCP lists, its account in the example estate, and the clauses
+  that named it in the dependents hints and the deny message. Generic rules whose examples
+  named it keep their tests with neutral names.
 
 ### Changed
 - The change-impact ledger's accept-broken action is now `accepted_by_operator`, and the CLI

@@ -112,7 +112,7 @@ GOOD_PATTERNS = [
     "file:local:/users/alice/.ssh/authorized_keys",
     "launchd:local:com.alice.*",
     "file:local:/users/alice/code/x/.env*",
-    "http:localhost_3100:patch /api/environments/82c3fc04",
+    "http:localhost_8710:patch /api/environments/82c3fc04",
     "cmd:local:unclassifiable-launchd",
     "mcp:hostinger-mcp:vps_stopvirtualmachinev1:123",
     "docker:srv4:svcbot-api",
@@ -155,7 +155,7 @@ def case_kinds_cover_classifier_targets():
         ("Bash", {"command": "launchctl bootout gui/501/com.alice.memory-digest"}),
         ("Bash", {"command": "docker stop a b"}),
         ("Bash", {"command": "ssh srv4 systemctl stop fail2ban"}),
-        ("Bash", {"command": "curl -s -X PATCH http://localhost:3100/api/environments/82c3fc04 -d '{}'"}),
+        ("Bash", {"command": "curl -s -X PATCH http://localhost:8710/api/environments/82c3fc04 -d '{}'"}),
         ("Bash", {"command": "crontab -r"}),
         ("Bash", {"command": "pm2 stop api"}),
         ("Bash", {"command": "pkill -f ollama"}),
@@ -332,7 +332,7 @@ def case_entry_search_type_l1():
         e["dependents_search"]["commands"] = [cmd]
         problems_contain(L.validate_entry(e), "search-type")
     for cmd in ["grep -rn x ~/Code", "rg -n agent ~/Code", "find ~ -name '*.plist'", "ls -la ~/Library/LaunchAgents",
-                "jq . file.json", "curl -s localhost:3100/api/companies", "launchctl list | grep alice",
+                "jq . file.json", "curl -s localhost:8710/api/projects", "launchctl list | grep alice",
                 "systemctl list-dependencies --reverse nginx", "docker network inspect bridge",
                 "ssh srv4 'grep -rn svcbot /etc'", "crontab -l", "memory_recall agent ssh key",
                 "rag_search containment", "Grep authorized_keys", "Glob **/*.plist", "git grep -n key",

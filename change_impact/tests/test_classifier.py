@@ -832,10 +832,10 @@ for c in ["chmod +x scripts/build.sh", "chmod 600 /private/tmp/claude-501/x/key.
 bash("t4_perms_scratch", "chmod 600 /private/tmp/claude-501/x/key.pem", None)
 
 # H-HTTP (D2 negatives first, then positives incl. N-1 attached forms)
-for c in ["curl -s http://localhost:3100/api/health",
+for c in ["curl -s http://localhost:8710/api/health",
           "curl -X GET \"https://x/api/c?status=archived\"",
-          "curl -s \"localhost:3100/api/agents?status=paused\"",
-          "curl -X POST localhost:3100/api/issues -d '{\"title\":\"x\"}'",
+          "curl -s \"localhost:8710/api/agents?status=paused\"",
+          "curl -X POST localhost:8710/api/issues -d '{\"title\":\"x\"}'",
           "curl -X HEAD -d '{\"status\":\"archived\"}' x",
           "curl -d @body.json -X POST https://x/api/c/1",
           "curl -G -d 'status=archived' https://x/api/c",
@@ -859,7 +859,7 @@ hi("curl --request=PATCH 'https://api.x.com/v1/a?x=1'", "H-HTTP", ["http:api.x.c
 hi("curl -X=DELETE https://x/a", "H-HTTP", ["http:x:delete /a"])
 hi("curl --method=PATCH https://x/a", "H-HTTP", ["http:x:patch /a"])
 hi("curl --json '{\"status\": \"terminated\"}' https://x/api/vm/9", "H-HTTP", ["http:x:post /api/vm/9"])
-hi("http PATCH tracker.example.com:3100/api/x name=y", "H-HTTP", ["http:tracker.example.com_3100:patch /api/x"])
+hi("http PATCH tracker.example.com:8710/api/x name=y", "H-HTTP", ["http:tracker.example.com_8710:patch /api/x"])
 hi("http POST https://x/api/y status=paused", "H-HTTP", ["http:x:post /api/y"])
 hi("wget --method=DELETE https://x/y", "H-HTTP", ["http:x:delete /y"])
 hi("ssh srv4 \"curl -s -X DELETE http://127.0.0.1:8080/api/v1/x\"", "H-HTTP", ["http:127.0.0.1_8080:delete /api/v1/x"])
@@ -1187,7 +1187,7 @@ for c in ["python3 -c \"import requests; requests.patch('https://x/a', json={})\
 br("chmod +x scripts/build.sh", "B-PERMS")
 
 for c in ["rm -r src/old", "rm -rf build", "rm /tmp/x", "mv /private/tmp/claude-501/a /private/tmp/claude-501/b",
-          "curl -X POST localhost:3100/api/issues -d '{\"title\":\"x\"}'",
+          "curl -X POST localhost:8710/api/issues -d '{\"title\":\"x\"}'",
           "curl -X POST http://127.0.0.1:8080/x -d 'a=1'",
           "python3 -c \"import requests; requests.get(u)\"", "git checkout -- src/app.py",
           "git checkout main", "kill 12345", "node -e \"console.log('delete')\"", "pip3 install x",
