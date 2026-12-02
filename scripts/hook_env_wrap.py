@@ -304,8 +304,10 @@ def load_strict(path):
 
 
 def write_new_file(path, doc):
-    """Create path (O_EXCL, O_NOFOLLOW) with doc; on any failure remove what was created."""
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    """Create path (O_EXCL, O_NOFOLLOW) with doc; on any failure remove what was created.
+    Owner-only: this is a staged copy the installers read back and then install with an
+    explicit mode (safe_copy ... 644), so nobody else needs to read it here."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
         with os.fdopen(fd, "w") as fh:
             json.dump(doc, fh, indent=2)

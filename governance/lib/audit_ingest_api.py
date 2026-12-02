@@ -427,7 +427,8 @@ class IngestHandler(BaseHTTPRequestHandler):
         path = self.path.split("?", 1)[0]
         self._log = {
             "method": method,
-            "path": path if path in (EVENTS_PATH, HEALTH_PATH) else "other",
+            # The logged value is always one of these constants, never the request's bytes.
+            "path": next((p for p in (EVENTS_PATH, HEALTH_PATH) if p == path), "other"),
             "status": "-",
             "key": "-",
             "events": "-",
@@ -560,7 +561,8 @@ class IngestHandler(BaseHTTPRequestHandler):
         key_id = self.headers.get("X-Audit-Key-Id")
         known = key_id in SOURCE_POLICY
         if known:
-            self._log["key"] = key_id
+            # The configured id it equals, never the header's own bytes.
+            self._log["key"] = next(k for k in SOURCE_POLICY if k == key_id)
         elif key_id is not None:
             self._log["key"] = "unknown"
 

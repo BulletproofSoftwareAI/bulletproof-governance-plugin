@@ -293,6 +293,12 @@ class PinUpgrade(unittest.TestCase):
         r, got = self._cli(doc)
         self.assertEqual(got["env"]["PYTHONPYCACHEPREFIX"], V.PYCACHE_PREFIX, "absent key is added")
 
+    def test_output_is_owner_only(self):
+        """The staged file is read back by the installer, which sets the installed mode itself."""
+        r, _ = self._cli(self._doc())
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.d, "out.json")).st_mode), 0o600)
+
     def test_idempotent(self):
         doc = self._doc()
         doc["env"]["PYTHONPYCACHEPREFIX"] = V.PYCACHE_PREFIX

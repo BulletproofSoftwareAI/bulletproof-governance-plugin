@@ -191,7 +191,7 @@ def _owner_problem(path: str, uids: tuple, want_dir: bool) -> str | None:
     return None
 
 
-def _trusted_config_text(path: Path, uids: tuple) -> str:
+def _owner_checked_config_text(path: Path, uids: tuple) -> str:
     """Text of a config file that passes _owner_problem (and whose directory does), read
     through O_NOFOLLOW and re-checked on the open descriptor. Raises NotConfigured."""
     import stat
@@ -232,7 +232,7 @@ def load_config() -> tuple[str, str]:
             f"{path} must define GOVERNANCE_BOT_TOKEN and GOVERNANCE_APPROVER_ID"
         )
     token = approver = ""
-    for line in _trusted_config_text(path, uids).splitlines():
+    for line in _owner_checked_config_text(path, uids).splitlines():
         line = line.split("#", 1)[0].strip()
         if "=" not in line:
             continue

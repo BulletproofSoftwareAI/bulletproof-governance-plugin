@@ -871,8 +871,13 @@ def _git_hits(text):
 #
 # Fires on `.`, `-A`, `--all`, `*`, `:/` and combined short flags (-Av).
 # Does NOT fire on an explicit pathspec: `git add src/app.py` is the wanted form.
+# A leading flag group is a letter run holding at least one u/v. It is written as
+# "letters other than u/v, then the FIRST u/v, then any letters" so each group has
+# exactly one way to match: `-[a-zA-Z]*[uUv][a-zA-Z]*` accepted the same strings but
+# could split `-uu` two ways, and a run of `-uu` groups that then failed backtracked
+# exponentially. tests/test_staging_regex_redos.py proves the strings matched are the same.
 INDISCRIMINATE_STAGING = re.compile(
-    r"\bgit\s+add\b(?:\s+(?:-[a-zA-Z]*[uUv][a-zA-Z]*|--(?:verbose|dry-run|intent-to-add|patch)))*"
+    r"\bgit\s+add\b(?:\s+(?:-[a-tw-zA-TW-Z]*[uUv][a-zA-Z]*|--(?:verbose|dry-run|intent-to-add|patch)))*"
     r"\s+(?:\.|\*|:/|-[a-zA-Z]*A[a-zA-Z]*|--all)(?:\s|$|;|\||&)",
     re.IGNORECASE,
 )
