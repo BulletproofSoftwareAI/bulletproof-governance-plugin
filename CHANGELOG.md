@@ -44,6 +44,11 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   VALIDATOR requires it, so `change-impact-ctl.sh --verify` from this version reports an
   entry installed by an earlier one as differing until the installer is run again (the
   rebuild replaces it in place). Installer pins recomputed (`scripts/repin-installers.py`).
+- **A ledger entry with a non-string id no longer makes the change-impact Stop gate pass.**
+  An entry whose `id` was a list or object raised `TypeError` (unhashable) in the gate's
+  superseded view and in the ledger's entry key before any check ran, and the gate failed
+  open. Only a string id is now used as a key; such an entry is reported as invalid and the
+  turn is blocked. Installer pins recomputed for the gate and the ledger.
 - **The legacy migration no longer makes `session-state.json` live.** It is still archived
   under `migrated/`; its session id and pending gate belong to the old install.
 
@@ -57,6 +62,8 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   `onFailure` per event; `cli_pre_gate_fails_closed` builds from a scratch copy of the
   target settings and runs the installer's embedded VALIDATOR on the result, with and
   without the flag.
+- `change_impact/tests/test_gate_stop.py`: `non_string_entry_id_blocks` (list, object,
+  number and null ids, alone and beside a superseded pair).
 
 ## 0.3.16 — 2026-11-29
 

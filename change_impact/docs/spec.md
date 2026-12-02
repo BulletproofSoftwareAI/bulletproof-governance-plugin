@@ -768,6 +768,8 @@ Problem strings, verbatim:
 - `entry invalid: {first problem}`
 - `dependents search not evidenced: none of the --searched commands appear in this session`
 
+An entry whose `id` is not a string is reported as an invalid entry like any other. It is never used as a lookup key (a list or object `id` used to raise `TypeError` before the checks ran, which passed the turn).
+
 ### 7.3 Transcript checks
 
 > Revision 3:

@@ -1627,7 +1627,10 @@ def entry_ident(e) -> tuple:
     """(id, created_at): unique within a ledger even after repair restarts ids."""
     if not isinstance(e, dict):
         return (None, None)
-    return (e.get("id"), e.get("created_at"))
+    # Hashable whatever the ledger holds: callers test membership in a set, and a list or
+    # object here raised TypeError out of the Stop gate (fail open). No real entry has either.
+    eid, created = e.get("id"), e.get("created_at")
+    return (eid if isinstance(eid, str) else None, created if isinstance(created, str) else None)
 
 
 def applied_entries(key: str, days: int = 7, max_rows: int = APPLIED_MAX_ROWS):

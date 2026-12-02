@@ -631,6 +631,28 @@ def case_fast_key_matches_ledger_key():
         eq(gm.fast_ledger_key(p), Lmod.ledger_key(p), "key for %r" % p)
 
 
+def case_non_string_entry_id_blocks():
+    """A ledger entry whose id is not a string (a list, an object) must block like any other
+    invalid entry. It used to raise TypeError (unhashable) before the checks ran: fail open."""
+    for bad in (["E1"], {"n": 1}, 7, None):
+        home = G.new_home()
+        G.write_ledger(home, G.SID, [G.entry(eid=bad, dependents=[old_dep()]),
+                                     G.entry(eid="E2", dependents=[old_dep()])])
+        r = stop(home, write_tx(home, [user("go", t=ts(-20))]))
+        check(not is_pass(r), "id %r: must not pass: %s %s" % (bad, r.stdout[:200], r.stderr[-300:]))
+        check("E2 dep 1" in block_reason(r), "the valid entry is still checked: " + block_reason(r)[:400])
+        # the same, next to a superseded pair: the view is rebuilt entry by entry
+        home = G.new_home()
+        G.write_ledger(home, G.SID, [G.entry(eid="E1", status="closed", closed_at=ts(-5), superseded_by="E2",
+                                             dependents=[old_dep()]),
+                                     G.entry(eid="E2", dependents=[old_dep()]),
+                                     G.entry(eid=bad, dependents=[old_dep()])])
+        r = stop(home, write_tx(home, [user("go", t=ts(-20))]))
+        check(not is_pass(r), "id %r beside a superseded pair: must not pass: %s %s"
+              % (bad, r.stdout[:200], r.stderr[-300:]))
+        check("E2 dep 1" in block_reason(r), block_reason(r)[:400])
+
+
 CASES = [
     ("no_ledger_never_reads_transcript", case_no_ledger_never_reads_transcript),
     ("fast_key_matches_ledger_key", case_fast_key_matches_ledger_key),
@@ -643,6 +665,7 @@ CASES = [
     ("shadow_mode_would_block", case_shadow_mode_would_block),
     ("clean_ledger_passes_and_stamps", case_clean_ledger_passes_and_stamps),
     ("corrupt_ledger_blocks_once_per_chain", case_corrupt_ledger_blocks_once_per_chain),
+    ("non_string_entry_id_blocks", case_non_string_entry_id_blocks),
     ("corrupt_ledger_unreadable_transcript_no_loop", case_corrupt_ledger_unreadable_transcript_no_loop),
     ("open_items_capped_at_15", case_open_items_capped_at_15),
     ("reason_masked", case_reason_masked),

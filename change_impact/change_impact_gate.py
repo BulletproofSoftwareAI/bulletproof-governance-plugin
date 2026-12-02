@@ -1190,6 +1190,9 @@ def superseded_view(lg, applied=frozenset()):
     if not isinstance(lg, dict):
         return lg
     entries = [e for e in lg.get("entries") or [] if isinstance(e, dict)]
+    # Only a string id can name or be named by superseded_by. An entry with any other id is
+    # left as it is, for validate_entry to report (a list or dict id used to raise here).
+    entries = [e for e in entries if isinstance(e.get("id"), str)]
     by_id = dict((e.get("id"), e) for e in entries)
     flags, moved = {}, {}
     for e in entries:
@@ -1209,9 +1212,11 @@ def superseded_view(lg, applied=frozenset()):
     view = dict(lg)
     out = []
     for e in lg.get("entries") or []:
-        if isinstance(e, dict) and e.get("id") in flags:
+        if not (isinstance(e, dict) and isinstance(e.get("id"), str)):
+            pass
+        elif e.get("id") in flags:
             e = dict(e, _search_by=flags[e.get("id")])
-        elif isinstance(e, dict) and e.get("id") in moved:
+        elif e.get("id") in moved:
             e = dict(e, applications=list(e.get("applications") or []) + moved[e.get("id")])
         out.append(e)
     view["entries"] = out
