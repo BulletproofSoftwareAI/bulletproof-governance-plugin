@@ -1416,8 +1416,9 @@ This replaces the "verified" check in §7.3.
 - **Rejections:**
   - (a) `norm(evidence)` appears in **any** tool_use input in the session. This blocks evidence the agent wrote itself, through echo, a Write or a heredoc.
   - (b) The verify command fails the **trivial-command check**: every segment head is `echo`, `printf`, `true`, `:`, `yes`, or `cat` with no file argument (a heredoc or here-string), or the command is `cat <file>` where `<file>` was written by a Write/Edit tool_use in this session.
+  - (c) **Gate state is not evidence (2026-12-02).** The ledger CLI and the gate write the files in the ledger directory (`~/.claude/state/impact-ledgers/`) from text the agent supplied: dependent names, problems, evidence. At Stop every file in that directory, and this session's ledger, counts as written this session (`gate_state_files`, matched by exact path or its realpath, never as a parent directory): `cat <ledger>` fails (b), and a `tool:Read` (or any tool) result whose only reads are such files is "trivial or only reads a file written this session". A search over a directory that merely contains the ledger directory (the home, `~/.claude`) still counts as evidence.
 
-  Rejection (b) is enforced at CLI time (exit 2) **and** at Stop.
+  Rejection (b) is enforced at CLI time (exit 2) **and** at Stop. Rejection (c) is enforced at Stop.
 - **T:**
   - Pass: the command ran, and the evidence is in its own result.
   - Block: evidence only in a different command's result; evidence also present in an Edit's `new_string`; verify command `echo ok`; `cat <<EOF`; `cat notes.txt`, where notes.txt was written via Write.

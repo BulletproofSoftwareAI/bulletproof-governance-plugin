@@ -57,6 +57,13 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   set there installed a tripwire that refused every non-read-only tool call. It is now an
   install-time error (exit 2). Without `--codex-path` (the default) `CODEX_PATH` is not a
   governance knob and is never refused; a test now covers that through a user settings file.
+- **Reading the change-impact gate's own files no longer verifies a dependent.** The ledger
+  files in `~/.claude/state/impact-ledgers/` hold text the agent itself supplied through the
+  ledger CLI (dependent names, evidence), so a "verify" that read one back (`cat <ledger>`,
+  `tool:Read` of it) could close a dependent with evidence the agent wrote. The Stop gate now
+  counts every file in that directory as written this session: such a verify is reported as
+  "trivial or only reads a file written this session". A search over a directory that only
+  contains the ledger directory still counts. Installer pins recomputed for the gate.
 
 ### Added
 - **The tripwire's watched plugin ids can be extended.** `set-host-constants.py

@@ -53,7 +53,7 @@ GATE_FILES="change_impact_gate.py impact_ledger.py change_impact_classifier.py"
 # CISO L1: sha256 of every manifest file at this commit, checked after staging, so the staged
 # bytes do not rest on git SHA-1 alone. Generated with the installer (splice.py).
 MANIFEST_SHA256="
-change_impact/change_impact_gate.py b779201bfdc6efb1a1b5fd1aa2ff9c11680fbe26619d95a873adf97be84eb3e6
+change_impact/change_impact_gate.py e74001723decd106fb86eb138b3eae50e5832370a9b1b3596950f1fa699e2e1e
 change_impact/impact_ledger.py 438847eec7952683f63abc3ad84d05d64642a0a02f01dd4223c72824fb56826c
 change_impact/change_impact_classifier.py 647807e4dadc235579f9b209780502ed4f5cb7904bd6e070a6c4e3a0e6d78a17
 change_impact/$BSC.py 215a8c2befa9d7554da9b79446940980c1d760b5c98de1c6d1280f92f8e6e4dc

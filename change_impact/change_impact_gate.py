@@ -765,6 +765,7 @@ class TxScan:
         self.search_texts = {}       # part key -> [normalised tool input that evidenced it] (CISO R2)
         self.search_seen = set()     # part keys matched by a call that did not count (block wording)
         self.written = set()
+        self.gate_state = set()      # the gate's own ledger files (gate_state_files)
         self.ask_ids = set()
         self.quote_times = {}        # norm(quote) -> [datetime]
         self.chain = []
@@ -1178,6 +1179,21 @@ def _reads_written(reads, written) -> bool:
     return False
 
 
+def _reads_gate_state(reads, gate_state) -> bool:
+    """A read path IS one of the gate's own state files. Exact files only: unlike
+    _reads_written, a directory that merely holds them (the home, ~/.claude) does not count,
+    so an ordinary search from the working directory is not flagged."""
+    for r in reads:
+        if r in gate_state or os.path.normpath(r) in gate_state:
+            return True
+        try:
+            if os.path.realpath(r) in gate_state:
+                return True
+        except (OSError, ValueError):
+            pass
+    return False
+
+
 UNKNOWN_WRITES = ("verified, but a Bash command this session could not be parsed for writes; verify with a command "
                   "that does not read session files")
 
@@ -1327,6 +1343,10 @@ def transcript_problems(lg, tx: TxScan, applied=frozenset()) -> list:
                 is_tool = k.startswith("tool:")
                 reads_files = (not is_tool and L.is_trivial_verify(v.get("command"), ALL_PATHS, tx.verify_cwd.get(k)))
 
+                def session_text(reads):
+                    """The read is of a file written this session, or of the gate's own state."""
+                    return _reads_written(reads, tx.written) or _reads_gate_state(reads, tx.gate_state)
+
                 def tainted(hit):
                     """R2-3: the result came after the written-set became unknown."""
                     pos, reads = hit
@@ -1338,13 +1358,14 @@ def transcript_problems(lg, tx: TxScan, applied=frozenset()) -> list:
 
                 if k not in tx.ran:
                     p = "verified, but the verify command was never run this session"
-                elif not is_tool and L.is_trivial_verify(v.get("command"), tx.written, tx.verify_cwd.get(k)):
+                elif not is_tool and L.is_trivial_verify(v.get("command"), tx.written | tx.gate_state,
+                                                         tx.verify_cwd.get(k)):
                     p = "verified, but the verify command is trivial or only reads a file written this session"
                 elif not hits:
                     p = "verified, but the evidence text is not in any tool output this session"
-                elif is_tool and all(h[1] and _reads_written(h[1], tx.written) for h in hits):
+                elif is_tool and all(h[1] and session_text(h[1]) for h in hits):
                     p = "verified, but the verify command is trivial or only reads a file written this session"
-                elif all(tainted(h) or (is_tool and h[1] and _reads_written(h[1], tx.written)) for h in hits):
+                elif all(tainted(h) or (is_tool and h[1] and session_text(h[1])) for h in hits):
                     p = UNKNOWN_WRITES
                 elif all(any(_before(i, r) for i in tx.ev_inputs.get(ev) or []) for r, _reads in hits):
                     p = ("verified, but the evidence text also appears in a tool input this session (agent-written, "
@@ -1477,6 +1498,29 @@ def stop_reason(key: str, items: list, unverifiable_only: bool, why) -> str:
     return "\n".join(lines)
 
 
+def ledger_dir_path() -> str:
+    return os.path.join(isolation_guard(CTX.home), ".claude", "state", "impact-ledgers")
+
+
+def gate_state_files(key: str) -> set:
+    """Every file in the ledger directory, plus this session's ledger. The gate and the ledger
+    CLI write them from text the agent supplied (dependent names, problems), so a verify
+    command that only reads one of them proves nothing: TxScan counts them as written this
+    session (the trivial-verify rule)."""
+    d = ledger_dir_path()
+    out = {os.path.join(d, key + ".json")}
+    try:
+        out.update(os.path.join(d, name) for name in os.listdir(d))
+    except OSError:
+        pass
+    for path in list(out):
+        try:
+            out.add(os.path.realpath(path))
+        except (OSError, ValueError):
+            pass
+    return out
+
+
 def _stamp(key: str, **fields) -> None:
     try:
         with L.lock(key, timeout=APP_LOCK_TIMEOUT):
@@ -1528,7 +1572,7 @@ def run_stop(raw: str) -> None:
         emit_stop_pass()
         return
     key = fast_ledger_key(payload)
-    path = os.path.join(isolation_guard(CTX.home), ".claude", "state", "impact-ledgers", key + ".json")
+    path = os.path.join(ledger_dir_path(), key + ".json")
     # R5-T3 (spec §19.3): no process-env skip. A project settings env block reaches hooks
     # (V-7), so CLAUDE_CODE_ENTRYPOINT / *_SKIP_HEADLESS are never read here. Headless
     # agents that run under another account are excluded by the managed command's uid guard.
@@ -1565,7 +1609,9 @@ def run_stop(raw: str) -> None:
     tx = None
     unverifiable = []
     if items or needs_tx:
-        tx = TxScan(lg, applied).run(payload.get("transcript_path"), key, with_subagents=needs_tx)
+        tx = TxScan(lg, applied)
+        tx.gate_state = gate_state_files(key)
+        tx = tx.run(payload.get("transcript_path"), key, with_subagents=needs_tx)
         if needs_tx:
             if tx.unreadable:
                 unverifiable = unverifiable_items(lg, tx.unreadable, applied)

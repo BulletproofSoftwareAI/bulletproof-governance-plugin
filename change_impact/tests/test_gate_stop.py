@@ -480,6 +480,55 @@ def case_verified_non_bash_tool_form():
     check(is_pass(stop(home, tp)), "tool:<ToolName> form")
 
 
+# The gate's own state files (the ledgers in its directory) hold text the agent supplied
+# through the ledger CLI. Reading one back is not evidence.
+LAUNDER = "grafana returns HTTP/1.1 200 OK from the edge proxy"
+
+
+def _launder(home, cmd, entries):
+    ledger_with(home, [old_dep(name=LAUNDER, state="verified", verification=G.verification(cmd, LAUNDER))])
+    return stop(home, write_tx(home, [user("go", t=ts(-20))] + entries))
+
+
+def case_verified_by_reading_the_ledger_file_blocks():
+    home = G.new_home()
+    path = os.path.join(G.ledger_dir(home), G.SID + ".json")
+    r = _launder(home, "tool:Read", [tool_use("r1", "Read", {"file_path": path}),
+                                     tool_result("r1", '{"name": "%s"}' % LAUNDER)])
+    check("only reads a file written this session" in block_reason(r), block_reason(r))
+
+
+def case_verified_by_cat_of_the_ledger_file_blocks():
+    home = G.new_home()
+    cmd = "cat " + os.path.join(G.ledger_dir(home), G.SID + ".json")
+    r = _launder(home, cmd, bash_run("t1", cmd, '{"name": "%s"}' % LAUNDER))
+    check("trivial" in block_reason(r), block_reason(r))
+
+
+def case_verified_by_reading_another_sessions_ledger_blocks():
+    home = G.new_home()
+    other = "bbbbbbbb-1111-4333-8444-555555555555"
+    G.write_ledger(home, other, [G.entry(dependents=[G.dep(name=LAUNDER)])])
+    path = os.path.join(G.ledger_dir(home), other + ".json")
+    r = _launder(home, "tool:Read", [tool_use("r1", "Read", {"file_path": path}),
+                                     tool_result("r1", '{"name": "%s"}' % LAUNDER)])
+    check("only reads a file written this session" in block_reason(r), block_reason(r))
+
+
+def case_verified_by_reading_another_file_still_passes():
+    """Control for the cases above: the rule is about the gate's own files only. A Read of an
+    unrelated file, and a search over a directory that merely contains the ledger directory,
+    stay valid evidence."""
+    home = G.new_home()
+    r = _launder(home, "tool:Read", [tool_use("r1", "Read", {"file_path": "/w/proxy.log"}),
+                                     tool_result("r1", "12:00 " + LAUNDER)])
+    check(is_pass(r), r.stdout[:300])
+    home = G.new_home()
+    r = _launder(home, "tool:Grep", [tool_use("g1", "Grep", {"pattern": "200 OK", "path": home}),
+                                     tool_result("g1", "var/log/proxy.log: " + LAUNDER)])
+    check(is_pass(r), "a directory above the ledger directory is not the gate's state: " + r.stdout[:300])
+
+
 def case_verified_in_subagent_transcript():
     home = G.new_home()
     _verified(home)
@@ -698,6 +747,10 @@ CASES = [
     ("verified_ledger_cli_input_does_not_count_as_written_evidence",
      case_verified_ledger_cli_input_does_not_count_as_written_evidence),
     ("verified_non_bash_tool_form", case_verified_non_bash_tool_form),
+    ("verified_by_reading_the_ledger_file_blocks", case_verified_by_reading_the_ledger_file_blocks),
+    ("verified_by_cat_of_the_ledger_file_blocks", case_verified_by_cat_of_the_ledger_file_blocks),
+    ("verified_by_reading_another_sessions_ledger_blocks", case_verified_by_reading_another_sessions_ledger_blocks),
+    ("verified_by_reading_another_file_still_passes", case_verified_by_reading_another_file_still_passes),
     ("verified_in_subagent_transcript", case_verified_in_subagent_transcript),
     ("search_not_evidenced_blocks", case_search_not_evidenced_blocks),
     ("search_evidenced_passes", case_search_evidenced_passes),
