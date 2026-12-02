@@ -474,5 +474,26 @@ class Launcher(unittest.TestCase):
                 self.assertIsNone(V.check_chain(os.path.join(GOV, name), GOV), name)
 
 
+class DryrunFixtures(unittest.TestCase):
+    """dryrun_hook_env.hostile_env: the fake tools it plants are executable by the account
+    running the dry run and by nobody else."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp(prefix="dryrun-fx-")
+
+    def tearDown(self):
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def test_fake_tools_are_owner_only_and_still_run(self):
+        import dryrun_hook_env as D
+        _, pwn = D.hostile_env({"PATH": "/usr/bin:/bin"}, self.d)
+        for tool in ("python3", "jq", "bash", "curl", "ps"):
+            p = os.path.join(self.d, "fakebin", tool)
+            self.assertEqual(stat.S_IMODE(os.stat(p).st_mode), 0o700, tool)
+        r = subprocess.run([os.path.join(self.d, "fakebin", "jq")], capture_output=True)
+        self.assertEqual(r.returncode, 0)
+        self.assertTrue(os.path.exists(os.path.join(pwn, "fake_jq")))
+
+
 if __name__ == "__main__":
     unittest.main()

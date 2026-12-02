@@ -11,6 +11,7 @@ import importlib.util
 import io
 import json
 import os
+import stat
 import subprocess
 import threading
 import time
@@ -1427,6 +1428,16 @@ def test_a_long_reason_keeps_its_request_id(gate):
     rec = log_lines(gate)[-1]
     assert len(rec["reason"]) <= 300 and rid[:8] not in rec["reason"], rec
     assert rec["request"] == rid[:8], rec
+
+
+def test_the_log_is_created_owner_rw_group_read_only(gate):
+    old = os.umask(0o022)
+    try:
+        assert gate.log_event(gate.load_policy(), "allowed", None, "verified")
+    finally:
+        os.umask(old)
+    assert stat.S_IMODE(gate.log_path.stat().st_mode) == 0o640
+    assert stat.S_IMODE(gate.log_path.parent.stat().st_mode) == 0o750
 
 
 def test_every_approver_event_logs_its_request_id(gate, approver):

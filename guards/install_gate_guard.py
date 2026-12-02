@@ -1655,8 +1655,10 @@ def log_event(pol, event: str, package, reason: str, request=None) -> bool:
         os.makedirs(os.path.dirname(path), mode=0o750, exist_ok=True)
         # The log is the session account's file: a FIFO planted there would block a plain
         # open and the hook would be killed. Non-blocking, and only a regular file.
+        # Owner read/write and group read, no access for others: the same reach as its 0750
+        # directory, and a record never holds the command text (see safe_reason above).
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK,
-                     0o640)
+                     stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP)
         try:
             if not stat.S_ISREG(os.fstat(fd).st_mode):
                 return False
