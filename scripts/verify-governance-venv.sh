@@ -66,11 +66,14 @@ for w in "$HOOKS/pre_tool_security_wrapper.sh" "$HOOKS/pre_tool_check_wrapper.sh
     grep -q 'memory/venv' "$w" && bad "$n still references the memory venv" || ok "$n no memory-venv reference"
 done
 
-echo "=== 4. dependency set imports, urllib3 held below 2 ==="
+echo "=== 4. dependency set imports, urllib3 below 2 unless the base links OpenSSL ==="
+# urllib3 v2 warns on every hook call under LibreSSL (macOS system Python, 3.9 base);
+# a 3.12 base built with --base links OpenSSL 3 and takes urllib3 2.x.
 "$VENV/bin/python3" -c "
-import qdrant_client, httpx, yaml, urllib3, sys
-assert urllib3.__version__.startswith('1.'), 'urllib3 v2 will warn on every hook call'
-print('imports OK on', sys.version.split()[0], '| urllib3', urllib3.__version__)
+import qdrant_client, httpx, yaml, urllib3, ssl, sys
+assert urllib3.__version__.startswith('1.') or ssl.OPENSSL_VERSION.startswith('OpenSSL '), \\
+    'urllib3 v2 will warn on every hook call under ' + ssl.OPENSSL_VERSION
+print('imports OK on', sys.version.split()[0], '| urllib3', urllib3.__version__, '|', ssl.OPENSSL_VERSION)
 " 2>&1 | sed 's/^/  /' && ok "dependencies import cleanly" || bad "dependency import failed"
 
 echo "=== 5. THE REAL TEST: both hooks answer THROUGH THE WRAPPER ==="

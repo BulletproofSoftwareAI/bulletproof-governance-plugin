@@ -93,6 +93,27 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   inside the approval hook's 570 s evaluate budget (a test pins the relation). The `web`
   approver is unaffected (it already waits).
 
+- **The hook venv can be built from a root-owned Python 3.12.**
+  `scripts/build-governance-venv.sh --base /abs/path/to/python3.12` builds the root-owned hook
+  venv from that interpreter instead of `/usr/bin/python3` (still the default, so an existing
+  install rebuilds exactly as before). The 3.9 base caps qdrant-client at 1.16.x and holds
+  urllib3 below 2 for LibreSSL; a standalone CPython 3.12 build in a root-owned prefix of its
+  own links OpenSSL 3 and takes current qdrant-client. Before the base is run, the script
+  refuses (exit 1) a relative path, a `.`/`..` component, or a base that is not an
+  executable regular file owned by root with every directory from `/` down to it, for the
+  path as given and for its realpath, owned by uid 0 and not group- or other-writable: a
+  base the agent can write to would let a planted `sitecustomize.py` run inside the gate.
+  The base's major.minor picks the hashed package set: 3.9 →
+  `scripts/governance-venv-requirements.txt`, 3.12 → the new
+  `scripts/governance-venv-requirements-py312.txt` (22 packages: qdrant-client 1.20.0,
+  urllib3 2.8.0, grpcio 1.85.3, numpy 2.5.5, pip 26.3 ...; resolved with `uv pip compile
+  --python-version 3.12`, command in its header); any other version is refused.
+  `--check-base PATH` runs only the validation and the selection, prints the result and
+  changes nothing (no sudo). Unknown arguments now exit 2 with a usage line.
+  `scripts/verify-governance-venv.sh` section 4 accepts urllib3 2.x when the venv's `ssl`
+  is OpenSSL (it still fails urllib3 2.x under LibreSSL). Neither script is pinned by an
+  installer, so no pins change. Not verified: a build from a 3.12 base, which needs root.
+
 ### Tests
 - `tests/test_delegation_session_scope.py`: migrated state with 50 dispatches under the old
   id does not block a new session; on a fresh install the 51st dispatch in one session is
@@ -106,6 +127,13 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 - `scripts/tests/test_disable_all_hooks_tripwire.py`: `CodexPathInUserSettings` (default
   install with `CODEX_PATH` in user settings allows; a contradicting `--codex-path` is refused
   at install, a matching or absent one is not) and `EnforcingPluginSetting`.
+- `scripts/tests/test_build_governance_venv_hashes.py`: the 3.12 file is pinned, hashed and
+  complete; a 3.12 stub base installs only from it, an unsupported version and a missing file
+  stop before the venv is built. `CheckBase` runs the unmodified script: an interpreter in a
+  user-owned temp dir is refused without being executed, a base under a non-root-owned
+  directory and one under world-writable `/tmp` are refused with the offending directory
+  named, relative and `..` paths are refused, and `/usr/bin/python3` is accepted and selects
+  the set for its version (3.9 on macOS, 3.12 on Ubuntu 24.04; skipped otherwise).
 - `change_impact/tests/test_gate_stop.py`: `non_string_entry_id_blocks` (list, object,
   number and null ids, alone and beside a superseded pair).
 
