@@ -35,6 +35,15 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   one helper (`singletons.session_id_for`). `session_start.py` records the same id, so a
   manifest it registers is found by the other hooks. `memory_integrity_hook.py`, when armed,
   no longer needs `session_start.py` for the provenance session.
+- **The change-impact installer writes a fail-closed PreToolUse gate entry.**
+  `build_settings_candidate.py` (and its copies in `install-change-impact-gate.sh` and
+  `change-impact-ctl.sh`) built the gate's PreToolUse entry without `"onFailure": "block"`,
+  so a gate that crashed, could not start or timed out let the call through, and an install
+  rebuilt the entry without a flag added by hand. The PreToolUse entry now carries it; Stop
+  and SessionStart stay unset (a blocking crashed Stop gate would trap the session). The
+  VALIDATOR requires it, so `change-impact-ctl.sh --verify` from this version reports an
+  entry installed by an earlier one as differing until the installer is run again (the
+  rebuild replaces it in place). Installer pins recomputed (`scripts/repin-installers.py`).
 - **The legacy migration no longer makes `session-state.json` live.** It is still archived
   under `migrated/`; its session id and pending gate belong to the old install.
 
@@ -44,6 +53,10 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   blocked; a new session starts a new count. `tests/test_data_dir.py` checks
   `session-state.json` is archived, not copied; `tests/test_memory_integrity_hook_runs.py`
   checks the provenance session comes from the hook input.
+- `change_impact/tests/test_build_settings_candidate.py`: `three_entries_exact` checks
+  `onFailure` per event; `cli_pre_gate_fails_closed` builds from a scratch copy of the
+  target settings and runs the installer's embedded VALIDATOR on the result, with and
+  without the flag.
 
 ## 0.3.16 — 2026-11-29
 

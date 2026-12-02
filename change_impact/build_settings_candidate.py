@@ -61,8 +61,13 @@ def gate_command(mode, fixed):
 
 def gate_block(event, fixed):
     mode, matcher, timeout = VAL_SPEC[event]
-    return {"matcher": matcher, "hooks": [{"type": "command", "command": gate_command(mode, fixed),
-                                           "timeout": timeout}]}
+    h = {"type": "command", "command": gate_command(mode, fixed), "timeout": timeout}
+    if event == "PreToolUse":
+        # Fail CLOSED. With onFailure unset, a gate that crashes, cannot start or times out
+        # lets the call through (Claude Code hooks reference). Stop and SessionStart stay
+        # unset: a crashed Stop gate that blocked would trap the session.
+        h["onFailure"] = "block"
+    return {"matcher": matcher, "hooks": [h]}
 
 
 def _no_dup_pairs(pairs):
