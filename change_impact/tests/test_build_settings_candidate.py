@@ -488,7 +488,7 @@ def case_input_never_modified():
         with open(p, "rb") as fh:
             eq(fh.read(), before, "input bytes unchanged")
         eq(os.stat(p).st_mtime_ns, st.st_mtime_ns, "input mtime unchanged")
-        eq(stat.S_IMODE(os.stat(os.path.join(d, "out.json")).st_mode), 0o644 & ~_umask(), "output mode")
+        eq(stat.S_IMODE(os.stat(os.path.join(d, "out.json")).st_mode), 0o600 & ~_umask(), "output mode")
     finally:
         shutil.rmtree(d, ignore_errors=True)
 

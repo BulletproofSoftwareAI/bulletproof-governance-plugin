@@ -834,10 +834,14 @@ def test_user_edits_survive_update(tmp_path):
     assert (pdata / "host-allowlist.yaml").read_text() == "allowed_hosts: [mine.example.com]\n"
     assert not (v1 / "state" / "audit.db").exists() and not (v2 / "state" / "audit.db").exists()
     p = _py("import sys; sys.path.insert(0, %r)\n"
+            "import json\n"
             "from governance.lib.security.security_config import load_security_config\n"
-            "print(load_security_config().host_allowlist)" % str(v2), env, tmp_path)
+            "print(json.dumps(list(load_security_config().host_allowlist)))" % str(v2), env, tmp_path)
     assert p.returncode == 0, p.stderr
-    assert "mine.example.com" in p.stdout
+    allowlist = json.loads(p.stdout.strip().splitlines()[-1])
+    # Exactly the user's edit: mine.example.com is in the loaded list as a whole entry.
+    assert allowlist == ["mine.example.com"], allowlist
+    assert "template-changed.example.com" not in allowlist, allowlist  # not the new template's
 
 
 # ---------------------------------------------------------------------------

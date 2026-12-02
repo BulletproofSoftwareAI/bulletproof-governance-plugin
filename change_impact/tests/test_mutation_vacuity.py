@@ -319,7 +319,7 @@ NEG_FUNCS = ("canonical_host", "default_remote_user", "resolve_path", "classify_
 
 # Ledger validation, masking and loading; the gate's entry points, modes, masking
 # and the Stop key (each has unit or end-to-end cases of its own).
-NEG_FUNCS_LD = ("validate_entry", "_validate_dep", "_text_problem", "validate_pattern", "mask_secrets", "mask_obj",
+NEG_FUNCS_LD = ("validate_entry", "_validate_dep", "_text_problem", "validate_pattern", "redact_secrets", "mask_obj",
                 "norm", "read_nofollow", "load", "ledger_key", "_check_dir", "resolve_home")
 NEG_FUNCS_GT = ("main", "_read_stdin", "make_context", "resolve_mode", "_mask", "fast_ledger_key",
                 "run_session_start", "session_start_text", "stop_reason", "_import_classifier")
@@ -669,8 +669,8 @@ def logic_mutants() -> List[Mutant]:
     # §16 M-7: every human-facing output is masked (the gate's own _mask and the ledger's).
     add("M-GT-NOMASK", "the gate's _mask returns its input unmasked", "§16 M-7",
         stub(GT, "_mask", "str(text or \"\")"))
-    add("M-LD-NOMASK", "mask_secrets returns its input unmasked", "§16 M-7",
-        stub(LD, "mask_secrets", "\"\" if text is None else str(text)"))
+    add("M-LD-NOMASK", "redact_secrets returns its input unmasked", "§16 M-7",
+        stub(LD, "redact_secrets", "\"\" if text is None else str(text)"))
 
     # --- [LIVE-closed-entry] -----------------------------------------------------------------
     add("M-LIVE-PROV", "update accepts agent-written evidence (no update-time provenance check)",

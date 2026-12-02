@@ -329,7 +329,7 @@ def shadow_log(row: dict) -> None:
 
 def _mask(text) -> str:
     if L is not None:
-        return L.mask_secrets(text)
+        return L.redact_secrets(text)
     import re
     return re.sub(r"[A-Za-z0-9+/=_-]{24,}", "<tok>", str(text or ""))
 
