@@ -21,6 +21,29 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   `tests/test_uid_without_passwd.py` covers each site with and without the entry. The
   installer sha256 pins for the changed pinned files are recomputed
   (`scripts/repin-installers.py`).
+- **The delegation breadth cap counts per Claude Code session.** `pre_tool_check.py` took
+  the audit session only from `<data>/session-state.json`, which only `session_start.py`
+  rewrites, and the default `hooks.json` does not arm it. A data dir holding an old
+  `audit_session_id` (copied by the legacy migration, or left by a SessionStart armed once)
+  therefore counted every `Agent`/`Task` dispatch of every later session against one
+  `max_delegation_count` (50 for the top-level session): after 50 in total, every dispatch
+  was denied "Delegation breadth limit reached (50/50)", for good. A fresh install had no id
+  at all, so the cap never fired. The hooks now take the session from the hook input's
+  `session_id` (what Claude Code sends with every call), falling back to the file only when
+  the input has none: `pre_tool_check.py`, `pre_tool_security.py`, `post_tool_metrics.py`,
+  `post_tool_security.py`, `post_task_cleanup.py` and `memory_integrity_hook.py`, through
+  one helper (`singletons.session_id_for`). `session_start.py` records the same id, so a
+  manifest it registers is found by the other hooks. `memory_integrity_hook.py`, when armed,
+  no longer needs `session_start.py` for the provenance session.
+- **The legacy migration no longer makes `session-state.json` live.** It is still archived
+  under `migrated/`; its session id and pending gate belong to the old install.
+
+### Tests
+- `tests/test_delegation_session_scope.py`: migrated state with 50 dispatches under the old
+  id does not block a new session; on a fresh install the 51st dispatch in one session is
+  blocked; a new session starts a new count. `tests/test_data_dir.py` checks
+  `session-state.json` is archived, not copied; `tests/test_memory_integrity_hook_runs.py`
+  checks the provenance session comes from the hook input.
 
 ## 0.3.16 — 2026-11-29
 

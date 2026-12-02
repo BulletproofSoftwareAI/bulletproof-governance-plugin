@@ -22,8 +22,12 @@ sys.path.insert(0, str(PLUGIN_ROOT))
 
 def main():
     try:
-        # Read stdin (SessionStart sends empty or minimal input)
-        sys.stdin.read()
+        # Read stdin (SessionStart sends the session as "session_id")
+        raw = sys.stdin.read()
+        try:
+            input_data = json.loads(raw) if raw.strip() else {}
+        except ValueError:
+            input_data = {}
 
         from governance.lib.audit_bus import EventType
         from governance.lib.manifest import (
@@ -40,7 +44,11 @@ def main():
         )
 
         audit_bus = get_audit_bus()
-        session_id = str(uuid.uuid4())
+        # Claude Code's own session id, the key every other hook uses (session_id_for);
+        # a fresh uuid only when the payload carries none.
+        sid = input_data.get("session_id") if isinstance(input_data, dict) else None
+        session_id = (sid.strip() if isinstance(sid, str) and 0 < len(sid.strip()) <= 128
+                      else str(uuid.uuid4()))
 
         # Stamp session into conductor manifest FIRST
         conductor_manifest = load_static_manifest("conductor")

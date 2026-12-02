@@ -40,6 +40,7 @@ def main():
             get_guardian_agent,
             get_coordination_scorer,
             load_session_state,
+            session_id_for,
             get_registry,
         )
         from governance.lib.manifest import (
@@ -54,7 +55,7 @@ def main():
         raw_agent_id = hook_agent_id()
         agent_id = raw_agent_id if raw_agent_id else "unknown"
         session_state = load_session_state()
-        session_id = session_state.get("audit_session_id")
+        session_id = session_id_for(input_data, session_state)
 
         # Build manifest
         manifest = None

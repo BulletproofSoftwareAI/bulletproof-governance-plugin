@@ -28,7 +28,8 @@ def main():
         input_data = json.loads(raw)
         tool_input = input_data.get("tool_input", {})
 
-        from governance.lib.singletons import get_registry, load_session_state
+        from governance.lib.singletons import (
+            get_registry, load_session_state, session_id_for)
         from governance.lib.trust_broker import _extract_target_agent
 
         target_agent_id = _extract_target_agent(tool_input)
@@ -36,7 +37,7 @@ def main():
             return
 
         session_state = load_session_state()
-        session_id = session_state.get("audit_session_id")
+        session_id = session_id_for(input_data, session_state)
 
         registry = get_registry()
         registry.deregister(target_agent_id, session_id)

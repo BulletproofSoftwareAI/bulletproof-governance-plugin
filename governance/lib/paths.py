@@ -89,7 +89,10 @@ TEMPLATE_YAMLS = (
 )
 TEMPLATE_MANIFESTS = ("unknown.yaml",)
 # Runtime files that moved from <plugin>/state/ to <data>/ (audit.db is handled apart).
-LEGACY_STATE_FILES = ("audit-buffer.json", "active-manifests.json", "session-state.json", "audit.token")
+# session-state.json is not carried over (only archived under migrated/): its
+# audit_session_id and pending_gate belong to the old install's last session, and a
+# copied id used to scope the delegation cap to one session forever.
+LEGACY_STATE_FILES = ("audit-buffer.json", "active-manifests.json", "audit.token")
 _AUDIT_DB_FILES = ("audit.db", "audit.db-wal", "audit.db-shm")
 _ID_UNSAFE = re.compile(r"[^A-Za-z0-9_-]")
 

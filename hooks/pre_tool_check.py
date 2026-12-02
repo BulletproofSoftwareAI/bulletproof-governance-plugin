@@ -50,6 +50,7 @@ def main():
             get_registry,
             get_trust_broker,
             load_session_state,
+            session_id_for,
         )
         from governance.lib.trust_broker import _extract_target_agent
 
@@ -57,7 +58,7 @@ def main():
         raw_agent_id = hook_agent_id()
         agent_id = raw_agent_id if raw_agent_id else "unknown"
         session_state = load_session_state()
-        session_id = session_state.get("audit_session_id")
+        session_id = session_id_for(input_data, session_state)
 
         # Resolve manifest — try registry, then static files, then allow-all fallback
         manifest = None

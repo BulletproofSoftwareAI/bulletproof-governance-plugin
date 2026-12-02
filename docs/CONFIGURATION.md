@@ -54,7 +54,8 @@ under a lock: from the current plugin directory and from the older version direc
 Claude Code still keeps beside it (`plugins/cache/<marketplace>/governance/<version>/`,
 kept for 14 days after an update). Audit events from every old database are merged into
 the new one by their unique `event_id`, so nothing is counted twice; each policy file and
-manifest is taken from the newest old copy that has it. Nothing in the old directories
+manifest is taken from the newest old copy that has it. `session-state.json` is archived
+under `migrated/` but not made live: its session id belongs to the old install. Nothing in the old directories
 is changed or deleted; each gets a `state/.migrated-to` note. `GOVERNANCE_LEGACY_ROOTS`
 (colon-separated plugin directories) replaces the automatic source list. To import an old
 install later, for example a hand-installed copy elsewhere on disk, run
