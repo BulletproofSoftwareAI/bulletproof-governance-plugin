@@ -1,5 +1,12 @@
 # Change-impact gate: implementation spec
 
+> [!warning] Revision 6 (2026-11-22): W5, the actual-change check (#1) and the wider catalogue (#6)
+> The binding text is in **§20**, and it overrides earlier sections where they conflict.
+> - #1: at the first HIGH-class point the gate fingerprints protected local targets; at every Stop it fingerprints them again, and a change with no covering ledger entry blocks Stop however it was made (§20.4-20.7).
+> - #6: new HIGH families H-CLOUD-CLI, H-KUBECTL, H-HELM, H-TERRAFORM, H-WRANGLER, H-REDIS-FLUSH, H-MONGO-DROP, H-NPM-UNPUBLISH, H-VAULT-DELETE, H-GIT-PUSH-DELETE (§20.2).
+> - L-2 gains one narrow exception: `change_impact_probe.py`, with a fixed argv table, is the only runtime file that may run a program (§20.3).
+> - Overridden: §2.8 (git push), §5 residual risks (now §20.8), §7.1 (fast paths), §7.4 (denial line), §16 L-2 (probe module).
+
 > [!warning] Revision 5 (2026-10-04): managed settings, uid guard, verified-run launcher
 > The binding text is in **§19**, and it overrides every earlier section where they conflict.
 > - Hooks are registered in root-owned managed settings, not `~/.claude/settings.json`.
@@ -2168,3 +2175,171 @@ Tags `[LIVE-closed-entry]`, `[H-PKGMGR]`, `[CISO-8d1dd00]`. Review: CISO (REJECT
 **Pidfile bound (CISO perf).** Per `kill $(…)` substitution only the first 8 pidfile tokens get the scratch-path exemption; later tokens are named without it (fail closed). Each token is resolved once per classify. The bodies of all `kill $(…)` substitutions in one command total at most 16384 chars; more (overlapping unclosed substitutions) is H-UNCLASSIFIABLE.
 
 **Open residuals from the CISO review, awaiting a decision (not regressions; each was not HIGH at a261111 either).** R2 (`/tmp/supervisord.pid` and other non-daemon pidfiles in scratch), R3 (two-step and xargs pidfile kills), R4, R5 (`pkill --pidfile`), R6 (`pgrep`/`lsof` lookups of names outside `DAEMONS`), R7 (one `account:<host>:dscl-stdin` entry covers every later dscl stdin script on that host for the 24 h TTL). Not fixed in this release; the operator accepts or schedules each.
+
+## 20. Revision 6 — W5: the actual-change check (#1) and the wider catalogue (#6) (binding; supersedes earlier sections where they conflict)
+
+Tags `[W5-1]`, `[W5-6]`, `[W5-L2X]`. Source: the operator's ruling W5 (2026-11-22, "Patent now + build 1 and 6 now") and the operator's choice "Narrow exception (Recommended)" for how #1 reads launchd, cron and docker state (§20.3). This revision ships on its own branch and pull request and never rides a release train. Installing it on a hardened host is an operator step (§20.9).
+
+### 20.1 Why
+
+Until now the gate classified what a call *says* it will do. A change made in a form the classifier cannot see passed without a ledger entry: obfuscation (`L=launch; ${L}ctl bootout …`, base64 into sh), code-level HTTP, a script file run by name, a `.txt` script (§5 residual risks). The SessionStart line "denied … — no ledger entry followed (was the change made another way?)" could only ask the question.
+
+Two gaps follow:
+- **#1** checks the result instead of the command. At the first HIGH-class point of a session the gate fingerprints the protected targets. At every Stop it fingerprints them again. A changed target with no covering ledger entry blocks Stop, however the change was made.
+- **#6** widens the HIGH catalogue to the destructive verbs of cloud, cluster, infrastructure-as-code, datastore, registry and secret-vault CLIs, and git branch deletion. Until now `kubectl`, `terraform`, `ansible` and `gcloud` appeared only as wrapper heads, whose arguments are scanned as text (`_ARGV_EXECUTORS`, `_CONTAINER_HEADS`); nothing classified their own verbs.
+
+### 20.2 #6: wider HIGH catalogue `[W5-6]`
+
+Every family below is a Bash HIGH family. It also applies everywhere the Bash catalogue already applies: inside ssh payloads, `sudo`, `env`, `bash -c`, the python argv list form (`SEP`), script-shaped Write/Edit content (`S:` prefix, §16 H-5) and command-like MCP arguments (`M:` prefix, §16 M-4).
+
+**Shared parsing rule.** After the tool's head word, read the following words of the same segment (`simple_args`, capped at 32). An option word starts with `-`. The options listed for each tool as *value options* consume the next word when written without `=`. Every other word is a *positional*. The step-7 drop (`--help`, `--version`, `--dry-run`) applies, and every family below also drops a match whose words include `--dry-run=<anything>`, or `-n` for `git push`.
+
+Targets use kind `tool` (no new kind, so `impact_ledger.KINDS` is unchanged). Host attribution is the usual one (§2.2). Every object is lower-cased and keeps only `[a-z0-9._/@-]`; any other character becomes `_`.
+
+| ID | Detection | Target | Positive controls (HIGH) | Negative controls (not HIGH) |
+|---|---|---|---|---|
+| H-CLOUD-CLI | **aws**: value options `--region --profile --output --endpoint-url --query --color --ca-bundle --cli-read-timeout --cli-connect-timeout`. Positionals 1 and 2 are *service* and *operation*. HIGH when the operation matches `^(delete|terminate|remove|deregister|detach|disassociate|revoke|stop|disable|purge|cancel|reboot|reset)(-|$)`, or the service is `s3` and the operation is `rm` or `rb`, or the operation is `mv`, or the operation is `sync` with `--delete` among the words. **gcloud**, **az**, **doctl**: value options `--project --zone --region --format --account --configuration --subscription -g --resource-group --context -t --access-token`. HIGH when one of the first 5 positionals is a *verb*: gcloud `delete stop disable reset suspend deprecate abandon-instances set-iam-policy`, or a positional starting `delete-`, `remove-` or `detach-`, or `remove`; az `delete remove stop deallocate disable purge revoke detach`, or starting `delete-` or `remove-`; doctl `delete del d rm remove destroy power-off shutdown detach`. | `tool:<host>:<cli>-<positionals up to and including the verb, joined by ->`. aws: `aws-<service>-<operation>` | `aws ec2 terminate-instances --instance-ids i-1` → `tool:local:aws-ec2-terminate-instances`; `aws s3 rm s3://b/k` → `tool:local:aws-s3-rm`; `aws --region us-east-1 rds delete-db-instance --db-instance-identifier x`; `aws s3 sync . s3://b --delete`; `gcloud compute instances delete vm1 --zone z` → `tool:local:gcloud-compute-instances-delete`; `az vm deallocate -g rg -n vm` → `tool:local:az-vm-deallocate`; `doctl compute droplet delete 123` → `tool:local:doctl-compute-droplet-delete`; `ssh srv4 'aws s3 rb s3://b --force'` → `tool:srv4:aws-s3-rb` | `aws ec2 describe-instances`; `aws s3 ls`; `aws s3 cp a s3://b/a`; `aws s3 sync . s3://b`; `aws sts get-caller-identity`; `aws ec2 terminate-instances --dry-run --instance-ids i-1`; `gcloud compute instances list`; `gcloud config set project p`; `az vm list`; `az login`; `doctl compute droplet list` |
+| H-KUBECTL | Head `kubectl` (also after `k3s` or `microk8s`). Value options `-n --namespace --context --kubeconfig --cluster --user -l --selector -o --output -f --filename`. Positional 1 is the verb. HIGH when the verb is `delete`, `drain` or `cordon`, or the verb is `scale` and the words include `--replicas=0` or `--replicas 0`. | `tool:<host>:kubectl-<verb>-<positional 2 with / as ->`, or `kubectl-<verb>` without one (`kubectl delete -f x.yaml`) | `kubectl delete pod web-1 -n prod` → `tool:local:kubectl-delete-pod`; `kubectl drain node-a --ignore-daemonsets` → `tool:local:kubectl-drain-node-a`; `kubectl cordon node-a`; `kubectl scale deployment/web --replicas=0` → `tool:local:kubectl-scale-deployment-web`; `kubectl -n prod delete -f app.yaml` → `tool:local:kubectl-delete` | `kubectl get pods`; `kubectl describe node node-a`; `kubectl uncordon node-a`; `kubectl scale deploy web --replicas=3`; `kubectl delete pod x --dry-run=client`; `kubectl logs web-1` |
+| H-HELM | Head `helm`. Value options `-n --namespace --kube-context --kubeconfig`. HIGH when positional 1 is `uninstall`, `delete`, `del`, `un` or `rollback`. | `tool:<host>:helm-<positional 2>`, else `helm-unknown` | `helm uninstall web -n prod` → `tool:local:helm-web`; `helm rollback web 3` → `tool:local:helm-web`; `ssh srv4 helm delete api` → `tool:srv4:helm-api` | `helm list`; `helm status web`; `helm upgrade --install web ./chart`; `helm uninstall web --dry-run` |
+| H-TERRAFORM | Head `terraform` or `tofu`. A leading `-chdir=DIR` is skipped and remembered. HIGH when positional 1 is `destroy`; or positional 1 is `apply` and the words include `-destroy` or `--destroy`; or positionals 1 and 2 are `state rm`. | `tool:<host>:terraform-<basename of DIR, else of the payload cwd (local) or unknown (remote)>` | `terraform destroy -auto-approve` (cwd `/Users/alice/Code/infra/web`) → `tool:local:terraform-web`; `terraform -chdir=envs/prod apply -destroy` → `tool:local:terraform-prod`; `tofu state rm aws_instance.x` | `terraform plan`; `terraform plan -destroy`; `terraform apply`; `terraform state list`; `terraform destroy --help` |
+| H-WRANGLER | The word `wrangler` (also after `npx`, `pnpm`, `bunx`, `yarn`). HIGH when one of the first 4 positionals is `delete`. | `tool:<host>:wrangler-<positionals up to and including delete, joined by ->` | `wrangler delete` → `tool:local:wrangler-delete`; `npx wrangler kv namespace delete --namespace-id 1` → `tool:local:wrangler-kv-namespace-delete`; `wrangler r2 bucket delete media` → `tool:local:wrangler-r2-bucket-delete` | `wrangler deploy`; `wrangler kv namespace list`; `wrangler delete --dry-run`; `wrangler tail` |
+| H-REDIS-FLUSH | (i) `(?<![\w.-])(redis-cli|valkey-cli|keydb-cli)(?![\w-])[^\n;&|]{0,400}?(?<![\w-])(flushall|flushdb)(?![\w-])`, or a segment headed by one of those CLIs whose piped chain (`_piped_chain`, on the unmasked command) contains `flushall` or `flushdb` as a word. | `tool:<host>:redis-<flushall|flushdb>` | `redis-cli FLUSHALL` → `tool:local:redis-flushall`; `redis-cli -n 2 flushdb`; `docker exec cache redis-cli FLUSHALL`; `echo FLUSHDB \| redis-cli`; `ssh srv4 'valkey-cli flushall async'` → `tool:srv4:redis-flushall` | `redis-cli ping`; `redis-cli info keyspace`; `grep FLUSHALL notes.md`; `redis-cli --scan --pattern 'x*'` |
+| H-MONGO-DROP | A segment headed by `mongo` or `mongosh` whose own text, heredoc body or piped chain (unmasked) contains `dropDatabase`, `dropCollection` or `\.drop\s*\(`; or a segment headed by `mongoimport` or `mongorestore` with `--drop` among its words. | `tool:<host>:mongo-drop` | `mongosh app --eval 'db.dropDatabase()'` → `tool:local:mongo-drop`; `mongosh --eval "db.users.drop()"`; `mongorestore --drop dump/`; `mongoimport -c users --drop f.json`; `mongosh <<'EOF'` with `db.x.drop()` in the body | `mongosh --eval 'db.users.find()'`; `mongoimport -c users f.json`; `mongodump --db app`; `cat <<'EOF' > notes.md` with `db.x.drop()` (data heredoc) |
+| H-NPM-UNPUBLISH | `(?<![\w.-])(npm|pnpm|yarn)` SEP LOPTS `unpublish(?![\w-])` | `tool:<host>:npm-unpublish-<first positional after unpublish, or all>` | `npm unpublish my-pkg@1.0.1` → `tool:local:npm-unpublish-my-pkg@1.0.1`; `npm unpublish my-pkg --force`; `pnpm unpublish` → `tool:local:npm-unpublish-all` | `npm publish`; `npm view my-pkg`; `npm unpublish my-pkg --dry-run`; `npm deprecate my-pkg@1 "x"` |
+| H-VAULT-DELETE | **infisical**: positionals 1 and 2 are `secrets delete`. **vault**: value options `-address -namespace -mount`; positionals `kv delete`, `kv destroy`, `kv metadata delete`, `delete`, or `secrets disable`. | `tool:<host>:infisical-secrets-delete`; `tool:<host>:vault-<positionals of the verb joined by ->` | `infisical secrets delete API_KEY --env=prod` → `tool:local:infisical-secrets-delete`; `vault kv delete secret/app` → `tool:local:vault-kv-delete`; `vault kv metadata delete secret/app` → `tool:local:vault-kv-metadata-delete`; `vault secrets disable kv2` → `tool:local:vault-secrets-disable` | `infisical secrets get API_KEY`; `infisical secrets list`; `vault kv get secret/app`; `vault kv put secret/app a=b`; `vault status` |
+| H-GIT-PUSH-DELETE | Head `git`; value options `-C -c --git-dir --work-tree`. Positional 1 is `push`. HIGH when the words after `push` include `--delete`, `-d` (or a short-option cluster containing `d`), `--prune` or `--mirror`, or a positional after the remote starts with `:` (a delete refspec). | One per deleted ref: `tool:<host>:git-push-delete-<remote>/<ref>` (remote = the first positional after `push`, else `default`); `--prune` and `--mirror` give `<remote>/prune` and `<remote>/mirror` | `git push origin --delete feat/x` → `tool:local:git-push-delete-origin/feat/x`; `git push origin :old` → `tool:local:git-push-delete-origin/old`; `git push -d origin a b` → two targets; `git push --prune origin` → `tool:local:git-push-delete-origin/prune` | `git push`; `git push origin main`; `git push -u origin feat/x`; `git push origin main:main`; `git push --dry-run origin :old`; `git push -n origin :old` |
+
+**Labels and hints (§6.2.1).** Every new ID has a LABEL and a HINT:
+- H-CLOUD-CLI: what runs on or reads from the resource (DNS records, load balancers, backups, jobs, other accounts' IAM), from the provider's console or `describe`/`list` output before and after.
+- H-KUBECTL: workloads scheduled on the node or selected by the resource, services and ingresses that route to it, PodDisruptionBudgets.
+- H-HELM: the release's services, jobs and PVCs (`helm get manifest <release>`), and what calls them.
+- H-TERRAFORM: every resource in the state (`terraform state list`), and what outside the state points at them (DNS, peered networks, other stacks' remote state).
+- H-WRANGLER: routes, custom domains and Workers bound to the resource (`wrangler.toml` bindings).
+- H-REDIS-FLUSH: every client of that Redis database: sessions, queues, caches, rate limits.
+- H-MONGO-DROP: services and jobs that read the database or collection, and the latest backup.
+- H-NPM-UNPUBLISH: packages and lockfiles that pin the version (`npm view <pkg> dependents`).
+- H-VAULT-DELETE: every .env render, launchd job and service that reads the secret by name (`grep -rn '<NAME>'`).
+- H-GIT-PUSH-DELETE: open pull requests from the branch, CI and deploy jobs that track it, other clones.
+
+**Keyword fail-closed (§16 H-8, R4-NF).** `KEYWORD_CLASS` gains, after the existing entries: `kubectl helm terraform tofu wrangler gcloud doctl` (class `cloud`), `flushall flushdb dropDatabase mongosh` (class `datastore`), `unpublish` (class `registry`) and `infisical` (class `vault`). `aws`, `az` and `vault` are left out: they are too common as plain words (an Obsidian vault, a hostname) and a classifier exception is the only time this list is read.
+
+**Explicit non-triggers (§2.8 amended).** `git push` stays a non-trigger except the forms above. Read-only verbs of every tool above stay non-triggers. `terraform apply` without `-destroy` stays a non-trigger (a plan-reviewed apply is the tool's normal path; the operator can promote it later).
+
+**Tests.** `test_classifier.py`: every positive (exact trigger_id and exact targets) and negative control in the table, plus for each new ID: the ssh form, the `sudo` form, the python argv list form, and the `S:` script-content form. `test_bypass_classes.py`: each new ID joins the `{P}` wrapper-prefix matrix. HINT_IDS and the LABELS check gain the new IDs. **Mutants:** M-D1/M-D2/M-D7 cover the new IDs automatically. M-W5-6a…: for each new family, its verb test is inverted (`not` inserted), one mutant per family, killed by its positive controls. M-W5-6k: the `--dry-run=` drop removed, killed by `kubectl delete pod x --dry-run=client`.
+
+### 20.3 The probe exception to L-2 `[W5-L2X]`
+
+§16 L-2 forbids every runtime module from importing `subprocess` or calling `os.exec*`. Launchd job state, the user crontab and docker container state are readable on macOS only by running `launchctl`, `crontab` and `docker` (`/usr/lib/cron/tabs` and `/private/var/at/tabs` are root-only 0700; there is no docker state file). The operator chose a narrow exception (2026-11-22, "Narrow exception (Recommended)"):
+
+- **One module, `change_impact_probe.py`, is the only runtime file that may import `subprocess`.** Every other runtime file keeps L-2 unchanged, and `test_py39.py` keeps scanning them.
+- **A fixed table.** `PROBES` maps a probe name to a literal argv whose first element is an absolute path:
+
+  | Probe | argv |
+  |---|---|
+  | `launchd-list` | `/bin/launchctl list` |
+  | `launchd-disabled` | `/bin/launchctl print-disabled gui/<uid>` |
+  | `crontab` | `/usr/bin/crontab -l` |
+  | `docker-ids` | `<docker> ps -aq --no-trunc` |
+  | `docker-inspect` | `<docker> inspect --format <FMT> <id>…` |
+  | `alf-global`, `alf-block`, `alf-stealth` | `/usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate` / `--getblockall` / `--getstealthmode` |
+
+  `<uid>` is `os.getuid()` as an integer. `<docker>` is the first existing file of `/usr/local/bin/docker`, `/opt/homebrew/bin/docker`, `/Applications/Docker.app/Contents/Resources/bin/docker`, `/usr/bin/docker`. `<FMT>` is a literal constant. `<id>` values must match `^[0-9a-f]{64}$` (at most 500 of them, else the docker source is `unavailable`). No other value reaches an argv.
+- **One call site.** The module calls `subprocess.run` exactly once, with `shell=False`, `stdin=DEVNULL`, captured output, `close_fds=True`, `cwd="/"`, `timeout=2.0` (3.0 for the docker probes), and `env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": <gate home>, "LANG": "C"}` (`probe_env`). The docker probes also get `DOCKER_HOST=unix://<socket>` (the first existing socket of `~/.docker/run/docker.sock` and `/var/run/docker.sock`; with neither, docker is unavailable) and `DOCKER_CONFIG=/var/empty`, so a selected remote context (`ssh://`, `tcp://`) or a credential helper is never used and no network call is made (review W5 M2). Every probe of one fingerprint shares one deadline: 2.5 s in `--pre`, 5 s at Stop; a probe that would start past it is unavailable (review W5 M1). Output over 4 MiB, a timeout, a missing binary or any exception makes that source `unavailable`; the probe never raises.
+- **Test binaries.** Only in test mode (§16b R4-H3: the gate is not running from the installed dir) the environment variable `CHANGE_IMPACT_TEST_PROBE_DIR` replaces each binary with `<dir>/<basename>`; in test mode without it every source is unavailable, so a test run never runs a real binary. In installed mode it is never read.
+- **Static enforcement** (`test_probe_static.py`): the AST of `change_impact_probe.py` has exactly one `subprocess.run` call; its keywords are as above (`shell` absent or the constant `False`); `PROBES` is a dict literal whose values are lists of string constants (plus the named placeholders), each first element in the allowlist above; no `os.system`, `os.popen`, `os.exec*`, `os.spawn*`, `eval`, `exec`, `compile` or `__import__`; and `test_py39.py`'s RUNTIME list holds every other runtime module (the classifier, the ledger, the gate and the new `change_impact_fingerprint.py`, which runs programs only through the probe), so the L-2 scan of them is unchanged; no runtime module but the probe imports `subprocess`. **Mutants:** M-W5-L2Xa `shell=True`; M-W5-L2Xb a `PROBES` entry `["/bin/sh", "-c", "x"]`; M-W5-L2Xc a second `subprocess` call; M-W5-L2Xd the test-mode check on `CHANGE_IMPACT_TEST_PROBE_DIR` removed (killed by an installed-mode case that sets it and expects the real path); M-L2 (existing) still applies to the other modules.
+
+Residual risk (stated): the probes run binaries an agent running as the same user could replace (the docker CLI lives in `/Applications/Docker.app`, owned by the user). A replaced binary can hide a change from #1; it cannot escalate, because the gate runs as the same user. This is the omission threat model of §5, not an adversarial one.
+
+### 20.4 #1: what is fingerprinted `[W5-1]`
+
+Only local state is fingerprinted. Remote hosts are never contacted (no network call is made). Every path below is relative to the gate home (`CTX.home`, which is the test home in test mode).
+
+**Files.** For each file: `sha256` of its bytes (files up to 4 MiB; a larger file uses `size:mtime_ns`), plus its mode bits, uid and gid. A file the gate cannot read is fingerprinted by `lstat` alone (`unreadable:<size>:<mtime_ns>:<mode>:<uid>`). An absent file is `absent`. A symlink is fingerprinted by its link text, not followed. `~/.claude/settings.json` and `~/.claude/settings.local.json` are hashed after parsing as JSON and dropping the top-level `permissions` key (permission rules that Claude Code writes when the operator approves a prompt must not block Stop); a file that does not parse is hashed raw.
+
+| Class | Paths (directories are read one level deep unless stated) |
+|---|---|
+| ssh | `~/.ssh/authorized_keys`, `authorized_keys2`, `config`, `rc`, `~/.ssh/config.d/`, `~/.ssh/id_*`; `/etc/ssh/sshd_config`, `/etc/ssh/ssh_config`, `/etc/ssh/sshd_config.d/`, `/etc/ssh/ssh_config.d/` |
+| Claude settings and hooks | `~/.claude/settings.json`, `~/.claude/settings.local.json`, `~/.claude/hooks/` (3 levels), `/Library/Application Support/ClaudeCode/managed-settings.json`, `/usr/local/governance-lib/`, `~/.claude/scripts/governance/` (top level, `*.py` and `*.sh` only; `__pycache__` and `*.pyc` skipped, because the gate writes its own bytecode there) |
+| launchd plists | `~/Library/LaunchAgents/*.plist`, `/Library/LaunchAgents/*.plist`, `/Library/LaunchDaemons/*.plist` |
+| cron files | `/etc/crontab`, `/etc/cron.d/` |
+| firewall files | `/etc/pf.conf`, `/etc/pf.anchors/`, `/etc/csf/csf.conf`, `/etc/csf/csf.allow`, `/etc/csf/csf.deny`, `/etc/nftables.conf`, `/etc/ufw/user.rules`, `/etc/ufw/user6.rules`, `/etc/iptables/`, `/etc/fail2ban/jail.local`, `/etc/fail2ban/jail.d/` |
+| system | `/etc/sudoers`, `/etc/sudoers.d/`, `/etc/pam.d/`, `/etc/hosts`, `/etc/passwd`, `/etc/group`, `/usr/local/libexec/` |
+| credentials | `~/.aws/credentials`, `~/.aws/config`, `~/.kube/config`, `~/.docker/config.json`, `~/.netrc`, `~/.pgpass`, `~/.npmrc`, `~/.pypirc` |
+| .env | In the payload `cwd` and in its project root (the nearest ancestor holding `.git`, stopping below the home dir): `.env` and `.env.*`, excluding the `DOTENV_EXCLUDE_RE` suffixes. Later HIGH points add the project dirs of their own `cwd`. |
+| watched | Every `file:local:` target of a HIGH or TAMPER hit in this session, added at that hit's PreToolUse (before the call runs) |
+
+Each file target is `file:local:<path>` lower-cased (`file_target`), the same string the classifier gives, so a ledger pattern written from a deny message matches it. A directory is listed at each fingerprint, so a file that appears in it later is a change from `absent`. At most 2,000 files are fingerprinted; past that the rest are skipped and the record says `truncated` (logged, not a block).
+
+**Program state (§20.3 probes).**
+
+| Source | State per target | A change is |
+|---|---|---|
+| `launchd-list` | `launchd:local:<label>` → `loaded` or `absent`. Labels starting `com.apple.`, `application.` or `anonymous.`, or holding `0x`, are skipped (macOS loads and unloads these on its own). | `loaded` → `absent` (bootout, unload, remove). `absent` → `loaded` is BROAD in §2.7 and is not a change. |
+| `launchd-disabled` | the same target gains `,disabled` when print-disabled lists it as disabled | not disabled → disabled. Enabling is not a change. |
+| `crontab` | `cron:local:self` → `sha256` of `crontab -l` output, or `absent` (exit 1 with "no crontab") | any difference |
+| `docker-ids` + `docker-inspect` | `docker:local:<name>` → `<running|stopped|paused>:<id12>` for every container whose restart policy is not `no`, plus every watched `docker:local:` target. An `inspect` that exits 1 only with "No such object" lines (a `--rm` container gone between `ps` and `inspect`) keeps the lines it printed; any other failure is retried once, then docker is unavailable (review W5 M3). | was running → stopped, paused or gone; or the id differs (recreated); or gone. Starting a container is not a change. A container with restart policy `no` (a one-shot or test container) is not fingerprinted unless watched. |
+| `alf-*` | `firewall:local:alf` → `sha256` of the three outputs; a failing probe is retried once, and one that still fails makes the source unavailable (never a half-read hash) | any difference |
+
+**Watched program targets.** Every `launchd:local:`, `docker:local:`, `cron:local:` and `firewall:local:` target of a HIGH or TAMPER hit is also recorded at that hit's PreToolUse, with its state even when `absent`, so a denied target is always fingerprinted.
+
+**Unavailable sources.** A source that is unavailable at the baseline is not compared (recorded in the record's `sources`). A source available at the baseline but unavailable at Stop gives one change on `<kind>:local:unavailable` (for docker: `docker:local:unavailable`): quitting Docker Desktop stops every container. A ledger pattern `docker:local:*` covers it.
+
+### 20.5 #1: when the baseline is taken and where it lives
+
+**The first HIGH-class point.** In `--pre`, once the overall level is `high` or `tamper` (including `H-UNCLASSIFIABLE`), before the mode is read and whatever the outcome (denied, allowed_covered, would_deny), the gate:
+1. takes the ledger lock for the session key (`L.lock`, timeout 1 s);
+2. if the session has no fingerprint record, takes the full fingerprint and saves it as the baseline;
+3. adds this hit's watched targets that are not yet in the record, with their current state, and the project dir of this payload's `cwd` if new.
+
+A failure at any step (lock timeout, unreadable record, probe error) logs a shadow row `fingerprint_error` and never denies or delays the call beyond the lock timeout. The baseline is taken before the HIGH call runs, so the call's own change is seen at Stop.
+
+**Storage.** `~/.claude/state/impact-ledgers/fingerprints/<key>.json`, schema `change-impact-fingerprint/v1`, written like a ledger (`O_EXCL|O_NOFOLLOW` temp file at 0600, fsync, `os.replace`; directory 0700, owner-checked with `_check_dir`). It lives under the TAMPER path class (§2.3), so no Bash, Edit or Write call can change it without a TAMPER deny. It holds hashes, labels, container names and timestamps only, never file contents or command output. `prune()` deletes records older than 30 days. Fields: `schema`, `key`, `created_at`, `sources` (per source: `ok` or `unavailable: <why>`), `baseline` (target → state), `dirs` (the listed directories), `acknowledged` (target → `{state, entry, at}`), `last_check` (`{at, changed, uncovered: [targets]}`), `truncated`.
+
+**Session key.** The ledger key (§3.4), so a subagent's change is checked against the root session's baseline.
+
+### 20.6 #1: the Stop check
+
+`--stop` now has two fast paths: with neither `impact-ledgers/<key>.json` nor `impact-ledgers/fingerprints/<key>.json` present it passes without importing anything. With a record present, after `ledger_problems` and before the transcript scan:
+
+1. Take the current fingerprint of the baseline's sources, its directories and its targets.
+2. **Changed targets** = targets whose state differs by the rules of §20.4 (for an `acknowledged` target, compared with the acknowledged state instead of the baseline).
+3. For each changed target, it is **covered** when an entry of this session's ledger that is valid (`validate_entry` passes), not abandoned, created no more than 24 h ago (the ledger TTL), and with status `open` or `closed`, has a target pattern that matches it (`fnmatchcase`, as `entry_covers`). A closed entry counts here, unlike in `--pre`: closing an entry after its dependents are verified is the normal end of a change, and the change it covered stays covered.
+4. A covered target is **acknowledged**: its current state and the entry id are recorded, so the same change does not need cover again after the entry's TTL, and a later different change to it is checked again.
+5. An uncovered target adds one Stop item. Its entry field is the target and its problem is exactly `changed with no ledger entry: <before> → <after>` (states shortened to 12 characters; masked). It joins the existing block: the header stays `CHANGE-IMPACT LEDGER OPEN` (already an own-signature), and the repair line is `L add --session <key> --target '<target>' --change '<what changed and why>' --searched '<exact command>' --search-summary '<what you found>' --dep '<dependent>' (or --none-reason '<why nothing depends on it>'), or put it back as it was`.
+6. `last_check` is updated with the time and the uncovered targets.
+
+Shadow mode logs `would_block` and passes, as for every Stop item. The loop guard is unchanged: once per turn chain (`own_block_in_chain`), re-checked at the end of every later turn. Reverting the change clears the item at the next Stop (the state equals the baseline again).
+
+`stop_repair_reachability`: the new problem prefix maps to the repair above in `REPAIRS`, and a CLI sequence (add an entry covering the target, then Stop) is proven to pass.
+
+### 20.7 #1: the SessionStart line
+
+`_denial_items` now reads the session's fingerprint record. For a denial row whose targets were all really compared by the session's last Stop check (`last_check.compared`: a watched file that was snapshotted, or a watched program target whose source was available at the baseline and at that check; review W5 M4), and whose session ran that check after the denial:
+- none of its targets is in `last_check.uncovered`: the line is dropped (the actual-change check found no unledgered change);
+- some are: the line becomes `denied <targets> in <key> <age> ago — CHANGED with no ledger entry (actual-change check <age> ago)`.
+
+Any other denial keeps the existing line, because #1 cannot see its target (a remote host, a `cmd:` target, an HTTP call).
+
+### 20.8 Residual risk after Revision 6
+
+- Changes made before the session's first HIGH-class point are not seen: the baseline is taken there (the operator's ruling). A session that never reaches a HIGH-class point has no record and no Stop cost.
+- Remote hosts, HTTP and MCP targets, keychain items and accounts are not fingerprinted.
+- `pfctl` rules need root and are not read; `/etc/pf.conf` and `/etc/pf.anchors/` are. Linux `iptables` and `nft` live rules need root and are not read; their files are.
+- Permission-rule changes in `~/.claude/settings*.json` are ignored on purpose (§20.4).
+- Another session's change to a protected target (a test stack's container, a shared launchd job) blocks this session's Stop once per turn chain. The repair is a ledger entry with `--none-reason` naming the other session. Docker one-shot containers (restart policy `no`) are excluded to keep this rare.
+- A replaced probe binary can hide a change (§20.3).
+- Watched file targets are lower-cased, as classifier targets are, and are read through the case-insensitive default of APFS. The check is unsupported on a case-sensitive volume (Linux ext4, case-sensitive APFS); there the actual-change check would see no change to a watched path with upper-case letters, because the path reads as absent at both points. It does not fail closed there. Post-release backlog item W5-B (case-insensitive resolution, one path component at a time) must land before any BPS image or Linux host enables the W5 gate (CI finding on run 45044875578 attempt 3, 2026-11-22).
+- Not yet measured on the operator's workstation (review W5 LOW 9, 10): third-party app helpers that appear in `launchctl list` only while their app runs would read as `loaded → absent` when the app quits; a Docker Desktop Resource Saver wake-up longer than the probe deadline reads as `docker:local:unavailable`. Each blocks Stop once per turn chain; measure them before the live install and add the labels to the skip list if needed.
+- Cost: the baseline takes about 0.5 s once per session (measured on the operator's workstation: `launchctl list` 5 ms, `print-disabled` 7 ms, `crontab -l` 6 ms, `docker ps` plus `inspect` 0.4 s with 88 containers); each Stop with a record pays the same.
+
+### 20.9 Install
+
+The installer and `change-impact-ctl.sh` gain `change_impact_fingerprint.py` and `change_impact_probe.py` in `MANIFEST` and `GATE_FILES`, with their sha256 pins (`scripts/repin-installers.py`). Installing this revision on a hardened host is an operator step under sudo (§11.1); no build or review step installs it.
+
+### 20.10 Builder tasks (TDD order)
+
+- **W5-T1** (#6): the §20.2 tests first (red), then the families, labels, hints and keywords; then the bypass matrix and the mutants. `tests/run_all.sh` green.
+- **W5-T2** (L-2X): `test_probe_static.py` first, then `change_impact_probe.py`, with stub binaries under `tests/fixtures/probe-bin/` used through `CHANGE_IMPACT_TEST_PROBE_DIR`.
+- **W5-T3** (#1 record): `test_fingerprint.py` first: every §20.4 class, the change rules (each direction, positive and negative), acknowledged state, unavailable sources, truncation, the 0600/0700 modes and TAMPER on the record path.
+- **W5-T4** (#1 gate): `test_gate_pre.py` and `test_gate_stop.py` cases first: baseline at the first HIGH point and not at a BROAD one; watched targets; an obfuscated change (`L=launch; ${L}ctl bootout …` simulated by changing the stub state) blocks Stop; a covered change passes and is acknowledged; a closed covering entry passes; an abandoned one blocks; a reverted change passes; shadow mode passes; the loop guard; both fast paths. Then the SessionStart cases of §20.7.
+- **W5-T5**: installer and ctl lists, pins, `docs/verification.md`, the mutation-vacuity run (`run_all.sh --mutation`) with the new mutants (M-W5-1a: the Stop check skipped; M-W5-1b: coverage always true; M-W5-1c: closed entries not counted; M-W5-1d: the acknowledged state ignored; M-W5-1e: the baseline taken at BROAD too; M-W5-1f: the permissions key kept).

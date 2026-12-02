@@ -195,11 +195,15 @@ def write_sentinel(home, content="shadow\n"):
     return p
 
 
+RUNTIME_MODULES = ("change_impact_gate.py", "change_impact_classifier.py", "impact_ledger.py",
+                   "change_impact_fingerprint.py", "change_impact_probe.py")
+
+
 def stage(drop=(), classifier_patch=None) -> str:
     """Copy the runtime modules into a temp dir; drop some, or append code to
     the classifier (to make it raise)."""
     d = tmpdir("ci-stage-")
-    for name in ("change_impact_gate.py", "change_impact_classifier.py", "impact_ledger.py"):
+    for name in RUNTIME_MODULES:
         if name in drop:
             continue
         shutil.copy(os.path.join(GOV_DIR, name), os.path.join(d, name))

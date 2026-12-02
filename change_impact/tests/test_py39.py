@@ -15,7 +15,8 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _harness import GOV_DIR, PY, SkipCase, check, main  # noqa: E402
 
-RUNTIME = ["change_impact_classifier.py", "impact_ledger.py", "change_impact_gate.py"]
+# Every runtime module but change_impact_probe.py, the one §20.3 exception (test_probe_static.py).
+RUNTIME = ["change_impact_classifier.py", "impact_ledger.py", "change_impact_gate.py", "change_impact_fingerprint.py"]
 
 FORBIDDEN_IMPORTS = {
     "socket", "ssl", "urllib", "http", "subprocess", "asyncio", "requests",

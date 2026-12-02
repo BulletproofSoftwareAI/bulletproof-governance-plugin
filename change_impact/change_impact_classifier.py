@@ -2421,6 +2421,12 @@ KEYWORD_CLASS: List[Tuple[str, str]] = [
     ("netbird", "netbird"),
     ("security", "keychain"),
     ("kill", "process"), ("pkill", "process"), ("killall", "process"),
+    # §20.2 W5-6. aws, az and vault are left out: too common as plain words.
+    ("kubectl", "cloud"), ("helm", "cloud"), ("terraform", "cloud"), ("tofu", "cloud"), ("wrangler", "cloud"),
+    ("gcloud", "cloud"), ("doctl", "cloud"),
+    ("flushall", "datastore"), ("flushdb", "datastore"), ("dropDatabase", "datastore"), ("mongosh", "datastore"),
+    ("unpublish", "registry"),
+    ("infisical", "vault"),
 ]
 CASE_SENSITIVE_KEYWORDS = {"PATCH", "DELETE"}
 _KW_RX: Dict[str, "re.Pattern"] = {}
@@ -7605,6 +7611,341 @@ def _fam_pkgmgr(P: Prepared, R: "_Resolver") -> List[Tuple[Hit, int]]:
     return out
 
 
+# ---- W5-6 (spec §20.2): the wider HIGH catalogue ----
+# Destructive verbs of cloud, cluster, infrastructure-as-code, datastore, registry and
+# secret-vault CLIs, and git branch deletion. Read-only verbs stay non-triggers, and
+# `terraform apply` without -destroy stays one (§2.8 amended).
+LABELS.update({
+    "H-CLOUD-CLI": "deletes, stops or detaches a cloud resource (aws/gcloud/az/doctl)",
+    "H-KUBECTL": "deletes, drains or cordons a Kubernetes resource or scales it to zero (kubectl)",
+    "H-HELM": "uninstalls or rolls back a Helm release",
+    "H-TERRAFORM": "destroys Terraform/OpenTofu-managed infrastructure or removes it from the state",
+    "H-WRANGLER": "deletes a Cloudflare Worker or Workers resource (wrangler)",
+    "H-REDIS-FLUSH": "flushes a Redis/Valkey/KeyDB database",
+    "H-MONGO-DROP": "drops a MongoDB database or collection",
+    "H-NPM-UNPUBLISH": "unpublishes a package from the npm registry",
+    "H-VAULT-DELETE": "deletes a secret or disables a secrets engine (infisical/vault)",
+    "H-GIT-PUSH-DELETE": "deletes a remote git branch or ref (git push --delete/:ref/--prune/--mirror)",
+})
+HINTS.update({
+    "H-CLOUD-CLI": ("what runs on or reads from the resource (DNS records, load balancers, backups, jobs, other "
+                    "accounts' IAM), from the provider's console or `describe`/`list` output before and after"),
+    "H-KUBECTL": ("workloads scheduled on the node or selected by the resource, services and ingresses that route "
+                  "to it, PodDisruptionBudgets"),
+    "H-HELM": "the release's services, jobs and PVCs (`helm get manifest <release>`), and what calls them",
+    "H-TERRAFORM": ("every resource in the state (`terraform state list`), and what outside the state points at "
+                    "them (DNS, peered networks, other stacks' remote state)"),
+    "H-WRANGLER": "routes, custom domains and Workers bound to the resource (`wrangler.toml` bindings)",
+    "H-REDIS-FLUSH": "every client of that Redis database: sessions, queues, caches, rate limits",
+    "H-MONGO-DROP": "services and jobs that read the database or collection, and the latest backup",
+    "H-NPM-UNPUBLISH": "packages and lockfiles that pin the version (`npm view <pkg> dependents`)",
+    "H-VAULT-DELETE": ("every .env render, launchd job and service that reads the secret by name "
+                       "(`grep -rn '<NAME>'`)"),
+    "H-GIT-PUSH-DELETE": "open pull requests from the branch, CI and deploy jobs that track it, other clones",
+})
+BASH_REGEX.update({
+    "H-CLOUD-AWS": r"(?<![\w.-])aws(?![\w.-])",
+    "H-CLOUD-GCLOUD": r"(?<![\w.-])gcloud(?![\w.-])",
+    "H-CLOUD-AZ": r"(?<![\w.-])az(?![\w.-])",
+    "H-CLOUD-DOCTL": r"(?<![\w.-])doctl(?![\w.-])",
+    "H-KUBECTL": r"(?<![\w.-])kubectl(?![\w.-])",
+    "H-HELM": r"(?<![\w.-])helm(?![\w.-])",
+    "H-TERRAFORM": r"(?<![\w.-])terraform(?![\w.-])",
+    "H-TOFU": r"(?<![\w.-])tofu(?![\w.-])",
+    "H-WRANGLER": r"(?<![\w.-])wrangler(?![\w.-])",
+    "H-REDIS-FLUSH": (r"(?<![\w.-])(redis-cli|valkey-cli|keydb-cli)(?![\w-])" + GAP +
+                      r"(?<![\w-])(flushall|flushdb)(?![\w-])"),
+    "H-REDIS-CLI": r"(?<![\w.-])(redis-cli|valkey-cli|keydb-cli)(?![\w-])",
+    "H-MONGO-SHELL": r"(?:(?<![\w./-])|(?<=bin/))mongo(?:sh)?(?![\w./-])",
+    "H-MONGO-IMPORT": r"(?<![\w.-])mongoimport(?![\w.-])",
+    "H-MONGO-RESTORE": r"(?<![\w.-])mongorestore(?![\w.-])",
+    "H-NPM-UNPUBLISH": r"(?<![\w.-])(npm|pnpm|yarn)" + SEP + LOPTS + r"unpublish(?![\w-])",
+    "H-VAULT-INFISICAL": r"(?<![\w.-])infisical(?![\w.-])",
+    "H-VAULT-VAULT": r"(?<![\w.-])vault(?![\w.-])",
+    "H-GIT-PUSH": r"(?<![\w.-])git(?![\w.-])",
+})
+BASH_REGEX_FLAGS.update({"H-REDIS-FLUSH": re.IGNORECASE})
+_W5_OBJ_BAD = re.compile(r"[^a-z0-9._/@-]")
+_W5_REDIR_OP = re.compile(r"^(?:\d+|&)?(?:[<>]+&?|>\|)$")
+_W5_REDIR_WORD = re.compile(r"^(?:\d+|&)?[<>]")
+_AWS_VALUE_OPTS = ("--region", "--profile", "--output", "--endpoint-url", "--query", "--color", "--ca-bundle",
+                   "--cli-read-timeout", "--cli-connect-timeout")
+_AWS_DESTRUCTIVE_OP = re.compile(r"^(delete|terminate|remove|deregister|detach|disassociate|revoke|stop|disable|"
+                                 r"purge|cancel|reboot|reset)(-|$)")
+_CLOUD_VALUE_OPTS = ("--project", "--zone", "--region", "--format", "--account", "--configuration", "--subscription",
+                     "-g", "--resource-group", "--context", "-t", "--access-token")
+# cli -> (verbs, verb prefixes) for gcloud, az and doctl
+_CLOUD_VERBS: Dict[str, Tuple[frozenset, Tuple[str, ...]]] = {
+    "gcloud": (frozenset("delete stop disable reset suspend deprecate abandon-instances set-iam-policy remove".split()),
+               ("delete-", "remove-", "detach-")),
+    "az": (frozenset("delete remove stop deallocate disable purge revoke detach".split()), ("delete-", "remove-")),
+    "doctl": (frozenset("delete del d rm remove destroy power-off shutdown detach".split()), ()),
+}
+_KUBECTL_VALUE_OPTS = ("-n", "--namespace", "--context", "--kubeconfig", "--cluster", "--user", "-l", "--selector",
+                       "-o", "--output", "-f", "--filename")
+_KUBECTL_VERBS = {"delete", "drain", "cordon"}
+_HELM_VALUE_OPTS = ("-n", "--namespace", "--kube-context", "--kubeconfig")
+_HELM_VERBS = {"uninstall", "delete", "del", "un", "rollback"}
+_VAULT_VALUE_OPTS = ("-address", "-namespace", "-mount")
+_VAULT_VERBS = (["kv", "metadata", "delete"], ["kv", "delete"], ["kv", "destroy"], ["secrets", "disable"], ["delete"])
+_GIT_VALUE_OPTS = ("-C", "-c", "--git-dir", "--work-tree")
+_REDIS_FLUSH_WORD = re.compile(r"(?<![\w-])(flushall|flushdb)(?![\w-])", re.IGNORECASE)
+_MONGO_DROP = re.compile(r"dropDatabase|dropCollection|\.drop\s*\(")
+
+
+def _w5_obj(text: str) -> str:
+    """§20.2: a target object is lower-cased and keeps only [a-z0-9._/@-]."""
+    return _W5_OBJ_BAD.sub("_", text.lower())
+
+
+def _w5_words(P: Prepared, end: int) -> Optional[List[str]]:
+    """§20.2 shared parsing rule: the words after a tool's head in its segment
+    (simple_args, capped at 32), redirections and their targets left out. None
+    when the words include --dry-run=<anything> (the per-family step-7 drop)."""
+    words: List[str] = []
+    skip = False
+    for w in simple_args(P.s, end, len(P.s)):
+        if skip:
+            skip = False
+            continue
+        if _W5_REDIR_WORD.match(w):
+            skip = bool(_W5_REDIR_OP.match(w))     # a bare operator: its target is the next word
+            continue
+        words.append(w)
+    if any(w.startswith("--dry-run=") for w in words):
+        return None
+    return words
+
+
+def _w5_sites(P: Prepared, name: str, head_group: int = 0):
+    """(match, words) for each site of the catalogue regex `name` (§20.2); the
+    words start at the end of group head_group."""
+    for m in _capped(rx(name).finditer(P.s), MAX_VERB_SITES):
+        words = _w5_words(P, m.end(head_group))
+        if words is not None:
+            yield m, words
+
+
+def _w5_pipeline_text(P: Prepared, pos: int, bodies: bool, own: bool) -> str:
+    """The unmasked text of every segment piped into or out of the segment
+    holding pos (and of that segment when own is set), with their heredoc
+    bodies when bodies is set (§20.2)."""
+    starts = [g.start for g in P.segs]
+    idx = max(bisect.bisect_right(starts, pos) - 1, 0)
+    first = idx
+    while first > 0 and P.segs[first - 1].sep == "|" and idx - first < 64:
+        first -= 1
+    chain = [i for i in [first] + _piped_chain(P.segs, first) if own or i != idx]
+    parts = [P.c[P.segs[i].start:P.segs[i].end] for i in chain]
+    if bodies:
+        parts.extend(P.c[d.body_start:d.body_end] for d in P.docs if d.seg in chain)
+    return "\n".join(parts)
+
+
+def _cloud_verb_end(cli: str, pos: List[str], words: List[str]) -> Optional[int]:
+    """Number of positionals up to and including the destructive verb, or None (§20.2 H-CLOUD-CLI)."""
+    if cli == "aws":
+        svc, op = (pos + ["", ""])[:2]
+        if _AWS_DESTRUCTIVE_OP.match(op) or (svc == "s3" and op in ("rm", "rb")) or op == "mv" or \
+                (op == "sync" and "--delete" in words):
+            return 2
+        return None
+    verbs, prefixes = _CLOUD_VERBS[cli]
+    for i, p in enumerate(pos[:5]):
+        if p in verbs or p.startswith(prefixes):
+            return i + 1
+    return None
+
+
+def _fam_cloud_cli(P: Prepared, R: "_Resolver") -> List[Tuple[Hit, int]]:
+    out = []
+    for name, cli in (("H-CLOUD-AWS", "aws"), ("H-CLOUD-GCLOUD", "gcloud"), ("H-CLOUD-AZ", "az"),
+                      ("H-CLOUD-DOCTL", "doctl")):
+        if cli not in P.low:
+            continue
+        for m, words in _w5_sites(P, name):
+            pos = _opt_args(words, _AWS_VALUE_OPTS if cli == "aws" else _CLOUD_VALUE_OPTS)
+            cloud_n = _cloud_verb_end(cli, pos, words)
+            if cloud_n is None:
+                continue
+            host, _u = _host_user(P, m.start())
+            out.append(_mk("H-CLOUD-CLI", ["tool:%s:%s" % (host, _w5_obj("-".join([cli] + pos[:cloud_n])))],
+                           m.start()))
+    return out
+
+
+def _fam_kubectl(P: Prepared, R: "_Resolver") -> List[Tuple[Hit, int]]:
+    out = []
+    if "kubectl" not in P.low:
+        return out
+    for m, words in _w5_sites(P, "H-KUBECTL"):
+        pos = _opt_args(words, _KUBECTL_VALUE_OPTS)
+        verb = pos[0] if pos else ""
+        zero = verb == "scale" and ("--replicas=0" in words or
+                                    any(a == "--replicas" and b == "0" for a, b in zip(words, words[1:])))
+        if not (verb in _KUBECTL_VERBS or zero):
+            continue
+        host, _u = _host_user(P, m.start())
+        obj = "kubectl-" + verb + ("-" + pos[1].replace("/", "-") if len(pos) > 1 else "")
+        out.append(_mk("H-KUBECTL", ["tool:%s:%s" % (host, _w5_obj(obj))], m.start()))
+    return out
+
+
+def _fam_helm(P: Prepared, R: "_Resolver") -> List[Tuple[Hit, int]]:
+    out = []
+    if "helm" not in P.low:
+        return out
+    for m, words in _w5_sites(P, "H-HELM"):
+        pos = _opt_args(words, _HELM_VALUE_OPTS)
+        if not pos or pos[0] not in _HELM_VERBS:
+            continue
+        host, _u = _host_user(P, m.start())
+        obj = "helm-" + (pos[1] if len(pos) > 1 else "unknown")
+        out.append(_mk("H-HELM", ["tool:%s:%s" % (host, _w5_obj(obj))], m.start()))
+    return out
+
+
+def _fam_terraform(P: Prepared, R: "_Resolver") -> List[Tuple[Hit, int]]:
+    out = []
+    if "terraform" not in P.low and "tofu" not in P.low:
+        return out
+    for name in ("H-TERRAFORM", "H-TOFU"):
+        for m, words in _w5_sites(P, name):
+            chdir = None
+            pos: List[str] = []
+            for w in words:
+                if w.startswith("-"):
+                    if not pos and w.startswith("-chdir="):
+                        chdir = w[len("-chdir="):]       # a leading -chdir=DIR is skipped and remembered
+                    continue
+                pos.append(w)
+            destroys = pos[:1] == ["destroy"] or pos[:2] == ["state", "rm"] or (
+                pos[:1] == ["apply"] and ("-destroy" in words or "--destroy" in words))
+            if not destroys:
+                continue
+            host, _u = _host_user(P, m.start())
+            if chdir is not None:
+                d = os.path.basename(chdir.rstrip("/")) or "unknown"
+            elif host == "local":
+                d = os.path.basename(R.cwd.rstrip("/")) or "unknown"
+            else:
+                d = "unknown"
+            out.append(_mk("H-TERRAFORM", ["tool:%s:%s" % (host, _w5_obj("terraform-" + d))], m.start()))
+    return out
+
+
+def _fam_wrangler(P: Prepared, R: "_Resolver") -> List[Tuple[Hit, int]]:
+    out = []
+    if "wrangler" not in P.low:
+        return out
+    for m, words in _w5_sites(P, "H-WRANGLER"):
+        pos = _opt_args(words)
+        k = next((i for i, p in enumerate(pos[:4]) if p == "delete"), None)
+        if k is None:
+            continue
+        host, _u = _host_user(P, m.start())
+        out.append(_mk("H-WRANGLER", ["tool:%s:%s" % (host, _w5_obj("-".join(["wrangler"] + pos[:k + 1])))],
+                       m.start()))
+    return out
+
+
+def _fam_redis_flush(P: Prepared, R: "_Resolver") -> List[Tuple[Hit, int]]:
+    out = []
+    if "-cli" not in P.low:
+        return out
+    for m, _words in _w5_sites(P, "H-REDIS-FLUSH", 1):
+        host, _u = _host_user(P, m.start())
+        out.append(_mk("H-REDIS-FLUSH", ["tool:%s:redis-%s" % (host, m.group(2).lower())], m.start()))
+    for m, _words in _w5_sites(P, "H-REDIS-CLI"):
+        flushes = sorted({w.lower() for w in _REDIS_FLUSH_WORD.findall(_w5_pipeline_text(P, m.start(), False,
+                                                                                            False))})
+        if not flushes:
+            continue
+        host, _u = _host_user(P, m.start())
+        out.append(_mk("H-REDIS-FLUSH", ["tool:%s:redis-%s" % (host, f) for f in flushes], m.start()))
+    return out
+
+
+def _fam_mongo_drop(P: Prepared, R: "_Resolver") -> List[Tuple[Hit, int]]:
+    out = []
+    if "mongo" not in P.low:
+        return out
+    for m, _words in _w5_sites(P, "H-MONGO-SHELL"):
+        if not _MONGO_DROP.search(_w5_pipeline_text(P, m.start(), True, True)):
+            continue
+        host, _u = _host_user(P, m.start())
+        out.append(_mk("H-MONGO-DROP", ["tool:%s:mongo-drop" % host], m.start()))
+    for name in ("H-MONGO-IMPORT", "H-MONGO-RESTORE"):
+        for m, words in _w5_sites(P, name):
+            if "--drop" not in words:
+                continue
+            host, _u = _host_user(P, m.start())
+            out.append(_mk("H-MONGO-DROP", ["tool:%s:mongo-drop" % host], m.start()))
+    return out
+
+
+def _fam_npm_unpublish(P: Prepared, R: "_Resolver") -> List[Tuple[Hit, int]]:
+    out = []
+    if "unpublish" not in P.low:
+        return out
+    for m, words in _w5_sites(P, "H-NPM-UNPUBLISH"):
+        pos = _opt_args(words)
+        host, _u = _host_user(P, m.start())
+        obj = "npm-unpublish-" + (pos[0] if pos else "all")
+        out.append(_mk("H-NPM-UNPUBLISH", ["tool:%s:%s" % (host, _w5_obj(obj))], m.start()))
+    return out
+
+
+def _vault_verb_len(tool: str, pos: List[str]) -> int:
+    """Number of positionals naming the destructive verb, 0 for none (§20.2 H-VAULT-DELETE)."""
+    if tool == "infisical":
+        return 2 if pos[:2] == ["secrets", "delete"] else 0
+    return next((len(v) for v in _VAULT_VERBS if pos[:len(v)] == v), 0)
+
+
+def _fam_vault_delete(P: Prepared, R: "_Resolver") -> List[Tuple[Hit, int]]:
+    out = []
+    for name, tool in (("H-VAULT-INFISICAL", "infisical"), ("H-VAULT-VAULT", "vault")):
+        if tool not in P.low:
+            continue
+        for m, words in _w5_sites(P, name):
+            pos = _opt_args(words, _VAULT_VALUE_OPTS if tool == "vault" else ())
+            vlen = _vault_verb_len(tool, pos)
+            if not vlen:
+                continue
+            host, _u = _host_user(P, m.start())
+            out.append(_mk("H-VAULT-DELETE", ["tool:%s:%s" % (host, _w5_obj("-".join([tool] + pos[:vlen])))],
+                           m.start()))
+    return out
+
+
+def _fam_git_push_delete(P: Prepared, R: "_Resolver") -> List[Tuple[Hit, int]]:
+    out = []
+    if "push" not in P.low:
+        return out
+    for m, words in _w5_sites(P, "H-GIT-PUSH"):
+        i = 0
+        while i < len(words) and words[i].startswith("-") and len(words[i]) > 1:
+            i += 2 if words[i] in _GIT_VALUE_OPTS else 1
+        if i >= len(words) or words[i] != "push":
+            continue
+        rest = words[i + 1:]
+        if "-n" in rest:
+            continue                                     # §20.2: -n is git push's dry run
+        pos = _opt_args(rest, _GIT_VALUE_OPTS)
+        remote = pos[0] if pos else "default"
+        deleting = any(w == "--delete" or _short_opt_has(w, "d") for w in rest)
+        gone = [r[1:] if r.startswith(":") else r for r in pos[1:]
+                if (deleting or r.startswith(":")) and r != ":"]   # a bare ":" pushes matching branches
+        gone += [flag for flag in ("prune", "mirror") if "--" + flag in rest]
+        if not gone:
+            continue
+        host, _u = _host_user(P, m.start())
+        out.append(_mk("H-GIT-PUSH-DELETE", ["tool:%s:%s" % (host, _w5_obj("git-push-delete-%s/%s" % (remote, r)))
+                                             for r in gone], m.start()))
+    return out
+
+
 BROAD_FAMILIES.extend([
     ("B-SIMPLE", _fam_broad_simple), ("B-GIT-DISCARD", _fam_broad_git_discard), ("B-HTTP", _fam_broad_http),
     ("B-MV-RM", _fam_broad_mvrm), ("B-CODE-HTTP", _fam_broad_code_http),
@@ -7616,7 +7957,11 @@ HIGH_FAMILIES.extend([
     ("H-DOCKER", _fam_docker), ("H-COMPOSE", _fam_compose), ("H-FIREWALL", _fam_firewall),
     ("H-ACCOUNT", _fam_account), ("H-PERMS", _fam_perms), ("H-HTTP", _fam_http),
     ("PATH-WRITE", _fam_path_write), ("H-NETBIRD", _fam_netbird), ("H-KEYCHAIN", _fam_keychain),
-    ("H-SSHCOPYID", _fam_sshcopyid), ("H-PKGMGR", _fam_pkgmgr), ("TAMPER", _fam_tamper),
+    ("H-SSHCOPYID", _fam_sshcopyid), ("H-PKGMGR", _fam_pkgmgr),
+    ("H-CLOUD-CLI", _fam_cloud_cli), ("H-KUBECTL", _fam_kubectl), ("H-HELM", _fam_helm),
+    ("H-TERRAFORM", _fam_terraform), ("H-WRANGLER", _fam_wrangler), ("H-REDIS-FLUSH", _fam_redis_flush),
+    ("H-MONGO-DROP", _fam_mongo_drop), ("H-NPM-UNPUBLISH", _fam_npm_unpublish),
+    ("H-VAULT-DELETE", _fam_vault_delete), ("H-GIT-PUSH-DELETE", _fam_git_push_delete), ("TAMPER", _fam_tamper),
 ])
 
 

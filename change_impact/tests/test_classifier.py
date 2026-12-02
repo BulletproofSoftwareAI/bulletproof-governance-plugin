@@ -913,6 +913,11 @@ for c in ["cat ~/.ssh/authorized_keys", "cp ~/.ssh/config /private/tmp/claude-50
 bash("t4_mvrm_neg", "sed -i s/a/b/ docker-compose.yml", "broad", "B-FILE-CONFIG")
 bash("t4_mvrm_neg", "echo x >> ~/.zshrc", "broad", "B-FILE-CONFIG")
 
+# W5 review round 1: LOW 12 and 13
+nothigh("git push origin :")
+nothigh("rg '\\.drop\\(' app/mongo/")
+hi("/usr/local/bin/mongosh --eval 'db.dropDatabase()'", "H-MONGO-DROP", ["tool:local:mongo-drop"])
+
 # H-NETBIRD
 hi("netbird down", "H-NETBIRD", ["netbird:local:down"])
 hi("ssh workstation-2 'sudo netbird service stop'", "H-NETBIRD", ["netbird:workstation-2:service stop"])
@@ -1010,7 +1015,9 @@ bash("t4_help", "docker stop x; echo --help", "broad", "B-DOCKER-STOP", ["docker
 HINT_IDS = ["H-FILE-SSH", "H-SSHCOPYID", "H-FILE-CLAUDECFG", "H-LAUNCHCTL", "H-FILE-LAUNCHD", "H-SYSTEMCTL",
             "H-SERVICE", "H-FILE-SYSTEMD", "H-KILL-DAEMON", "H-PM2", "H-CRONTAB", "H-FILE-CRON", "H-DOCKER",
             "H-COMPOSE", "H-FIREWALL", "H-FILE-FIREWALL", "H-ACCOUNT", "H-PERMS", "H-FILE-SYSTEM",
-            "H-FILE-DOTENV", "H-FILE-CRED", "H-KEYCHAIN", "H-HTTP", "H-MCP-INFRA", "H-NETBIRD", "H-CONFIG-MVRM", "H-PKGMGR"]
+            "H-FILE-DOTENV", "H-FILE-CRED", "H-KEYCHAIN", "H-HTTP", "H-MCP-INFRA", "H-NETBIRD", "H-CONFIG-MVRM", "H-PKGMGR",
+            "H-CLOUD-CLI", "H-KUBECTL", "H-HELM", "H-TERRAFORM", "H-WRANGLER", "H-REDIS-FLUSH", "H-MONGO-DROP",
+            "H-NPM-UNPUBLISH", "H-VAULT-DELETE", "H-GIT-PUSH-DELETE"]
 
 
 def _hints():
@@ -1370,6 +1377,10 @@ SPEC_KEYWORD_CLASS = [
     (("netbird",), "netbird"),
     (("security",), "keychain"),
     (("kill", "pkill", "killall"), "process"),
+    (("kubectl", "helm", "terraform", "tofu", "wrangler", "gcloud", "doctl"), "cloud"),     # §20.2 W5-6
+    (("flushall", "flushdb", "dropDatabase", "mongosh"), "datastore"),
+    (("unpublish",), "registry"),
+    (("infisical",), "vault"),
 ]
 for _kws, _cls in SPEC_KEYWORD_CLASS:
     for _kw in _kws:
@@ -1571,6 +1582,165 @@ for _c in ["security delete-foo-password -s x",          # M-D8-RX-H-KEYCHAIN-0 
 # .write_bytes(, os.replace/rename/..., shutil.*, Path.unlink/...): another
 # write_* method is not a script write API (M-D8-RX-SCRIPT-API-0).
 none_("script_api_closed", "python3 -c 'import pathlib; pathlib.Path(\"/etc/nginx/nginx.conf\").write_json(1)'")
+
+# ---------------------------------------------------------------------------
+# W5-6 (spec §20.2): the wider HIGH catalogue. Every positive (exact trigger id
+# and targets) and negative control of the table, then for each new ID the ssh,
+# sudo, python argv list and S: script-content forms.
+# ---------------------------------------------------------------------------
+W5_INFRA = "/Users/alice/Code/infra/web"
+
+# H-CLOUD-CLI
+hi("aws ec2 terminate-instances --instance-ids i-1", "H-CLOUD-CLI", ["tool:local:aws-ec2-terminate-instances"])
+hi("aws s3 rm s3://b/k", "H-CLOUD-CLI", ["tool:local:aws-s3-rm"])
+hi("aws --region us-east-1 rds delete-db-instance --db-instance-identifier x", "H-CLOUD-CLI",
+   ["tool:local:aws-rds-delete-db-instance"])
+hi("aws s3 sync . s3://b --delete", "H-CLOUD-CLI", ["tool:local:aws-s3-sync"])
+hi("aws s3 mv a s3://b/a", "H-CLOUD-CLI", ["tool:local:aws-s3-mv"])
+hi("gcloud compute instances delete vm1 --zone z", "H-CLOUD-CLI", ["tool:local:gcloud-compute-instances-delete"])
+hi("az vm deallocate -g rg -n vm", "H-CLOUD-CLI", ["tool:local:az-vm-deallocate"])
+hi("doctl compute droplet delete 123", "H-CLOUD-CLI", ["tool:local:doctl-compute-droplet-delete"])
+hi("ssh srv4 'aws s3 rb s3://b --force'", "H-CLOUD-CLI", ["tool:srv4:aws-s3-rb"])
+for c in ["aws ec2 describe-instances", "aws s3 ls", "aws s3 cp a s3://b/a", "aws s3 sync . s3://b",
+          "aws sts get-caller-identity", "aws ec2 terminate-instances --dry-run --instance-ids i-1",
+          "gcloud compute instances list", "gcloud config set project p", "az vm list", "az login",
+          "doctl compute droplet list"]:
+    nothigh(c, fam="cloud_cli")
+
+# H-KUBECTL
+hi("kubectl delete pod web-1 -n prod", "H-KUBECTL", ["tool:local:kubectl-delete-pod"])
+hi("kubectl drain node-a --ignore-daemonsets", "H-KUBECTL", ["tool:local:kubectl-drain-node-a"])
+hi("kubectl cordon node-a", "H-KUBECTL", ["tool:local:kubectl-cordon-node-a"])
+hi("kubectl scale deployment/web --replicas=0", "H-KUBECTL", ["tool:local:kubectl-scale-deployment-web"])
+hi("kubectl scale deployment web --replicas 0", "H-KUBECTL", ["tool:local:kubectl-scale-deployment"])
+hi("kubectl -n prod delete -f app.yaml", "H-KUBECTL", ["tool:local:kubectl-delete"])
+hi("k3s kubectl delete pod x", "H-KUBECTL", ["tool:local:kubectl-delete-pod"])
+hi("microk8s kubectl drain node-b", "H-KUBECTL", ["tool:local:kubectl-drain-node-b"])
+for c in ["kubectl get pods", "kubectl describe node node-a", "kubectl uncordon node-a",
+          "kubectl scale deploy web --replicas=3", "kubectl delete pod x --dry-run=client", "kubectl logs web-1"]:
+    nothigh(c, fam="kubectl")
+
+# H-HELM
+hi("helm uninstall web -n prod", "H-HELM", ["tool:local:helm-web"])
+hi("helm rollback web 3", "H-HELM", ["tool:local:helm-web"])
+hi("ssh srv4 helm delete api", "H-HELM", ["tool:srv4:helm-api"])
+hi("helm uninstall", "H-HELM", ["tool:local:helm-unknown"])
+for c in ["helm list", "helm status web", "helm upgrade --install web ./chart", "helm uninstall web --dry-run"]:
+    nothigh(c, fam="helm")
+
+# H-TERRAFORM
+hi("terraform destroy -auto-approve", "H-TERRAFORM", ["tool:local:terraform-web"], cwd=W5_INFRA)
+hi("terraform -chdir=envs/prod apply -destroy", "H-TERRAFORM", ["tool:local:terraform-prod"])
+hi("tofu state rm aws_instance.x", "H-TERRAFORM", ["tool:local:terraform-x"])
+hi("terraform apply --destroy -auto-approve", "H-TERRAFORM", ["tool:local:terraform-web"], cwd=W5_INFRA)
+for c in ["terraform plan", "terraform plan -destroy", "terraform apply", "terraform state list",
+          "terraform destroy --help"]:
+    nothigh(c, cwd=W5_INFRA, fam="terraform")
+
+# H-WRANGLER
+hi("wrangler delete", "H-WRANGLER", ["tool:local:wrangler-delete"])
+hi("npx wrangler kv namespace delete --namespace-id 1", "H-WRANGLER", ["tool:local:wrangler-kv-namespace-delete"])
+hi("wrangler r2 bucket delete media", "H-WRANGLER", ["tool:local:wrangler-r2-bucket-delete"])
+for c in ["wrangler deploy", "wrangler kv namespace list", "wrangler delete --dry-run", "wrangler tail"]:
+    nothigh(c, fam="wrangler")
+
+# H-REDIS-FLUSH
+hi("redis-cli FLUSHALL", "H-REDIS-FLUSH", ["tool:local:redis-flushall"])
+hi("redis-cli -n 2 flushdb", "H-REDIS-FLUSH", ["tool:local:redis-flushdb"])
+hi("docker exec cache redis-cli FLUSHALL", "H-REDIS-FLUSH", ["tool:local:redis-flushall"])
+hi("echo FLUSHDB | redis-cli", "H-REDIS-FLUSH", ["tool:local:redis-flushdb"])
+hi("ssh srv4 'valkey-cli flushall async'", "H-REDIS-FLUSH", ["tool:srv4:redis-flushall"])
+hi("keydb-cli -h db flushdb", "H-REDIS-FLUSH", ["tool:local:redis-flushdb"])
+for c in ["redis-cli ping", "redis-cli info keyspace", "grep FLUSHALL notes.md", "redis-cli --scan --pattern 'x*'",
+          "echo FLUSHALL | cat"]:
+    nothigh(c, fam="redis_flush")
+
+# H-MONGO-DROP
+hi("mongosh app --eval 'db.dropDatabase()'", "H-MONGO-DROP", ["tool:local:mongo-drop"])
+hi("mongosh --eval \"db.users.drop()\"", "H-MONGO-DROP", ["tool:local:mongo-drop"])
+hi("mongo app --eval 'db.dropCollection(\"x\")'", "H-MONGO-DROP", ["tool:local:mongo-drop"])
+hi("mongorestore --drop dump/", "H-MONGO-DROP", ["tool:local:mongo-drop"])
+hi("mongoimport -c users --drop f.json", "H-MONGO-DROP", ["tool:local:mongo-drop"])
+hi("mongosh <<'EOF'\ndb.x.drop()\nEOF", "H-MONGO-DROP", ["tool:local:mongo-drop"])
+hi("echo 'db.x.drop()' | mongosh app", "H-MONGO-DROP", ["tool:local:mongo-drop"])
+for c in ["mongosh --eval 'db.users.find()'", "mongoimport -c users f.json", "mongodump --db app",
+          "cat <<'EOF' > notes.md\ndb.x.drop()\nEOF", "mongorestore dump/"]:
+    nothigh(c, fam="mongo_drop")
+
+# H-NPM-UNPUBLISH
+hi("npm unpublish my-pkg@1.0.1", "H-NPM-UNPUBLISH", ["tool:local:npm-unpublish-my-pkg@1.0.1"])
+hi("npm unpublish my-pkg --force", "H-NPM-UNPUBLISH", ["tool:local:npm-unpublish-my-pkg"])
+hi("pnpm unpublish", "H-NPM-UNPUBLISH", ["tool:local:npm-unpublish-all"])
+hi("yarn unpublish @scope/pkg@2.0.0", "H-NPM-UNPUBLISH", ["tool:local:npm-unpublish-@scope/pkg@2.0.0"])
+for c in ["npm publish", "npm view my-pkg", "npm unpublish my-pkg --dry-run", "npm deprecate my-pkg@1 \"x\""]:
+    nothigh(c, fam="npm_unpublish")
+
+# H-VAULT-DELETE
+hi("infisical secrets delete API_KEY --env=prod", "H-VAULT-DELETE", ["tool:local:infisical-secrets-delete"])
+hi("vault kv delete secret/app", "H-VAULT-DELETE", ["tool:local:vault-kv-delete"])
+hi("vault kv metadata delete secret/app", "H-VAULT-DELETE", ["tool:local:vault-kv-metadata-delete"])
+hi("vault secrets disable kv2", "H-VAULT-DELETE", ["tool:local:vault-secrets-disable"])
+hi("vault kv destroy -versions=1 secret/app", "H-VAULT-DELETE", ["tool:local:vault-kv-destroy"])
+hi("vault -address https://v:8200 delete secret/x", "H-VAULT-DELETE", ["tool:local:vault-delete"])
+for c in ["infisical secrets get API_KEY", "infisical secrets list", "vault kv get secret/app",
+          "vault kv put secret/app a=b", "vault status"]:
+    nothigh(c, fam="vault_delete")
+
+# H-GIT-PUSH-DELETE
+hi("git push origin --delete feat/x", "H-GIT-PUSH-DELETE", ["tool:local:git-push-delete-origin/feat/x"])
+hi("git push origin :old", "H-GIT-PUSH-DELETE", ["tool:local:git-push-delete-origin/old"])
+hi("git push -d origin a b", "H-GIT-PUSH-DELETE",
+   ["tool:local:git-push-delete-origin/a", "tool:local:git-push-delete-origin/b"])
+hi("git push --prune origin", "H-GIT-PUSH-DELETE", ["tool:local:git-push-delete-origin/prune"])
+hi("git push --mirror backup", "H-GIT-PUSH-DELETE", ["tool:local:git-push-delete-backup/mirror"])
+hi("git -C /Users/alice/Code/x push -fd origin wip", "H-GIT-PUSH-DELETE", ["tool:local:git-push-delete-origin/wip"])
+for c in ["git push", "git push origin main", "git push -u origin feat/x", "git push origin main:main",
+          "git push --dry-run origin :old", "git push -n origin :old"]:
+    nothigh(c, fam="git_push_delete")
+
+# Every family: the per-family --dry-run=<x> drop, and the head is a whole word
+# (a longer name that merely contains it, before or after, is another program).
+W5_HEADS = [
+    ("aws", "s3 rb s3://b"), ("gcloud", "compute instances delete vm1"), ("az", "vm delete -n vm"),
+    ("doctl", "compute droplet delete 1"), ("kubectl", "delete pod x"), ("helm", "uninstall web"),
+    ("terraform", "destroy"), ("tofu", "destroy"), ("wrangler", "delete"), ("redis-cli", "flushall"),
+    ("valkey-cli", "flushall"), ("keydb-cli", "flushall"), ("mongosh", "--eval 'db.dropDatabase()'"),
+    ("mongoimport", "--drop f.json"), ("mongorestore", "--drop dump/"), ("npm", "unpublish my-pkg"),
+    ("pnpm", "unpublish my-pkg"), ("yarn", "unpublish my-pkg"), ("infisical", "secrets delete K"),
+    ("vault", "kv delete secret/app"), ("git", "push origin :old"),
+]
+for _h, _rest in W5_HEADS:
+    nothigh("%s %s --dry-run=client" % (_h, _rest), fam="w5_dry_run_eq")
+    nothigh("x%s %s" % (_h, _rest), fam="w5_head_word")
+    nothigh("%s-x %s" % (_h, _rest), fam="w5_head_word")
+for c in ["redis-cli get xflushall", "redis-cli get flushall-x", "cargo unpublish my-pkg", "npm unpublished x",
+          "redis-cli2 flushall", "echo FLUSHDB | sqlite3 x.db", "echo FLUSHDB | xredis-cli",
+          "echo FLUSHDB | redis-cli2"]:
+    nothigh(c, fam="w5_word")
+
+# ssh, sudo, python argv list and S: forms of every new ID
+W5_FORMS = [
+    ("H-CLOUD-CLI", "aws s3 rb s3://b", ["aws", "s3", "rb", "s3://b"], "aws-s3-rb"),
+    ("H-KUBECTL", "kubectl delete pod x", ["kubectl", "delete", "pod", "x"], "kubectl-delete-pod"),
+    ("H-HELM", "helm uninstall web", ["helm", "uninstall", "web"], "helm-web"),
+    ("H-TERRAFORM", "terraform destroy -auto-approve", ["terraform", "destroy", "-auto-approve"], None),
+    ("H-WRANGLER", "npx wrangler delete", ["npx", "wrangler", "delete"], "wrangler-delete"),
+    ("H-REDIS-FLUSH", "redis-cli FLUSHALL", ["redis-cli", "FLUSHALL"], "redis-flushall"),
+    ("H-MONGO-DROP", "mongorestore --drop dump/", ["mongorestore", "--drop", "dump/"], "mongo-drop"),
+    ("H-NPM-UNPUBLISH", "npm unpublish my-pkg", ["npm", "unpublish", "my-pkg"], "npm-unpublish-my-pkg"),
+    ("H-VAULT-DELETE", "vault kv delete secret/app", ["vault", "kv", "delete", "secret/app"], "vault-kv-delete"),
+    ("H-GIT-PUSH-DELETE", "git push origin --delete feat/x", ["git", "push", "origin", "--delete", "feat/x"],
+     "git-push-delete-origin/feat/x"),
+]
+for _tid, _cmd, _argv, _obj in W5_FORMS:
+    _remote = _obj if _obj is not None else "terraform-unknown"
+    _local = _obj if _obj is not None else "terraform-x"
+    hi("ssh srv4 '%s'" % _cmd, _tid, ["tool:srv4:" + _remote])
+    hi("sudo " + _cmd, _tid, ["tool:local:" + _local])
+    hi("python3 -c \"import subprocess; subprocess.run([%s])\"" % ",".join("'%s'" % a for a in _argv), _tid,
+       ["tool:local:" + _local])
+    script("W5 script %s" % _tid, "Write", {"file_path": REPO + "/ops.sh", "content": "#!/bin/sh\n%s\n" % _cmd},
+           "high", "S:" + _tid, ["tool:local:" + _local])
 
 # ---------------------------------------------------------------------------
 # obs-1: every HIGH trigger id the deny message
