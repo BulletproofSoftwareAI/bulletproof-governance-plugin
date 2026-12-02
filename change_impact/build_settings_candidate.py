@@ -498,8 +498,10 @@ def write_output(dest: str, data: bytes) -> None:
         sys.stdout.buffer.write(data)
         sys.stdout.buffer.flush()
         return
+    # Owner-only: the installer takes the candidate from stdout (--out -), and an operator
+    # who writes it to a path reads it back as the same account.
     try:
-        fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+        fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     except OSError as exc:
         raise BuildError("cannot create %s (exists or symlink?): %s" % (dest, exc))
     try:

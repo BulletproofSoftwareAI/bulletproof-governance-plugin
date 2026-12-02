@@ -10,7 +10,7 @@ test mode, i.e. when BOTH the abspath and the realpath of this file lie outside
 ``<pwd home>/.claude/scripts/governance``.
 
 Raw ledger text exists only in the 0600 ledger file. Everything this module
-prints goes through ``mask_secrets``.
+prints goes through ``redact_secrets``.
 """
 from __future__ import annotations
 
@@ -336,7 +336,7 @@ _KV_SECRET = re.compile(r"(?i)(password|passwd|pwd|token|secret|api[_-]?key|auth
 _TOKEN_RUN = re.compile(r"[A-Za-z0-9+/=_-]{24,}")
 
 
-def mask_secrets(text) -> str:
+def redact_secrets(text) -> str:
     """§16 M-7: applied to every human-facing output."""
     if not isinstance(text, str):
         text = "" if text is None else str(text)
@@ -346,6 +346,10 @@ def mask_secrets(text) -> str:
     text = _KV_SECRET.sub(lambda m: m.group(1) + "=<redacted>", text)
     text = _TOKEN_RUN.sub(_tok_or_path, text)
     return text
+
+
+# The earlier name, kept for callers outside this module.
+mask_secrets = redact_secrets
 
 
 def _tok_or_path(m) -> str:
@@ -361,7 +365,7 @@ def _tok_or_path(m) -> str:
 def mask_obj(obj):
     """Mask every string inside a JSON-shaped object (JSON stays valid)."""
     if isinstance(obj, str):
-        return mask_secrets(obj)
+        return redact_secrets(obj)
     if isinstance(obj, list):
         return [mask_obj(x) for x in obj]
     if isinstance(obj, dict):
@@ -1710,13 +1714,13 @@ def applied_entries(key: str, days: int = 7, max_rows: int = APPLIED_MAX_ROWS):
 # ---------------------------------------------------------------------------
 # CLI (§4). Exit codes: 0 ok, 1 internal error, 2 validation failure,
 # 3 corrupt ledger, 4 lock timeout, 5 check: not covered.
-# Output: every ledger-supplied text and target goes through mask_secrets
+# Output: every ledger-supplied text and target goes through redact_secrets
 # (M-7); paths, keys and command templates generated here do not need it.
 # ---------------------------------------------------------------------------
 
 EXIT_OK, EXIT_INTERNAL, EXIT_INVALID, EXIT_CORRUPT, EXIT_LOCK, EXIT_NOT_COVERED = 0, 1, 2, 3, 4, 5
 CLI_LOCK_TIMEOUT = 5.0
-M = mask_secrets
+M = redact_secrets
 
 
 class _Exit(Exception):
