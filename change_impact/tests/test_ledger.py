@@ -731,6 +731,27 @@ def case_prune():
     check(os.path.basename(newjunk) in left, "new junk kept")
 
 
+def case_prune_stop_detail():
+    """The gate's Stop detail files (<key>.stop.txt) age out like the other side files, and a
+    crashed write's tmp file is swept like a ledger tmp."""
+    new_home()
+    L.save("keep", ledger(entry()))
+    oldstop = os.path.join(L.ledger_dir(), "old-clean.stop.txt")
+    newstop = os.path.join(L.ledger_dir(), "new-clean.stop.txt")
+    stoptmp = os.path.join(L.ledger_dir(), "x.stop.txt.tmp.4242")
+    for p in (oldstop, newstop, stoptmp):
+        with open(p, "w") as fh:
+            fh.write("x")
+    _age(oldstop, 31)
+    _age(stoptmp, 1)
+    L.prune(force=True)
+    left = set(os.listdir(L.ledger_dir()))
+    check("old-clean.stop.txt" not in left, "old Stop detail deleted")
+    check("new-clean.stop.txt" in left, "new Stop detail kept")
+    check("x.stop.txt.tmp.4242" not in left, "a crashed Stop detail tmp is swept like a ledger tmp")
+    check("keep.json" in left, "the ledger itself is untouched")
+
+
 def case_prune_odds():
     new_home()
     L.save("old-clean", ledger(entry(dependents=[], none_reason="Nothing depends on this test canary key")))
@@ -851,6 +872,7 @@ CASES_T7 = [
     ("covered_closed_abandoned_invalid", case_covered_closed_abandoned_invalid),
     ("covered_by_second_entry", case_covered_by_second_entry),
     ("prune", case_prune),
+    ("prune_stop_detail", case_prune_stop_detail),
     ("prune_odds", case_prune_odds),
     ("repair", case_repair),
     ("test_mode_rule", case_test_mode_rule),

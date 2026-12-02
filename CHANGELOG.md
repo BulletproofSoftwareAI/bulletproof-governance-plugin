@@ -65,6 +65,18 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   "trivial or only reads a file written this session". A search over a directory that only
   contains the ledger directory still counts. Installer pins recomputed for the gate.
 
+### Changed
+- **The change-impact Stop block is a two-line notice.** Claude Code prints a Stop block
+  reason in the terminal in full, so the gate now emits the signature, the open item refs
+  (at most six, masked) and the path of a detail file, `<key>.stop.txt` beside the ledger in
+  `~/.claude/state/impact-ledgers/`, which holds the unchanged full text (each item's
+  problem and repair, the resolve menu). The file is written atomically at 0600, never
+  through a link and only into a ledger directory that passes the ledger's trust check; if
+  it cannot be written the full text is emitted inline as before. A pass removes it,
+  `impact_ledger.py` prune ages it out after 30 days (and sweeps crashed tmp files), and
+  reading it back is never verify evidence. The signature is unchanged, so the
+  once-per-chain check is too. Installer pins recomputed for the gate and the ledger.
+
 ### Added
 - **The tripwire's watched plugin ids can be extended.** `set-host-constants.py
   --enforcing-plugin <plugin>@<marketplace>` (repeatable) writes `EXTRA_ENFORCING_PLUGINS` in

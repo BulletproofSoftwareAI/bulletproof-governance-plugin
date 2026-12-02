@@ -51,7 +51,15 @@ def _stop(home, tp):
     r = G.run_gate(home, payload, mode="--stop")
     out = json.loads(r.stdout)
     eq(out.get("decision"), "block", "decision")
-    return out["reason"]
+    notice = out["reason"]
+    neutral(notice, "Stop notice")
+    # The full text (items, repairs) is in the detail file the notice's last line names.
+    last = notice.split("\n")[-1]
+    pointer = " for each item's problem and exact repair command, resolve them, then end the turn."
+    if last.startswith("Read ") and last.endswith(pointer):
+        with open(last[len("Read "):-len(pointer)], encoding="utf-8") as fh:
+            return fh.read().rstrip("\n")
+    return notice
 
 
 def case_high_deny_is_neutral():

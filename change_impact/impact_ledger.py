@@ -46,7 +46,7 @@ NOTE_READ_CAP = 1024 * 1024
 PRUNE_ODDS = 50
 PRUNE_AGE_DAYS = 30
 TMP_PRUNE_AGE_SECONDS = 3600       # a save() tmp file older than this is crash debris (L6)
-_TMP_NAME = re.compile(r"\.json\.tmp\.\d+$")
+_TMP_NAME = re.compile(r"\.(?:json|stop\.txt)\.tmp\.\d+$")
 INSTALLED_REL = os.path.join(".claude", "scripts", "governance")
 
 
@@ -1447,7 +1447,8 @@ def has_open_problems(lg) -> bool:
 
 def prune(rng=None, force: bool = False, now=None) -> list:
     """1-in-50: delete ledger files older than 30 days with no open problem,
-    and *.corrupt-* / *.lock files older than 30 days. Never raises."""
+    and *.corrupt-* / *.lock / *.stop.txt (the gate's Stop detail) files older
+    than 30 days. Never raises."""
     deleted = []
     try:
         if not force:
@@ -1475,7 +1476,7 @@ def prune(rng=None, force: bool = False, now=None) -> list:
                 continue
             if st.st_mtime >= cutoff:
                 continue
-            if ".corrupt-" in name or name.endswith(".lock"):
+            if ".corrupt-" in name or name.endswith(".lock") or name.endswith(".stop.txt"):
                 os.unlink(p)
                 deleted.append(name)
             elif name.endswith(".json"):

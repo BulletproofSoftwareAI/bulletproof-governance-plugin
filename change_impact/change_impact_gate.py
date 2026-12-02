@@ -765,7 +765,7 @@ class TxScan:
         self.search_texts = {}       # part key -> [normalised tool input that evidenced it] (CISO R2)
         self.search_seen = set()     # part keys matched by a call that did not count (block wording)
         self.written = set()
-        self.gate_state = set()      # the gate's own ledger files (gate_state_files)
+        self.gate_state = set()      # the gate's own ledger and Stop detail files (gate_state_files)
         self.ask_ids = set()
         self.quote_times = {}        # norm(quote) -> [datetime]
         self.chain = []
@@ -1502,13 +1502,86 @@ def ledger_dir_path() -> str:
     return os.path.join(isolation_guard(CTX.home), ".claude", "state", "impact-ledgers")
 
 
+STOP_DETAIL_SUFFIX = ".stop.txt"
+MAX_NOTICE_REFS = 6
+MAX_NOTICE_REF_CHARS = 24
+
+
+def stop_detail_path(key: str) -> str:
+    return os.path.join(ledger_dir_path(), key + STOP_DETAIL_SUFFIX)
+
+
+def write_stop_detail(key: str, text: str) -> str:
+    """Write the full Stop text (items, one repair per item, the resolve menu) next to the
+    ledger and return its path. Atomic, 0600, never follows a link. Raises OSError on refusal;
+    the caller then falls back to the full text inline, so the repairs are never lost."""
+    final = stop_detail_path(key)
+    bad = L._check_dir(os.path.dirname(final))
+    if bad:      # the same trust rule as the ledger itself: a real dir we own, mode 0700
+        raise OSError("ledger dir %s" % bad)
+    tmp = "%s.tmp.%d" % (final, os.getpid())
+    data = (text + "\n").encode("utf-8")
+    old = os.umask(0o077)
+    try:
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try:
+            try:
+                view = memoryview(data)
+                while view:
+                    view = view[os.write(fd, view):]
+            finally:
+                os.close(fd)
+            os.replace(tmp, final)   # replaces a link or FIFO itself; a directory there raises
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+    finally:
+        os.umask(old)
+    return final
+
+
+def clear_stop_detail(key: str) -> None:
+    """A pass removes the last block's detail file, so it never claims open items that are
+    closed. Best effort."""
+    try:
+        os.unlink(stop_detail_path(key))
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def stop_notice(items: list, unverifiable_only: bool, detail: str) -> str:
+    """The short Stop reason. Claude Code prints a Stop block reason in the terminal in full,
+    so it carries only the signature, which items are open, and where the repairs are."""
+    refs = []
+    for eid, n, _name, _problem in items:
+        ref = "%s" % (eid,) if n is None else "%s dep %s" % (eid, n)
+        # Mask before the cut: a cut first can leave a piece of a secret too short to be masked.
+        ref = " ".join(_mask(ref).split())[:MAX_NOTICE_REF_CHARS]   # one line, whatever the ledger holds
+        if ref not in refs:
+            refs.append(ref)
+    shown = ", ".join(refs[:MAX_NOTICE_REFS])
+    if len(refs) > MAX_NOTICE_REFS:
+        shown += " and %d more" % (len(refs) - MAX_NOTICE_REFS)
+    head = OWN_SIGNATURES[1] if unverifiable_only else OWN_SIGNATURES[0]
+    return ("%s — %d unresolved (%s).\n"
+            "Read %s for each item's problem and exact repair command, resolve them, then end the turn."
+            % (head, len(items), shown, detail))
+
+
 def gate_state_files(key: str) -> set:
-    """Every file in the ledger directory, plus this session's ledger. The gate and the ledger
-    CLI write them from text the agent supplied (dependent names, problems), so a verify
-    command that only reads one of them proves nothing: TxScan counts them as written this
-    session (the trivial-verify rule)."""
+    """Every file in the ledger directory, plus this session's ledger and Stop detail. The gate
+    and the ledger CLI write them from text the agent supplied (dependent names, problems), so
+    a verify command that only reads one of them proves nothing: TxScan counts them as written
+    this session (the trivial-verify rule)."""
     d = ledger_dir_path()
-    out = {os.path.join(d, key + ".json")}
+    out = {os.path.join(d, key + ".json"), stop_detail_path(key)}
     try:
         out.update(os.path.join(d, name) for name in os.listdir(d))
     except OSError:
@@ -1628,6 +1701,7 @@ def run_stop(raw: str) -> None:
         stamp_now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         _stamp(key, last_stop_check=stamp_now)
     if not items and not unverifiable:
+        clear_stop_detail(key)
         log_row(row, "pass")
         emit_stop_pass()
         return
@@ -1653,7 +1727,14 @@ def run_stop(raw: str) -> None:
         _stamp(key, last_stop_block_at=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
     log_row(row, "blocked")
     why = tx.unreadable if tx is not None else None
-    emit_block(stop_reason(key, all_items, unverifiable_only=not items, why=why))
+    full = stop_reason(key, all_items, unverifiable_only=not items, why=why)
+    try:
+        detail = write_stop_detail(key, full)
+    except Exception as exc:  # noqa: BLE001 - no detail file: the full text goes inline instead
+        internal_error("write stop detail", exc, payload, path="stop")
+        emit_block(full)
+        return
+    emit_block(stop_notice(all_items, unverifiable_only=not items, detail=detail))
 
 
 # ---------------------------------------------------------------------------

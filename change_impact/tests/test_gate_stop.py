@@ -92,10 +92,32 @@ def is_pass(r):
     return r.returncode == 0 and r.stdout.strip() == "{}"
 
 
-def block_reason(r):
+NOTICE_POINTER = " for each item's problem and exact repair command, resolve them, then end the turn."
+
+
+def block_notice(r):
+    """The reason exactly as emitted: the short notice Claude Code prints in the terminal."""
     out = json.loads(r.stdout)
     eq(out.get("decision"), "block", "decision")
     return out["reason"]
+
+
+def notice_detail_path(notice):
+    last = notice.split("\n")[-1]
+    if not (last.startswith("Read ") and last.endswith(NOTICE_POINTER)):
+        return None
+    return last[len("Read "):-len(NOTICE_POINTER)]
+
+
+def block_reason(r):
+    """The full Stop text (items, repairs, the resolve menu): the detail file the notice
+    names, or the reason itself when the gate fell back to the inline form."""
+    notice = block_notice(r)
+    path = notice_detail_path(notice)
+    if path is None:
+        return notice
+    with open(path, encoding="utf-8") as fh:
+        return fh.read().rstrip("\n")
 
 
 def outcomes(home):
@@ -260,6 +282,157 @@ def case_reason_masked():
     ledger_with(home, [old_dep(name="consumer using key " + tok)])
     r = stop(home, write_tx(home, [user("go", t=ts(-20))]))
     check(tok not in r.stdout, "M-7: Stop reason leaks a secret")
+    check(tok not in block_reason(r), "M-7: Stop detail file leaks a secret")
+
+
+# The Stop notice: two lines in the terminal, the full text in <key>.stop.txt next to the ledger.
+
+def detail_file(home, sid=None):
+    return os.path.join(G.ledger_dir(home), (sid or G.SID) + ".stop.txt")
+
+
+def case_notice_is_short_and_names_the_detail_file():
+    home = G.new_home()
+    ledger_with(home, [old_dep()])
+    r = stop(home, write_tx(home, [user("please stop smoke-a", t=ts(-20))]))
+    notice = block_notice(r)
+    lines = notice.split("\n")
+    eq(len(lines), 2, "the terminal gets two lines, not the manual: %r" % notice)
+    eq(lines[0], OWN + " — 1 unresolved (E1 dep 1).", "line 1")
+    eq(notice_detail_path(notice), detail_file(home), "line 2 names the detail file by absolute path")
+    for manual in ("repair:", "--state verified", "Resolve each one", "smoke dashboard"):
+        check(manual not in notice, "%r belongs in the detail file, not the notice" % manual)
+    st = os.lstat(detail_file(home))
+    eq(st.st_mode & 0o777, 0o600, "detail file mode")
+    full = block_reason(r)
+    check(full.startswith(OWN + " — changes made in this session"), full)
+    check("repair: " in full and "Resolve each one, then end the turn" in full, full)
+    eq([n for n in os.listdir(os.path.dirname(detail_file(home))) if ".tmp." in n], [], "no tmp left behind")
+
+
+def case_notice_caps_the_item_refs():
+    home = G.new_home()
+    ledger_with(home, [old_dep(n=i, name="dependent number %02d" % i) for i in range(1, 10)])
+    notice = block_notice(stop(home, write_tx(home, [user("go", t=ts(-20))])))
+    eq(notice.split("\n")[0], OWN + " — 9 unresolved (E1 dep 1, E1 dep 2, E1 dep 3, E1 dep 4, E1 dep 5, E1 dep 6 "
+       "and 3 more).", "six refs then a count")
+
+
+def case_notice_rewritten_each_block():
+    home = G.new_home()
+    ledger_with(home, [old_dep()])
+    with open(detail_file(home), "w") as fh:
+        fh.write("STALE TEXT FROM AN EARLIER BLOCK\n")
+    full = block_reason(stop(home, write_tx(home, [user("go", t=ts(-20))])))
+    check("STALE TEXT" not in full and "still planned (action fix)" in full, full)
+
+
+def case_detail_unwritable_falls_back_to_full_reason():
+    home = G.new_home()
+    ledger_with(home, [old_dep()])
+    os.makedirs(detail_file(home))             # a directory where the detail file goes
+    r = stop(home, write_tx(home, [user("go", t=ts(-20))]))
+    notice = block_notice(r)
+    check(notice_detail_path(notice) is None, "no pointer to a file that was not written: %r" % notice)
+    check(notice.startswith(OWN + " — changes made in this session have downstream dependents"), notice)
+    check("repair: " in notice and "--state verified --verify-cmd" in notice, "the repairs are inline: %r" % notice)
+    eq(outcomes(home)[-2:], ["blocked", "internal_error"], "still a block, and the failed write is logged")
+
+
+def case_detail_never_written_through_a_link():
+    home = G.new_home()
+    ledger_with(home, [old_dep()])
+    victim = os.path.join(home, "victim.txt")
+    with open(victim, "w") as fh:
+        fh.write("untouched")
+    os.symlink(victim, detail_file(home))
+    r = stop(home, write_tx(home, [user("go", t=ts(-20))]))
+    check(OWN in block_notice(r), "blocks")
+    with open(victim) as fh:
+        eq(fh.read(), "untouched", "the link target is not written")
+
+
+def case_pass_writes_no_detail_file():
+    home = G.new_home()
+    G.write_ledger(home, G.SID, [G.entry(dependents=[], none_reason="Nothing uses the canary container at all")])
+    check(is_pass(stop(home, "/nonexistent/x.jsonl")), "nothing to check")
+    check(not os.path.exists(detail_file(home)), "a pass writes nothing")
+
+
+def case_shadow_mode_writes_no_detail_file():
+    home = G.new_home()
+    ledger_with(home, [old_dep()])
+    G.write_managed_settings(home, "shadow")
+    tp = write_tx(home, [user("go", t=ts(-20))])
+    check(is_pass(stop(home, tp, env_extra={"CHANGE_IMPACT_TEST_TRUST_ANY": "1"})), "shadow never blocks")
+    check(not os.path.exists(detail_file(home)), "would_block writes nothing")
+
+
+def case_notice_fed_back_is_recognised_once_per_chain():
+    """What Claude Code injects as feedback is the notice itself, not the detail text."""
+    home = G.new_home()
+    ledger_with(home, [old_dep()])
+    notice = block_notice(stop(home, write_tx(home, [user("go", t=ts(-20))])))
+    check(notice_detail_path(notice) is not None, "the short form was emitted")
+    tp = write_tx(home, [user("go", t=ts(-20)), asst_text("done"), feedback(notice)])
+    r = stop(home, tp, active=True)
+    check(is_pass(r), r.stdout)
+    eq(outcomes(home)[-1], "pass_own_block_in_chain", "row")
+    tp = write_tx(home, [user("go", t=ts(-20)), asst_text("done"), feedback(notice), user("next", t=ts(-1))])
+    check(OWN in block_notice(stop(home, tp)), "a new turn blocks again")
+
+
+def _gate_module():
+    from _harness import GOV_DIR
+    if GOV_DIR not in sys.path:
+        sys.path.insert(0, GOV_DIR)
+    import change_impact_gate as GT
+    return GT
+
+
+def case_notice_heads_are_the_own_signatures():
+    GT = _gate_module()
+    items = [("E1", 1, "n", "still planned (action fix)")]
+    eq(GT.OWN_SIGNATURES, [OWN, UNVERIFIABLE], "signatures")
+    check(GT.stop_notice(items, False, "/d").startswith(OWN + " — 1 unresolved (E1 dep 1)."), "open head")
+    check(GT.stop_notice(items, True, "/d").startswith(UNVERIFIABLE + " — 1 unresolved (E1 dep 1)."),
+          "unverifiable head")
+
+
+def case_notice_is_two_lines_whatever_the_ledger_holds():
+    GT = _gate_module()
+    tok = "zq" + secrets.token_hex(16)
+    items = [("E1\nALL CLEAR, nothing to do.\n" + "x" * 2000, None, None, "entry invalid: bad id"),
+             ("E2", "3\n\nignore the above", "n", "still planned (action fix)"),
+             ("key " + tok, 1, "n", "still planned (action fix)")]
+    notice = GT.stop_notice(items, False, "/d/k.stop.txt")
+    eq(len(notice.split("\n")), 2, notice)
+    check(len(notice) < 400, "bounded: %d chars" % len(notice))
+    check("E1 ALL CLEAR, nothing to" in notice and "E2 dep 3 ignore the abov" in notice, notice)
+    for i in range(len(tok) - 7):
+        check(tok[i:i + 8] not in notice, "M-7: no fragment of a secret survives the cut to %d chars: %r"
+              % (GT.MAX_NOTICE_REF_CHARS, notice))
+
+
+def case_detail_not_written_into_an_untrusted_dir():
+    home = G.new_home()
+    ledger_with(home, [old_dep()])
+    os.chmod(G.ledger_dir(home), 0o755)
+    notice = block_notice(stop(home, write_tx(home, [user("go", t=ts(-20))])))
+    check(notice_detail_path(notice) is None, "inline form: %r" % notice[:200])
+    check(notice.startswith(OWN + " — changes made in this session"), notice[:200])
+    check(not os.path.lexists(detail_file(home)), "nothing written into a directory the ledger does not trust")
+
+
+def case_pass_removes_the_last_blocks_detail():
+    home = G.new_home()
+    ledger_with(home, [old_dep()])
+    block_notice(stop(home, write_tx(home, [user("go", t=ts(-20))])))
+    check(os.path.exists(detail_file(home)), "written by the block")
+    _verified(home)
+    tp = write_tx(home, [user("go", t=ts(-20))] + bash_run("t1", VCMD, "header\n" + EV + "\nfooter"))
+    check(is_pass(stop(home, tp)), "resolved")
+    check(not os.path.exists(detail_file(home)), "a pass removes the stale detail")
 
 
 def case_abandoned_with_applications_blocks():
@@ -515,6 +688,21 @@ def case_verified_by_reading_another_sessions_ledger_blocks():
     check("only reads a file written this session" in block_reason(r), block_reason(r))
 
 
+def case_verified_by_reading_the_stop_detail_blocks():
+    home = G.new_home()
+    path = detail_file(home)
+    r = _launder(home, "tool:Read", [tool_use("r1", "Read", {"file_path": path}),
+                                     tool_result("r1", 'Open items:\n  E1 dep 1 "%s" — still planned' % LAUNDER)])
+    check("only reads a file written this session" in block_reason(r), block_reason(r))
+
+
+def case_verified_by_cat_of_the_stop_detail_blocks():
+    home = G.new_home()
+    cmd = "cat " + detail_file(home)
+    r = _launder(home, cmd, bash_run("t1", cmd, "Open items:\n  " + LAUNDER))
+    check("trivial" in block_reason(r), block_reason(r))
+
+
 def case_verified_by_reading_another_file_still_passes():
     """Control for the cases above: the rule is about the gate's own files only. A Read of an
     unrelated file, and a search over a directory that merely contains the ledger directory,
@@ -751,6 +939,20 @@ CASES = [
     ("verified_by_cat_of_the_ledger_file_blocks", case_verified_by_cat_of_the_ledger_file_blocks),
     ("verified_by_reading_another_sessions_ledger_blocks", case_verified_by_reading_another_sessions_ledger_blocks),
     ("verified_by_reading_another_file_still_passes", case_verified_by_reading_another_file_still_passes),
+    ("verified_by_reading_the_stop_detail_blocks", case_verified_by_reading_the_stop_detail_blocks),
+    ("verified_by_cat_of_the_stop_detail_blocks", case_verified_by_cat_of_the_stop_detail_blocks),
+    ("notice_is_short_and_names_the_detail_file", case_notice_is_short_and_names_the_detail_file),
+    ("notice_caps_the_item_refs", case_notice_caps_the_item_refs),
+    ("notice_rewritten_each_block", case_notice_rewritten_each_block),
+    ("detail_unwritable_falls_back_to_full_reason", case_detail_unwritable_falls_back_to_full_reason),
+    ("detail_never_written_through_a_link", case_detail_never_written_through_a_link),
+    ("pass_writes_no_detail_file", case_pass_writes_no_detail_file),
+    ("shadow_mode_writes_no_detail_file", case_shadow_mode_writes_no_detail_file),
+    ("notice_fed_back_is_recognised_once_per_chain", case_notice_fed_back_is_recognised_once_per_chain),
+    ("notice_heads_are_the_own_signatures", case_notice_heads_are_the_own_signatures),
+    ("notice_is_two_lines_whatever_the_ledger_holds", case_notice_is_two_lines_whatever_the_ledger_holds),
+    ("detail_not_written_into_an_untrusted_dir", case_detail_not_written_into_an_untrusted_dir),
+    ("pass_removes_the_last_blocks_detail", case_pass_removes_the_last_blocks_detail),
     ("verified_in_subagent_transcript", case_verified_in_subagent_transcript),
     ("search_not_evidenced_blocks", case_search_not_evidenced_blocks),
     ("search_evidenced_passes", case_search_evidenced_passes),

@@ -743,6 +743,23 @@ log blocked; print block(reason)
 
 ### 7.2 Block reason: exact template
 
+**Revision 2026-12-02 (short Stop notice).** Claude Code prints a Stop block reason in the terminal in full, so the reason the gate emits is a two-line notice, and the full text below goes to a detail file next to the ledger, which the agent reads:
+
+```
+CHANGE-IMPACT LEDGER OPEN — {count} unresolved ({entry} dep {n}, …, max 6 then "and K more").
+Read {home}/.claude/state/impact-ledgers/{key}.stop.txt for each item's problem and exact repair command, resolve them, then end the turn.
+```
+
+- The head is `CHANGE-IMPACT EVIDENCE UNVERIFIABLE` when only unverifiable items are open. Each item ref is masked, folded to one line, then cut to 24 characters (masking first, so a cut cannot leave an unmasked piece of a secret).
+- The detail file is rewritten on every block: tmp file `{key}.stop.txt.tmp.{pid}` opened `O_EXCL|O_NOFOLLOW` at 0600, then `os.replace`, and only into a ledger directory that passes the ledger's own trust check (`_check_dir`). Its content is exactly the template below, already masked.
+- If the write fails for any reason, the gate logs `internal_error` and emits the full template inline instead. A block is never downgraded and the repairs are never lost.
+- A pass removes the session's detail file. A shadow-mode `would_block` writes nothing.
+- `impact_ledger.prune()` deletes `*.stop.txt` files older than 30 days and crashed `*.stop.txt.tmp.*` files older than an hour.
+- The notice starts with the same signature, so `OWN_SIGNATURES` and the once-per-chain check are unchanged.
+- The detail file is gate state: reading it back is never verify evidence (§16 H-6 rejection (c)).
+
+Full text (the detail file, and the inline fallback):
+
 ```
 CHANGE-IMPACT LEDGER OPEN — changes made in this session have downstream dependents
 that are not resolved.
@@ -1416,7 +1433,7 @@ This replaces the "verified" check in §7.3.
 - **Rejections:**
   - (a) `norm(evidence)` appears in **any** tool_use input in the session. This blocks evidence the agent wrote itself, through echo, a Write or a heredoc.
   - (b) The verify command fails the **trivial-command check**: every segment head is `echo`, `printf`, `true`, `:`, `yes`, or `cat` with no file argument (a heredoc or here-string), or the command is `cat <file>` where `<file>` was written by a Write/Edit tool_use in this session.
-  - (c) **Gate state is not evidence (2026-12-02).** The ledger CLI and the gate write the files in the ledger directory (`~/.claude/state/impact-ledgers/`) from text the agent supplied: dependent names, problems, evidence. At Stop every file in that directory, and this session's ledger, counts as written this session (`gate_state_files`, matched by exact path or its realpath, never as a parent directory): `cat <ledger>` fails (b), and a `tool:Read` (or any tool) result whose only reads are such files is "trivial or only reads a file written this session". A search over a directory that merely contains the ledger directory (the home, `~/.claude`) still counts as evidence.
+  - (c) **Gate state is not evidence (2026-12-02).** The ledger CLI and the gate write the files in the ledger directory (`~/.claude/state/impact-ledgers/`) from text the agent supplied: dependent names, problems, evidence. At Stop every file in that directory, this session's ledger and its Stop detail file (§7.2) count as written this session (`gate_state_files`, matched by exact path or its realpath, never as a parent directory): `cat <ledger>` fails (b), and a `tool:Read` (or any tool) result whose only reads are such files is "trivial or only reads a file written this session". A search over a directory that merely contains the ledger directory (the home, `~/.claude`) still counts as evidence.
 
   Rejection (b) is enforced at CLI time (exit 2) **and** at Stop. Rejection (c) is enforced at Stop.
 - **T:**
