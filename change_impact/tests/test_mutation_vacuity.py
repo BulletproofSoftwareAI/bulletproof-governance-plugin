@@ -884,8 +884,8 @@ def logic_mutants() -> List[Mutant]:
             "if not os.path.lexists(path):"))
     add("M-W5-L2Xa", "probe runs with shell=True", "§20.3", Sub(PR, "shell=False", "shell=True"))
     add("M-W5-L2Xb", "probe table gains a shell", "§20.3",
-        Sub(PR, '    "crontab": ["/usr/bin/crontab", "-l"],\n',
-            '    "crontab": ["/usr/bin/crontab", "-l"],\n    "x": ["/bin/sh", "-c", "x"],\n'))
+        Sub(PR, '    "crontab": ',
+            '    "x": ["/bin/sh", "-c", "x"],\n    "crontab": '))
     add("M-W5-L2Xc", "probe gains a second subprocess call", "§20.3",
         Sub(PR, "    except Exception:  # noqa: BLE001 - a probe never raises",
             "        subprocess.call(argv)\n    except Exception:  # noqa: BLE001 - a probe never raises"))

@@ -31,7 +31,7 @@ def make(root=None) -> str:
         p = os.path.join(d, n)
         with open(p, "w") as fh:
             fh.write(STUB)
-        os.chmod(p, 0o755)
+        os.chmod(p, 0o700)
     set_launchd(d, ["com.alice.job", "com.apple.Finder"])
     set_disabled(d, {"com.alice.off": True})
     set_crontab(d, "0 3 * * * /Users/alice/bin/backup\n")

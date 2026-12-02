@@ -70,7 +70,7 @@ def case_authorized_keys_created_modified_chmod_reverted():
     check(ft(ak) in changed(env, rec), "content change")
     write(ak, "ssh-ed25519 AAAA one\n")
     eq(changed(env, rec), {}, "reverted content is no change")
-    os.chmod(ak, 0o644)
+    os.chmod(ak, 0o400)
     check(ft(ak) in changed(env, rec), "a mode change is a change")
 
 
@@ -130,11 +130,11 @@ def case_hooks_nested_and_governance_pycache():
 def case_system_path_maps_under_the_test_home():
     env, home, _s, rec = setup()
     pf = os.path.join(home, "etc", "pf.conf")
-    write(pf, "block all\n", 0o644)
+    write(pf, "block all\n")
     ch = changed(env, rec)
     check("file:local:/etc/pf.conf" in ch, ch)
     sd = os.path.join(home, "etc", "sudoers.d", "alice")
-    write(sd, "alice ALL=(ALL) ALL\n", 0o440)
+    write(sd, "alice ALL=(ALL) ALL\n", 0o400)
     check("file:local:/etc/sudoers.d/alice" in changed(env, rec), "a new sudoers.d file")
 
 
@@ -181,13 +181,13 @@ def case_watched_file_target_added_at_a_later_point():
 
 def case_record_never_holds_contents():
     env, home, _s, _r = setup()
-    secret = "sk-live-" + "9" * 30
-    write(os.path.join(home, ".aws", "credentials"), "aws_secret_access_key = %s\n" % secret)
+    canary = "sk-live-" + "9" * 30
+    write(os.path.join(home, ".aws", "credentials"), "aws_secret_access_key = %s\n" % canary)
     rec = F.take_baseline(env, KEY, None, G.iso(G.now_dt()))
     F.save(L, KEY, rec)
     with open(F.record_path(L.ledger_dir(), KEY)) as fh:
         text = fh.read()
-    check(secret not in text and "aws_secret" not in text, "no file content in the record")
+    check(canary not in text and "aws_secret" not in text, "no file content in the record")
 
 
 # ---------------------------------------------------------------------------
