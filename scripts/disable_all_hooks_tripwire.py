@@ -43,6 +43,12 @@ ENFORCING_PLUGINS = (
     "context-guard@bulletproof",
     "context-guard@context-guard",
 )
+# HOST CONSTANT (scripts/set-host-constants.py --enforcing-plugin, repeatable): more install
+# ids to watch, for an enforcing plugin installed under an id not listed above (another
+# marketplace name). They are added to the list above, never replace it.
+EXTRA_ENFORCING_PLUGINS = ()
+ENFORCING_PLUGINS = ENFORCING_PLUGINS + tuple(
+    p for p in EXTRA_ENFORCING_PLUGINS if p not in ENFORCING_PLUGINS)
 READ_ONLY_TOOLS = frozenset({"Read", "Glob", "Grep", "LS", "NotebookRead"})
 SETTINGS_NAMES = ("settings.json", "settings.local.json")
 MAX_ANCESTORS = 8

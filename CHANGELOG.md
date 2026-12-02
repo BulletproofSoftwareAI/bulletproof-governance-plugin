@@ -35,6 +35,8 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   one helper (`singletons.session_id_for`). `session_start.py` records the same id, so a
   manifest it registers is found by the other hooks. `memory_integrity_hook.py`, when armed,
   no longer needs `session_start.py` for the provenance session.
+- **The legacy migration no longer makes `session-state.json` live.** It is still archived
+  under `migrated/`; its session id and pending gate belong to the old install.
 - **The change-impact installer writes a fail-closed PreToolUse gate entry.**
   `build_settings_candidate.py` (and its copies in `install-change-impact-gate.sh` and
   `change-impact-ctl.sh`) built the gate's PreToolUse entry without `"onFailure": "block"`,
@@ -49,8 +51,20 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   superseded view and in the ledger's entry key before any check ran, and the gate failed
   open. Only a string id is now used as a key; such an entry is reported as invalid and the
   turn is blocked. Installer pins recomputed for the gate and the ledger.
-- **The legacy migration no longer makes `session-state.json` live.** It is still archived
-  under `migrated/`; its session id and pending gate belong to the old install.
+- **`set-host-constants.py --codex-path` refuses a value the account's own settings
+  contradict.** The tripwire walks from the project up to `/`, so it reads
+  `~/.claude/settings{,.local}.json` too: a `--codex-path` that differed from a `CODEX_PATH`
+  set there installed a tripwire that refused every non-read-only tool call. It is now an
+  install-time error (exit 2). Without `--codex-path` (the default) `CODEX_PATH` is not a
+  governance knob and is never refused; a test now covers that through a user settings file.
+
+### Added
+- **The tripwire's watched plugin ids can be extended.** `set-host-constants.py
+  --enforcing-plugin <plugin>@<marketplace>` (repeatable) writes `EXTRA_ENFORCING_PLUGINS` in
+  `disable_all_hooks_tripwire.py`, for an enforcing plugin installed from a marketplace with
+  another name; the shipped ids stay watched and the default list is unchanged. Installer pins
+  recomputed for the tripwire (`harden-hook-env.sh`,
+  `install-second-workstation-core-guards.sh`).
 
 ### Tests
 - `tests/test_delegation_session_scope.py`: migrated state with 50 dispatches under the old
@@ -62,6 +76,9 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   `onFailure` per event; `cli_pre_gate_fails_closed` builds from a scratch copy of the
   target settings and runs the installer's embedded VALIDATOR on the result, with and
   without the flag.
+- `scripts/tests/test_disable_all_hooks_tripwire.py`: `CodexPathInUserSettings` (default
+  install with `CODEX_PATH` in user settings allows; a contradicting `--codex-path` is refused
+  at install, a matching or absent one is not) and `EnforcingPluginSetting`.
 - `change_impact/tests/test_gate_stop.py`: `non_string_entry_id_blocks` (list, object,
   number and null ids, alone and beside a superseded pair).
 

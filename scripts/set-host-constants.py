@@ -19,7 +19,13 @@ not supported (start again from git). See docs/HARDENED-MODE.md.
 
 --codex-path PATH also sets CODEX_PATH_ALLOWED in scripts/disable_all_hooks_tripwire.py:
 a project env may then set CODEX_PATH only to PATH. Without it the tripwire does not treat
-CODEX_PATH as a governance knob.
+CODEX_PATH as a governance knob. The tripwire also reads the account's own
+<home>/.claude/settings{,.local}.json (it walks up from the project), so a PATH that differs
+from a CODEX_PATH set there is refused here rather than denying every tool call later.
+
+--enforcing-plugin ID (repeatable) adds install ids (`<plugin>@<marketplace>`) to the ones the
+tripwire watches (EXTRA_ENFORCING_PLUGINS), for an enforcing plugin installed under another
+marketplace name. The shipped ids stay watched.
 
 Three of the rewritten files (change_impact/build_settings_candidate.py,
 change_impact/smoke.py, scripts/change-impact-ctl.sh) are pinned by sha256 inside
@@ -38,6 +44,7 @@ Two things the pins cannot do for you:
 """
 import argparse
 import importlib.util
+import json
 import os
 import pwd
 import re
@@ -96,6 +103,39 @@ def set_codex_path(text, path):
     return new
 
 
+def settings_codex_paths(home):
+    """[(file, value)] for each CODEX_PATH the account's user settings set in their env block.
+    The tripwire checks these files too: it walks from the project up to /, past <home>."""
+    out = []
+    for name in ("settings.json", "settings.local.json"):
+        p = os.path.join(home, ".claude", name)
+        try:
+            with open(p, encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        env = data.get("env") if isinstance(data, dict) else None
+        if isinstance(env, dict):
+            out.extend((p, v) for k, v in env.items() if str(k).upper() == "CODEX_PATH")
+    return out
+
+
+_PLUGIN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*@[A-Za-z0-9][A-Za-z0-9_.-]*")
+_EXTRA_PLUGINS_LINE = re.compile(r"(?m)^EXTRA_ENFORCING_PLUGINS = \([^\n]*\)$")
+
+
+def set_enforcing_plugins(text, ids):
+    """Return TEXT (the tripwire) with EXTRA_ENFORCING_PLUGINS set to IDS (() = none)."""
+    for i in ids:
+        if not _PLUGIN_ID.fullmatch(i):
+            raise ValueError("refusing plugin id %r" % i)
+    body = ", ".join('"%s"' % i for i in ids) + ("," if len(ids) == 1 else "")
+    new, count = _EXTRA_PLUGINS_LINE.subn(lambda _m: "EXTRA_ENFORCING_PLUGINS = (%s)" % body, text)
+    if count != 1:
+        raise ValueError("%s: expected one EXTRA_ENFORCING_PLUGINS line, found %d" % (CODEX_PATH_FILE, count))
+    return new
+
+
 def repin():
     """Run scripts/repin-installers.py on this tree; return its exit status."""
     spec = importlib.util.spec_from_file_location(
@@ -113,6 +153,8 @@ def main(argv):
     ap.add_argument("--repo", help="default plugin checkout path used by the installers")
     ap.add_argument("--codex-path",
                     help="the only CODEX_PATH a project env may set (tripwire); default: no restriction")
+    ap.add_argument("--enforcing-plugin", action="append", metavar="ID",
+                    help="another install id (plugin@marketplace) the tripwire watches; repeatable")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--no-repin", action="store_true",
                     help="do not re-pin the installers afterwards (leaves the pins stale)")
@@ -132,11 +174,23 @@ def main(argv):
     repo = a.repo or os.path.join(home, "Code", "plugins", "governance-plugin")
     if a.codex_path is not None and not valid_codex_path(a.codex_path):
         ap.error("refusing --codex-path %r (an absolute path without quotes, spaces or $)" % a.codex_path)
+    if a.codex_path:
+        want = a.codex_path.strip().lower()
+        for p, v in settings_codex_paths(home):
+            if not isinstance(v, str) or v.strip().lower() != want:
+                ap.error("refusing --codex-path: %s sets CODEX_PATH to another value, and the "
+                         "tripwire reads that file from every project below %s, so it would refuse "
+                         "every tool call. Pass that value, or change the setting first." % (p, home))
+    for i in a.enforcing_plugin or ():
+        if not _PLUGIN_ID.fullmatch(i):
+            ap.error("refusing --enforcing-plugin %r (expected plugin@marketplace)" % i)
 
     total = 0
     edits = [(rel, lambda s: rewrite(s, a.user, home, uid, repo)) for rel in HOST_CONSTANT_FILES]
     if a.codex_path is not None:
         edits.append((CODEX_PATH_FILE, lambda s: set_codex_path(s, a.codex_path)))
+    if a.enforcing_plugin:
+        edits.append((CODEX_PATH_FILE, lambda s: set_enforcing_plugins(s, a.enforcing_plugin)))
     for rel, edit in edits:
         p = os.path.join(ROOT, rel)
         s = open(p, encoding="utf-8").read()
