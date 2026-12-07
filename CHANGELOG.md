@@ -4,7 +4,7 @@ All notable changes to this plugin. Versions follow semver; the version source i
 `.claude-plugin/plugin.json` (mirrored in `plugin.json`, `.claude-plugin/marketplace.json`
 and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
-## Unreleased
+## 0.4.0 — 2026-12-07
 
 ### Fixed
 - **A uid with no password-database entry no longer crashes the governance code.** A
@@ -113,6 +113,37 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   `scripts/verify-governance-venv.sh` section 4 accepts urllib3 2.x when the venv's `ssl`
   is OpenSSL (it still fails urllib3 2.x under LibreSSL). Neither script is pinned by an
   installer, so no pins change. Not verified: a build from a 3.12 base, which needs root.
+- **The change-impact gate checks what actually changed (#28, spec §20, operator ruling W5).**
+  At a session's first HIGH-class point the gate fingerprints protected local targets (ssh,
+  Claude settings and hooks, launchd plists and jobs, the crontab, persistent Docker
+  containers, firewall, sudoers and credential files, dotenv files, the application
+  firewall), fingerprints them again at every Stop, and blocks Stop on a change that no
+  ledger entry covers, however it was made. At SessionStart a denial the check really
+  compared is cleared, and one that changed is flagged. `change_impact_probe.py` is the only
+  runtime module that may run a program: a fixed argv table, no shell, a shared deadline, a
+  fixed environment, Docker on a local unix socket only (`tests/test_probe_static.py`).
+  Limits (spec §20.8): only local state, from the first HIGH-class point; root-only state
+  (`pfctl`, live iptables/nft) is not read; watched paths are lower-cased, so a
+  case-sensitive volume is not supported.
+- **Ten more HIGH families in the change-impact catalogue (#28):** destructive verbs of
+  aws, gcloud, az and doctl, kubectl, helm, terraform/tofu, wrangler, redis-cli, mongo,
+  `npm unpublish`, infisical and vault deletes, and `git push --delete`.
+
+### Security
+
+- **Code-scanning fixes in production code (#50).** `guards/destructive_action_guard.py`'s
+  `INDISCRIMINATE_STAGING` flag group could backtrack exponentially on a run of `-uu`-style
+  groups (ReDoS); it now has one way to match. `hook_env_wrap.py --pin-upgrade` writes its
+  staged copy `0600` and the dry run's fake tools are `0700`. `audit_ingest_api.py` logs the
+  constant a request path equals, not the request's own string. Two functions CodeQL read as
+  returning secrets are renamed (`interpreter_refusal`, `root_file_refusal`,
+  `_owner_checked_config_text`); behaviour is unchanged. The install gate's record mode is
+  kept (owner rw, group read) and now spelled with `stat` constants.
+- **Code-scanning fixes in the change-impact gate (#52).** The gate's and ledger's masking
+  function is called `redact_secrets` (`mask_secrets` stays as an alias);
+  `build_settings_candidate.py --out <path>` creates the candidate `0600`; the allowlist test
+  asserts the exact loaded list. `scripts/repin-installers.py --check` is OK for every
+  refreshed pin.
 
 ### Tests
 - `tests/test_delegation_session_scope.py`: migrated state with 50 dispatches under the old
