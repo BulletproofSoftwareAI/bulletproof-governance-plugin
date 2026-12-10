@@ -4,6 +4,26 @@ All notable changes to this plugin. Versions follow semver; the version source i
 `.claude-plugin/plugin.json` (mirrored in `plugin.json`, `.claude-plugin/marketplace.json`
 and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
+## Unreleased
+
+### Added
+- **Change-impact: estate extension points for local APIs and operator files.** Three new
+  optional `estate.json` keys, each empty by default (no verdict changes when unset):
+  `cli_wrappers` (`{command: [subcommand]}`: a call of a local wrapper that drives an API
+  with a listed subcommand is `H-HTTP`, target `tool:<host>:<command>-<subcommand>[-<operand>]`),
+  `local_api_ports` (loopback HTTP to these ports is judged as a remote API is, instead of
+  being narrowed to `B-HTTP` as a local dev/test server), and `high_risk_files` (paths or
+  globs whose writes are the new `H-FILE-OPERATOR` path class). Listed wrapper names also
+  join the fail-closed keyword list. The loader drops malformed entries one by one and keeps
+  the default for a key of the wrong type. See docs/CONFIGURATION.md;
+  `change_impact/tests/test_estate_extensions.py` covers each key with and without it set.
+- **Change-impact ledger: accept-action aliases.** The ledger CLI now takes, in `--dep` and
+  `--action`, the pre-0.3.4 accept name (still known only by its digest) and any word listed
+  in the new `estate.json` key `accept_action_aliases`, and stores `accepted_by_operator`
+  under the same verbatim-quote rule. Before, an operator whose policy text names the action
+  differently got an INVALID error. An alias cannot name `fix`, `carried_forward` or a state,
+  help still lists only the canonical names, and stored ledgers never hold an alias.
+
 ## 0.4.0 — 2026-12-07
 
 ### Fixed
