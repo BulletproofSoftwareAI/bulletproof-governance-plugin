@@ -275,8 +275,14 @@ against. Put your real catalogue in `estate.json` beside `change_impact_classifi
 | `mesh_prefix` | address prefix of your overlay/mesh network; such hosts become `mesh-<ip>` |
 | `vault_rel` | notes vault, relative to your home; `carried_forward` ledger entries must cite a note under `<vault>/Projects/` |
 | `operator_users` | account names that name no particular target (added to the classifier's generic words) |
+| `cli_wrappers` | command → destructive subcommands. A call of a local command that drives an API (`{"acme-ctl": ["archive", "pause", "delete"]}`) with one of those subcommands is `H-HTTP`, target `tool:<host>:<command>-<subcommand>[-<first operand>]`. The command is matched by basename, with or without one file extension (`acme-ctl`, `/opt/acme/acme-ctl.sh`); the subcommand is its first positional (the second when an option comes first), case-insensitive. Default `{}` |
+| `local_api_ports` | loopback ports that serve a real API. HTTP to `localhost`/`127.x`/`0.0.0.0` on these ports is not narrowed to `B-HTTP` as a local dev/test server: a PATCH/DELETE, a status/archive body or an action path (`/archive`, `/pause` …) is `H-HTTP`, and a plain POST is `B-HTTP`, as for a remote host. List 80 or 443 to cover a URL that names no port. Default `[]` |
+| `high_risk_files` | paths or globs whose edit, write, move or removal is `H-FILE-OPERATOR` (after the built-in path classes). An absolute pattern matches from `/`, a relative one at any directory boundary (`acme/agents.yaml`); `*` and `?` stay within one directory, `**` crosses them; a trailing `/` covers everything beneath. Applies on every host. Default `[]` |
 
-A malformed or unreadable file keeps the defaults. When installed root-owned, edit it
+A malformed or unreadable file keeps the defaults. A key of the wrong type keeps its
+default; within `cli_wrappers`, `local_api_ports` and `high_risk_files` an entry of the
+wrong shape (a non-string subcommand, a port outside 1–65535, an empty path) is dropped
+on its own and the rest apply. With the three extension keys unset nothing changes. When installed root-owned, edit it
 with the same procedure as the gate code.
 
 ## Opt-in guards

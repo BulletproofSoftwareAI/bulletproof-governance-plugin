@@ -140,6 +140,19 @@ def set_home(path: str) -> None:
 #   host_aliases {addr-or-name: alias}, linux_fleet [alias], alias_default_user {alias: user},
 #   linux_homes {user: home}, workstation_hosts [alias] (macOS hosts), workstation_homes
 #   {user: home} (homes on those hosts), mesh_prefix "100.64."
+# Operator extension points (each empty by default, which changes nothing):
+#   cli_wrappers {command: [subcommand]}: a call of that command (matched by basename, with or
+#     without one file extension, on any host) whose subcommand is listed is H-HTTP, target
+#     tool:<host>:<command>-<subcommand>[-<first operand>]. For local wrapper scripts that
+#     drive an API (archive/pause/delete ...), which the HTTP rules cannot see.
+#   local_api_ports [port]: loopback HTTP to these ports is not narrowed to B-HTTP as a local
+#     dev/test server (Builder-3 (Y)); it is judged as a remote API is. 80 and 443 also cover
+#     a loopback URL that names no port.
+#   high_risk_files [path or glob]: a write of a matching file is H-FILE-OPERATOR (after the
+#     built-in path classes). An absolute pattern matches from /, a relative one at any
+#     directory boundary; * and ? stay within one directory, ** crosses them; a trailing /
+#     matches everything beneath. Patterns apply on every host.
+# A key of the wrong type keeps its default; an entry of the wrong shape is dropped alone.
 # The defaults equal change_impact/estate.example.json (pinned by test_classifier t2_estate).
 _ESTATE_DEFAULTS = {
     "host_aliases": {
@@ -158,6 +171,9 @@ _ESTATE_DEFAULTS = {
     "workstation_hosts": ["workstation-2"],
     "workstation_homes": {"root": "/var/root", "alice": "/Users/alice"},
     "mesh_prefix": "100.64.",
+    "cli_wrappers": {},
+    "local_api_ports": [],
+    "high_risk_files": [],
 }
 
 
@@ -174,6 +190,31 @@ def _load_estate() -> dict:
         for k, v in over.items():
             if k in est and type(v) is type(est[k]):
                 est[k] = v
+    return _clean_extensions(est)
+
+
+_WRAPPER_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.+-]{0,127}$")
+_SUBCOMMAND = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.:+-]{0,127}$")
+
+
+def _clean_extensions(est: dict) -> dict:
+    """Drop the entries of the extension keys that have the wrong shape, one by one."""
+    wrappers: Dict[str, List[str]] = {}
+    for name, subs in est["cli_wrappers"].items():
+        base = os.path.basename(name.strip()).lower() if isinstance(name, str) else ""
+        if not _WRAPPER_NAME.match(base) or not isinstance(subs, list):
+            continue
+        ok = sorted({x.strip().lower() for x in subs if isinstance(x, str) and _SUBCOMMAND.match(x.strip())})
+        if ok:
+            wrappers[base] = sorted(set(wrappers.get(base, [])) | set(ok))
+    est["cli_wrappers"] = wrappers
+    est["local_api_ports"] = sorted({p for p in est["local_api_ports"] if type(p) is int and 0 < p < 65536})
+    files: List[str] = []
+    for f in est["high_risk_files"]:
+        if isinstance(f, str) and f.strip() and len(f) <= 1024 and not any(ch in f for ch in "\n\r\0"):
+            if f.strip() not in files:
+                files.append(f.strip())
+    est["high_risk_files"] = files
     return est
 
 
@@ -185,6 +226,9 @@ LINUX_HOMES = dict(_ESTATE["linux_homes"])
 WORKSTATION_HOSTS = set(_ESTATE["workstation_hosts"])
 WORKSTATION_HOMES = dict(_ESTATE["workstation_homes"])
 _MESH_RE = re.compile(r"^" + re.escape(str(_ESTATE["mesh_prefix"])) + r"\d{1,3}\.\d{1,3}$")
+CLI_WRAPPERS = {k: frozenset(v) for k, v in _ESTATE["cli_wrappers"].items()}
+LOCAL_API_PORTS = frozenset(_ESTATE["local_api_ports"])
+HIGH_RISK_FILES = tuple(_ESTATE["high_risk_files"])
 _HOST_OK = re.compile(r"[^a-z0-9._-]+")
 
 
@@ -310,6 +354,28 @@ HIGH_PATH_CLASSES: List[Tuple[str, List[str]]] = [
     ("H-FILE-SYSTEM", [r"^/etc/(sudoers|sudoers\.d/.*|pam\.d/.*|passwd|shadow|group|hosts)$",
                        r"^/usr/local/libexec/"]),
 ]
+
+
+def _file_glob_rx(pat: str) -> str:
+    """high_risk_files entry -> path-class regex (see the estate comment above)."""
+    p = pat[2:] if pat.startswith("./") else pat
+    out = []
+    i = 0
+    while i < len(p):
+        if p.startswith("**", i):
+            out.append(".*")
+            i += 2
+            continue
+        ch = p[i]
+        out.append("[^/]*" if ch == "*" else "[^/]" if ch == "?" else re.escape(ch))
+        i += 1
+    return ("^" if p.startswith("/") else "(^|/)") + "".join(out) + ("" if p.endswith("/") else "$")
+
+
+# Operator-listed files (estate.json high_risk_files): the last class, so a built-in class
+# names a path both match. Absent when the list is empty: an empty alternation matches all.
+if HIGH_RISK_FILES:
+    HIGH_PATH_CLASSES.append(("H-FILE-OPERATOR", [_file_glob_rx(f) for f in HIGH_RISK_FILES]))
 DOTENV_EXCLUDE_RE = re.compile(r"\.env\.(example|sample|template|dist|defaults)$", _I)
 
 BROAD_PATH_PATTERNS: List[str] = [
@@ -520,6 +586,7 @@ LABELS = {
     "H-FILE-FIREWALL": "modifies firewall configuration",
     "H-FILE-CRED": "modifies a credential file",
     "H-FILE-SYSTEM": "modifies system account/auth configuration",
+    "H-FILE-OPERATOR": "modifies a file the estate config lists as high-risk",
     "H-CONFIG-MVRM": "moves, removes or truncates a config file",
     "H-UNCLASSIFIABLE": ("could not be classified (too large or unparsable) and names a HIGH-risk keyword, "
                          "or is a shell command past a parser bound"),
@@ -2428,6 +2495,8 @@ KEYWORD_CLASS: List[Tuple[str, str]] = [
     ("unpublish", "registry"),
     ("infisical", "vault"),
 ]
+# Operator wrappers (estate.json cli_wrappers) fail closed as the HTTP keywords do.
+KEYWORD_CLASS.extend((name, "http") for name in sorted(CLI_WRAPPERS))
 CASE_SENSITIVE_KEYWORDS = {"PATCH", "DELETE"}
 _KW_RX: Dict[str, "re.Pattern"] = {}
 
@@ -4818,6 +4887,9 @@ HINTS: Dict[str, str] = {
     "H-ACCOUNT": ("ssh keys and `authorized_keys` for this user, launchd/cron jobs "
                   "running as it, file ownership under its home, sudoers entries"),
     "H-PERMS": _HINT_PERMS, "H-FILE-SYSTEM": _HINT_PERMS,
+    "H-FILE-OPERATOR": ("every service, job and script that reads, sources or runs this file (`grep -rn "
+                        "'<basename>'` in scripts, unit files, plists and crontabs), and why the estate config "
+                        "lists it"),
     "H-FILE-DOTENV": _HINT_CRED, "H-FILE-CRED": _HINT_CRED, "H-KEYCHAIN": _HINT_CRED,
     "H-HTTP": ("agents, routines, issues, projects and environments that reference this resource id (`grep` the id "
                "in the service's API listings), schedules that run against it, n8n workflows calling it"),
@@ -5949,13 +6021,24 @@ _ISSUE_PATH = re.compile(r"^/?(?:[^/?#\s]+/)*issues/[^/?#\s]+/?$", re.IGNORECASE
 # Builder-3 (Y): a PATCH/DELETE to a loopback dev or test server on this Mac is
 # logged as B-HTTP; §9.2 counts requests to a local test server as FP and the
 # replay found they were most H-HTTP FPs. Every non-loopback host and any
-# loopback request made on another host over ssh stay HIGH.
+# loopback request made on another host over ssh stay HIGH, and so does a loopback
+# port the estate lists in local_api_ports (a real API that listens locally).
 _LOOPBACK = re.compile(r"^(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0)(?:_(\d+))?$")   # IPv6 [::1] stays HIGH
 
 
 def _local_dev_server(host: str) -> bool:
     m = _LOOPBACK.match(host or "")
-    return bool(m)
+    return bool(m) and not _local_api_port(m.group(1))
+
+
+def _local_api_port(port: Optional[str]) -> bool:
+    """The loopback port (digits, or None for a URL naming none) is one the estate lists in
+    local_api_ports: an API judged as a remote one is, not a dev/test server."""
+    if not LOCAL_API_PORTS:
+        return False
+    if not port:
+        return bool(LOCAL_API_PORTS & {80, 443})
+    return port.isdigit() and int(port) in LOCAL_API_PORTS
 
 
 def _subst_url_var(P: Prepared, url: Optional[str], pos: int) -> Optional[str]:
@@ -6102,6 +6185,38 @@ def _fam_http(P: Prepared, R: "_Resolver") -> List[Tuple[Hit, int]]:
                 out.append(_mk("B-HTTP", [tgt], st, "broad"))         # Builder-3 (AI)
                 continue
             out.append(_mk("H-HTTP", [tgt], st))
+    return out
+
+
+# Operator wrappers (estate.json cli_wrappers): a local command that drives an API
+# (`acme-ctl archive <id>`) makes the change the H-HTTP rules see in a curl call, but the
+# HTTP request is inside the wrapper. The command is matched by basename (a path before it
+# and one file extension after it allowed) wherever it appears, as the §20.2 tools are; the
+# subcommand is its first positional, or the second when an option (which may take a value)
+# comes first. The family is registered only when the estate lists a wrapper.
+_WRAPPER_RX = re.compile(
+    r"(?<![\w.-])(?:[^\s'\"`;&|()<>]*/)?(" + "|".join(re.escape(n) for n in sorted(CLI_WRAPPERS, key=len,
+                                                                                    reverse=True))
+    + r")(?:\.[A-Za-z0-9]{1,8})?(?![\w.-])", re.IGNORECASE) if CLI_WRAPPERS else None
+
+
+def _fam_cli_wrapper(P: Prepared, R: "_Resolver") -> List[Tuple[Hit, int]]:
+    out: List[Tuple[Hit, int]] = []
+    if _WRAPPER_RX is None or not any(n in P.low for n in CLI_WRAPPERS):
+        return out
+    for m in _capped(_WRAPPER_RX.finditer(P.s), MAX_VERB_SITES):
+        words = _w5_words(P, m.end())
+        if not words:
+            continue
+        name = m.group(1).lower()
+        verbs = CLI_WRAPPERS.get(name, frozenset())
+        pos = _opt_args(words)
+        k = 0 if pos and pos[0].lower() in verbs else 1 if (
+            len(pos) > 1 and words[0].startswith("-") and pos[1].lower() in verbs) else None
+        if k is None:
+            continue
+        host, _u = _host_user(P, m.start())
+        out.append(_mk("H-HTTP", ["tool:%s:%s" % (host, _w5_obj("-".join([name] + pos[k:k + 2])))], m.start()))
     return out
 
 
@@ -7511,7 +7626,9 @@ def _fam_broad_http(P: Prepared, R: "_Resolver") -> List[Tuple[Hit, int]]:
         if not method:
             method = "PUT" if r.upload else ("POST" if r.has_data and not r.get_flag else "GET")
         host, path = _url_parts(r.url)
-        if method == "PUT" or (method == "POST" and not _LOCALHOSTS.match(host)):
+        lm = _LOCALHOSTS.match(host)
+        local = bool(lm) and not _local_api_port((lm.group(2) or "")[1:])
+        if method == "PUT" or (method == "POST" and not local):
             out.append(_mk("B-HTTP", ["http:%s:%s %s" % (host, method, path)], st, "broad"))
     return out
 
@@ -7963,6 +8080,8 @@ HIGH_FAMILIES.extend([
     ("H-MONGO-DROP", _fam_mongo_drop), ("H-NPM-UNPUBLISH", _fam_npm_unpublish),
     ("H-VAULT-DELETE", _fam_vault_delete), ("H-GIT-PUSH-DELETE", _fam_git_push_delete), ("TAMPER", _fam_tamper),
 ])
+if CLI_WRAPPERS:
+    HIGH_FAMILIES.append(("H-HTTP-WRAPPER", _fam_cli_wrapper))
 
 
 # ---------------------------------------------------------------------------

@@ -15,6 +15,9 @@
   "workstation_hosts": ["workstation-2"],
   "workstation_homes": {"root": "/var/root", "alice": "/Users/alice"},
   "mesh_prefix": "100.64.",
+  "cli_wrappers": {},
+  "local_api_ports": [],
+  "high_risk_files": [],
   "vault_rel": "Documents/Notes",
   "operator_users": ["alice"]
 }
