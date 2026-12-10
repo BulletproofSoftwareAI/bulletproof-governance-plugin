@@ -559,6 +559,8 @@ add    --session KEY --target PATTERN [--target ...] --change TEXT
        ( --dep "NAME :: IMPACT :: ACTION[ :: NOTE_PATH_OR_QUOTE]" [--dep ...] | --none-reason TEXT )
        # ACTION=fix → state planned; accepted_by_operator → accepted (4th field = verbatim quote, required);
        # carried_forward → carried_forward (4th field = Obsidian note path, required)
+       # the pre-0.3.4 accept name and estate.json accept_action_aliases are taken for
+       # accepted_by_operator (here and in --action) and stored as accepted_by_operator
        # prints: "E<n> added to <path>. Covers: <targets>. Retry the original call now."
 update --session KEY --entry E<n>
        [--dep N --state verified --verify-cmd CMD --evidence TEXT]

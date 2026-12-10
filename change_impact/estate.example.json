@@ -19,5 +19,6 @@
   "local_api_ports": [],
   "high_risk_files": [],
   "vault_rel": "Documents/Notes",
-  "operator_users": ["alice"]
+  "operator_users": ["alice"],
+  "accept_action_aliases": []
 }

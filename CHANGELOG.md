@@ -17,6 +17,12 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   join the fail-closed keyword list. The loader drops malformed entries one by one and keeps
   the default for a key of the wrong type. See docs/CONFIGURATION.md;
   `change_impact/tests/test_estate_extensions.py` covers each key with and without it set.
+- **Change-impact ledger: accept-action aliases.** The ledger CLI now takes, in `--dep` and
+  `--action`, the pre-0.3.4 accept name (still known only by its digest) and any word listed
+  in the new `estate.json` key `accept_action_aliases`, and stores `accepted_by_operator`
+  under the same verbatim-quote rule. Before, an operator whose policy text names the action
+  differently got an INVALID error. An alias cannot name `fix`, `carried_forward` or a state,
+  help still lists only the canonical names, and stored ledgers never hold an alias.
 
 ## 0.4.0 — 2026-12-07
 

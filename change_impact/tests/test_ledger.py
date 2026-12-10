@@ -1057,16 +1057,140 @@ def case_cli_offers_only_the_new_accept_action():
     eq(r.returncode, 0, r.stderr)
     check("accepted_by_operator" in r.stdout, r.stdout)
     eq(sorted(set(re.findall(r"accepted_by_\w+", r.stdout))), ["accepted_by_operator"], "one accept action offered")
+
+
+def _stored_dep(n=1):
+    return ledger_now()["entries"][0]["dependents"][n - 1]
+
+
+def _ledger_text():
+    with open(L.ledger_path(SESSION), encoding="utf-8") as fh:
+        return fh.read()
+
+
+def case_cli_legacy_accept_name_is_normalised():
+    """The CLI takes the pre-0.3.4 accept name (known by digest) in --dep and --action and stores
+    ACCEPT_ACTION; the verbatim quote is still required."""
+    home = cli_home()
     v = _legacy_accept_value()
+    r = run_cli(home, *(GOOD_ADD + ["--dep", "staging box :: stays broken until Friday :: %s" % v]))
+    eq(r.returncode, 2, "the legacy name still needs the quote (%s)" % r.stdout)
+    eq(L.load(SESSION), (None, None), "nothing written")
     r = run_cli(home, *(GOOD_ADD + ["--dep", "staging box :: stays broken until Friday :: %s :: "
                                     "leave staging broken until Friday" % v]))
-    eq(r.returncode, 2, "the CLI refuses the legacy name in --dep (%s)" % r.stdout)
+    eq(r.returncode, 0, r.stdout + r.stderr)
+    d = _stored_dep()
+    eq((d["action"], d["state"], d["acceptance_quote"]),
+       ("accepted_by_operator", "accepted", "leave staging broken until Friday"), "stored under the canonical name")
+    check(v not in _ledger_text(), "the legacy name is never written")
+    r = run_cli(home, "update", "--session", SESSION, "--entry", "E1", "--add-dep",
+                "smoke dashboard :: loses its data source :: fix")
+    eq(r.returncode, 0, r.stdout + r.stderr)
+    base = ["update", "--session", SESSION, "--entry", "E1", "--dep", "2", "--action", v]
+    r = run_cli(home, *base)
+    eq(r.returncode, 2, "--action with the legacy name needs --quote")
+    eq(_stored_dep(2)["state"], "planned", "unchanged")
+    r = run_cli(home, *(base + ["--quote", "fine, leave the dashboard broken"]))
+    eq(r.returncode, 0, r.stdout + r.stderr)
+    d = _stored_dep(2)
+    eq((d["action"], d["state"], d["acceptance_quote"]),
+       ("accepted_by_operator", "accepted", "fine, leave the dashboard broken"), "--action stored canonical")
+    check(v not in _ledger_text(), "the legacy name is never written")
+
+
+ALIAS = "signed_off_by_lead"
+
+
+def _ledger_copy(estate):
+    """impact_ledger.py copied to a temp dir with ``estate`` as its estate.json (None: no file).
+    Returns the path of the copy; the CLI runs in test mode there (outside ~/.claude)."""
+    d = tempfile.mkdtemp(prefix="ci-ledger-estate-")
+    _TMP_ROOTS.append(d)
+    shutil.copy(LEDGER_PY, os.path.join(d, "impact_ledger.py"))
+    if estate is not None:
+        with open(os.path.join(d, "estate.json"), "w", encoding="utf-8") as fh:
+            json.dump(estate, fh)
+    return os.path.join(d, "impact_ledger.py")
+
+
+def run_copy(path, home, *args):
+    env = {"PATH": "/usr/bin:/bin", "CHANGE_IMPACT_TEST_HOME": home}
+    return subprocess.run([PY, "-I", path] + list(args), capture_output=True, text=True, env=env, timeout=30, cwd="/")
+
+
+def case_accept_alias_from_estate():
+    """An alias listed in estate.json accept_action_aliases is the accept action: stored as
+    ACCEPT_ACTION, and only with the operator's verbatim quote."""
+    home = cli_home()
+    cli = _ledger_copy({"accept_action_aliases": [ALIAS]})
+    r = run_copy(cli, home, *(GOOD_ADD + ["--dep", "staging box :: stays broken until Friday :: %s" % ALIAS]))
+    eq(r.returncode, 2, "the alias needs the quote (%s)" % r.stdout)
+    check("verbatim quote" in r.stdout, r.stdout)
     eq(L.load(SESSION), (None, None), "nothing written")
-    add_fix(home)
-    r = run_cli(home, "update", "--session", SESSION, "--entry", "E1", "--dep", "1", "--action", v,
-                "--quote", "fine, leave the dashboard broken")
-    eq(r.returncode, 2, "the CLI refuses the legacy name in --action")
-    eq(ledger_now()["entries"][0]["dependents"][0]["state"], "planned", "unchanged")
+    r = run_copy(cli, home, *(GOOD_ADD + ["--dep", "staging box :: stays broken until Friday :: %s :: "
+                                          "leave staging broken until Friday" % ALIAS]))
+    eq(r.returncode, 0, r.stdout + r.stderr)
+    d = _stored_dep()
+    eq((d["action"], d["state"], d["acceptance_quote"]),
+       ("accepted_by_operator", "accepted", "leave staging broken until Friday"), "stored under the canonical name")
+    r = run_copy(cli, home, "update", "--session", SESSION, "--entry", "E1", "--add-dep",
+                 "smoke dashboard :: loses its data source :: fix")
+    eq(r.returncode, 0, r.stdout + r.stderr)
+    base = ["update", "--session", SESSION, "--entry", "E1", "--dep", "2", "--action", ALIAS]
+    r = run_copy(cli, home, *base)
+    eq(r.returncode, 2, "--action with the alias needs --quote")
+    eq(_stored_dep(2)["state"], "planned", "unchanged")
+    r = run_copy(cli, home, *(base + ["--quote", "fine, leave the dashboard broken"]))
+    eq(r.returncode, 0, r.stdout + r.stderr)
+    eq((_stored_dep(2)["action"], _stored_dep(2)["state"]), ("accepted_by_operator", "accepted"), "canonical")
+    check(ALIAS not in _ledger_text(), "the alias is never written")
+    r = run_copy(cli, home, "update", "--help")
+    eq(sorted(set(re.findall(r"accepted_by_\w+", r.stdout))), ["accepted_by_operator"], "help offers the canonical name")
+    check(ALIAS not in r.stdout, "help does not list the alias")
+
+
+def case_accept_alias_cannot_stand_in_for_fix_or_carried_forward():
+    """Aliases naming another action (or a state) are dropped: fix and carried_forward keep
+    their own meaning and rules."""
+    home = cli_home()
+    cli = _ledger_copy({"accept_action_aliases": ["fix", "carried_forward", "FIX", "Carried_Forward", "planned",
+                                                  "verified", "accepted", "accepted_by_operator", ALIAS]})
+    eq(L._clean_accept_aliases(["fix", "carried_forward", "FIX", "Carried_Forward", "planned", "verified",
+                                "accepted", "accepted_by_operator", ALIAS]), (ALIAS,), "only the real alias stays")
+    r = run_copy(cli, home, *(GOOD_ADD + ["--dep", "fixit :: misses one run :: fix :: leave it broken"]))
+    eq(r.returncode, 2, "fix still takes no 4th field (%s)" % r.stdout)
+    r = run_copy(cli, home, *(GOOD_ADD + ["--dep", "fixit :: misses one run :: FIX :: leave it broken"]))
+    eq(r.returncode, 2, "FIX is not an accept alias")
+    r = run_copy(cli, home, *(GOOD_ADD + ["--dep", "fixit :: misses one run :: carried_forward :: leave it broken"]))
+    eq(r.returncode, 2, "carried_forward still needs a real note")
+    eq(L.load(SESSION), (None, None), "nothing written")
+    r = run_copy(cli, home, *(GOOD_ADD + ["--dep", "fixit :: misses one run :: fix"]))
+    eq(r.returncode, 0, r.stdout + r.stderr)
+    eq((_stored_dep()["action"], _stored_dep()["state"]), ("fix", "planned"), "fix stays fix")
+    make_note(home, "Projects/Example Project/n.md", "- [ ] fixit follow-up\n")
+    r = run_copy(cli, home, "update", "--session", SESSION, "--entry", "E1", "--dep", "1",
+                 "--action", "carried_forward", "--note", "Projects/Example Project/n.md")
+    eq(r.returncode, 0, r.stdout + r.stderr)
+    eq((_stored_dep()["action"], _stored_dep()["state"]), ("carried_forward", "carried_forward"), "carried stays")
+    r = run_copy(cli, home, "update", "--session", SESSION, "--entry", "E1", "--dep", "1",
+                 "--action", "fix", "--quote", "leave it broken")
+    eq(r.returncode, 0, r.stdout + r.stderr)
+    eq((_stored_dep()["action"], _stored_dep()["state"], _stored_dep()["acceptance_quote"]),
+       ("fix", "planned", None), "--action fix is not turned into an accept by a listed 'fix'")
+
+
+def case_accept_alias_unset_or_malformed_is_refused():
+    home = cli_home()
+    spec = "staging box :: stays broken until Friday :: %s :: leave staging broken until Friday" % ALIAS
+    for estate in (None, {}, {"accept_action_aliases": ALIAS}, {"accept_action_aliases": {ALIAS: True}},
+                   {"accept_action_aliases": [5, "", "bad name", ALIAS + "\n", ALIAS.upper()]}):
+        r = run_copy(_ledger_copy(estate), home, *(GOOD_ADD + ["--dep", spec]))
+        eq(r.returncode, 2, "alias refused with estate %r (%s)" % (estate, r.stdout))
+        check("ACTION must be fix, accepted_by_operator or carried_forward" in r.stdout, r.stdout)
+        eq(L.load(SESSION), (None, None), "nothing written")
+    r = run_copy(_ledger_copy({"accept_action_aliases": [5, "", "bad name", ALIAS]}), home, *(GOOD_ADD + ["--dep", spec]))
+    eq(r.returncode, 0, "the well-formed entry of a partly bad list still applies (%s)" % r.stdout)
+    eq(L.ACCEPT_ACTION_ALIASES, (), "the shipped ledger has no aliases")
 
 
 def case_cli_add_accepted_and_carried():
@@ -1402,6 +1526,11 @@ CASES_T8 = [
     ("new_accept_action_validates", case_new_accept_action_validates),
     ("other_accept_action_is_rejected", case_other_accept_action_is_rejected),
     ("cli_offers_only_the_new_accept_action", case_cli_offers_only_the_new_accept_action),
+    ("cli_legacy_accept_name_is_normalised", case_cli_legacy_accept_name_is_normalised),
+    ("accept_alias_from_estate", case_accept_alias_from_estate),
+    ("accept_alias_cannot_stand_in_for_fix_or_carried_forward",
+     case_accept_alias_cannot_stand_in_for_fix_or_carried_forward),
+    ("accept_alias_unset_or_malformed_is_refused", case_accept_alias_unset_or_malformed_is_refused),
     ("cli_add_accepted_and_carried", case_cli_add_accepted_and_carried),
     ("cli_add_lowercases_targets", case_cli_add_lowercases_targets),
     ("cli_bad_session_key", case_cli_bad_session_key),

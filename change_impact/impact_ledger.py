@@ -72,7 +72,9 @@ LEDGER_INTERPRETERS = ("/usr/bin/python3", "python3")
 ACCEPT_ACTION = "accepted_by_operator"
 # Ledgers written before 0.3.4 use an earlier name for the accept action. A ledger that carries
 # it still loads and validates, and the next write stores ACCEPT_ACTION in its place. The CLI
-# offers only ACCEPT_ACTION. The earlier name is known here only by its sha256 hex digest.
+# offers only ACCEPT_ACTION; given the earlier name (in --dep or --action) it stores
+# ACCEPT_ACTION, under the same quote rule. The earlier name is known here only by its sha256
+# hex digest.
 LEGACY_ACCEPT_ACTION_SHA256 = "47d6891c7b5044cbc9296cd7671241fa840e5c5d956543f2f14c1fd2002ebbbf"
 ACTION_STATES = {
     "fix": ("planned", "verified"),
@@ -99,6 +101,36 @@ def _canonicalise_actions(lg) -> None:
         for d in (e.get("dependents") if isinstance(e, dict) else None) or []:
             if isinstance(d, dict) and is_legacy_accept_action(d.get("action")):
                 d["action"] = ACCEPT_ACTION
+
+
+# Operator aliases for the accept action (estate.json overlay key "accept_action_aliases"): the
+# word an operator's own policy text tells agents to use. The CLI takes an alias in --dep and
+# --action and stores ACCEPT_ACTION, under the same rule (the operator's verbatim quote). An
+# entry that is not a lower-case word, or that names another action or a state, is dropped, so
+# an alias can never stand in for fix or carried_forward. Stored ledgers never hold an alias.
+_ALIAS_OK = re.compile(r"[a-z][a-z0-9_-]{0,63}")
+_RESERVED_ACTION_WORDS = frozenset(("fix", "carried_forward", "planned", "verified", "accepted", ACCEPT_ACTION))
+
+
+def _clean_accept_aliases(raw) -> tuple:
+    out = []
+    for a in raw if isinstance(raw, list) else []:
+        if isinstance(a, str) and _ALIAS_OK.fullmatch(a) and a not in _RESERVED_ACTION_WORDS and a not in out:
+            out.append(a)
+    return tuple(out)
+
+
+ACCEPT_ACTION_ALIASES = _clean_accept_aliases(_estate_value("accept_action_aliases", []))
+
+
+def cli_action(action):
+    """An action name as given to the CLI -> the name to store: ACCEPT_ACTION for the legacy
+    accept name and for an estate alias, anything else unchanged (and validated as before)."""
+    if isinstance(action, str) and (action in ACCEPT_ACTION_ALIASES or is_legacy_accept_action(action)):
+        return ACCEPT_ACTION
+    return action
+
+
 STATUSES = ("open", "closed", "abandoned")
 
 PLACEHOLDER_MARKERS = (
@@ -1768,7 +1800,7 @@ def _parse_dep_spec(spec: str, n: int, ts: str) -> dict:
     parts = [p.strip() for p in spec.split("::")]
     if len(parts) < 3:
         raise _invalid(["--dep needs 'NAME :: IMPACT :: ACTION[ :: NOTE_PATH_OR_QUOTE]'"])
-    name, impact, action = parts[0], parts[1], parts[2]
+    name, impact, action = parts[0], parts[1], cli_action(parts[2])
     extra = " :: ".join(parts[3:]).strip() if len(parts) > 3 else ""
     d = {"n": n, "name": name, "impact": impact, "action": action, "state": None, "obsidian_note": None,
          "acceptance_quote": None, "verification": None, "history": []}
@@ -2363,7 +2395,9 @@ def _parser():
     s.add_argument("--state", choices=["verified", "planned"])
     s.add_argument("--verify-cmd")
     s.add_argument("--evidence")
-    s.add_argument("--action", choices=[ACCEPT_ACTION, "carried_forward", "fix"])
+    # type= runs before the choices check: the legacy name and an estate alias arrive as
+    # ACCEPT_ACTION, and help lists only the canonical names.
+    s.add_argument("--action", type=cli_action, choices=[ACCEPT_ACTION, "carried_forward", "fix"])
     s.add_argument("--quote")
     s.add_argument("--note")
     s.add_argument("--add-dep", action="append")
