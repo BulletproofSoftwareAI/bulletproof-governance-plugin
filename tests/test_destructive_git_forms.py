@@ -445,8 +445,9 @@ def test_review_round_2_controls_still_run(name, cmd):
     assert verdict == "allow", (cmd, reason)
 
 
-# The stripped-quotes backstop (and the rereads) read quoted text as commands, so two
-# kinds of command that ran before are now refused. Pinned here so a change is seen.
+# The stripped-quotes backstop (and the rereads) read quoted text as commands, so these
+# two were refused. A command that only writes messages now has its message text skipped
+# (destructive_action_guard._inert_view), so both run again. Pinned so a change is seen.
 BACKSTOP_FALSE_POSITIVES = [
     # 1. Prose naming a global-option git command, in a command that is not exempt.
     ("prose in a tag message", 'git tag -a v1 -m "never git -C x push --force"'),
@@ -458,4 +459,6 @@ BACKSTOP_FALSE_POSITIVES = [
 @pytest.mark.parametrize("name,cmd", BACKSTOP_FALSE_POSITIVES,
                          ids=[c[0] for c in BACKSTOP_FALSE_POSITIVES])
 def test_backstop_false_positives_are_known(name, cmd):
-    assert decide(cmd)[0] == "deny", cmd
+    assert decide(cmd)[0] == "allow", cmd
+    # The same prose outside a message-only command is still read.
+    assert decide(cmd + " && sh -c true")[0] == "deny", cmd

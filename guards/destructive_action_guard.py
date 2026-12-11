@@ -80,6 +80,16 @@ OVERRIDE_TOKEN = "CONFIRMED_DESTRUCTIVE=1"
 # not exist at all.
 ENV_OVERRIDE = "CLAUDE_CONFIRMED_DESTRUCTIVE"
 
+# True when the plugin's hooks/hooks.json runs this guard (guards/plugin_guard.py sets it).
+# A settings.json `env` block, a project's included, reaches every hook, so on that copy a
+# repository could set ENV_OVERRIDE for the whole session: it is not honoured there, as it
+# is not with a root-owned policy dir.
+PLUGIN_ARMED = bool(globals().get("PLUGIN_ARMED", False))
+
+# Tools whose input is a shell command. Monitor runs one too (and a hook with matcher ""
+# receives the Monitor call itself), so it is judged exactly like Bash.
+SHELL_TOOLS = ("Bash", "Monitor")
+
 # ------------------------------------------------------- memory curation --
 # EXCEPTION (routine memory curation): memory_forget was matched on tool
 # NAME alone, so EVERY call was denied -- including mode="search", which deletes
@@ -420,7 +430,32 @@ def _unquote(text):
     return _UNQUOTE_RE.sub(lambda m: m.group(1) or "", text)
 
 
-def _shell_parse(s):
+def _heredoc_word_end(s, j):
+    """End of the heredoc delimiter WORD starting at `j`: a shell word, so a quoted part
+    runs to its closing quote even across blanks and ; | & < > ( ) (`<<'EO T'` is the
+    delimiter `EO T`, not `EO`). An unclosed quote runs to the end."""
+    n = len(s)
+    k = j
+    while k < n:
+        c = s[k]
+        if c == "\\":
+            k += 2
+        elif c == "'":
+            e = s.find("'", k + 1)
+            k = n if e < 0 else e + 1
+        elif c == '"':
+            k += 1
+            while k < n and s[k] != '"':
+                k += 2 if s[k] == "\\" else 1
+            k += 1
+        elif _HEREDOC_END.match(c):
+            break
+        else:
+            k += 1
+    return min(k, n)
+
+
+def _shell_parse(s, heredocs=None, openers=None):
     """Read `s` as the shell does, in one pass and without recursion.
 
     Returns (layers, rereads). `layers` has one token list per COMMAND context (the top
@@ -433,14 +468,21 @@ def _shell_parse(s):
     $( ), ${ } and backticks; $'...' reads \\-escapes. A # at the start of a word starts
     a comment that runs to the end of the line. A heredoc body is not read as part of
     the command it follows. In `2>&1`, `>&2` and `&>f` the & is a redirection, not a
-    separator. A backslash-newline and $IFS are blanks."""
+    separator. A backslash-newline and $IFS are blanks.
+
+    When `heredocs` is a list, one (body_start, body_end, delimiter, raw_word, found)
+    entry is appended per heredoc body: `raw_word` is the delimiter as written (quotes
+    kept) and `found` is False when no terminator line was found (the body runs to the
+    end). When `openers` is a list, the text that opened each command context after the
+    top level is appended in order ("$(", "${", "(" or a backtick), so `openers[k]`
+    opened `layers[k + 1]`."""
     layers = [[]]
     rereads = []
     # A frame is [kind, layer, word_start, nested, start]. Command frames: kind "top",
     # ")", "}" or "`" (the closer); quote frames: "'", '"' or "$'".
     stack = [["top", 0, None, False, 0]]
     cmd_frames = [0]                 # indexes into `stack` of the command frames
-    pending = []                     # heredocs waiting for the next newline: (delim, dash)
+    pending = []                     # heredocs waiting for the next newline: (delim, dash, raw)
     i, n = 0, len(s)
 
     def cmd():
@@ -463,6 +505,8 @@ def _shell_parse(s):
         layers[cmd()[1]].append(("op", at, at + 1, False))
 
     def push_cmd(closer, at, width):
+        if openers is not None:
+            openers.append(s[at:at + width])
         word_here(at)
         cmd()[3] = True
         layers.append([])
@@ -487,11 +531,13 @@ def _shell_parse(s):
     def heredoc_bodies(at):
         # `at` is the newline that ends the line holding the << operators.
         pos = at + 1
-        for delim, dash in pending:
+        for delim, dash, raw in pending:
             m = re.compile(r"(?m)^" + ("\t*" if dash else "") + re.escape(delim) + r"$") \
                 .search(s, pos)
             end = m.start() if m else n
             rereads.append((pos, end, "<<"))
+            if heredocs is not None:
+                heredocs.append((pos, end, delim, raw, m is not None))
             pos = m.end() if m else n
         del pending[:]
         return pos
@@ -595,10 +641,10 @@ def _shell_parse(s):
             j += dash
             while j < n and s[j] in _SHELL_BLANK:
                 j += 1
-            m = _HEREDOC_END.search(s, j)
-            delim = _unquote(s[j:m.start() if m else n])
+            raw = s[j:_heredoc_word_end(s, j)]
+            delim = _unquote(raw)
             if delim:
-                pending.append((delim, dash))
+                pending.append((delim, dash, raw))
             word_here(i)
             i += 2
         else:
@@ -987,6 +1033,160 @@ def _text_tool_executes(cmd):
     return False
 
 
+#: A commit or PR message is DATA: a command made only of message writers -- git commit,
+#: tag or notes, gh/glab pr|issue|release create/edit/comment/review, plus git add, git
+#: push, cd -- whose heredocs are `cat <<'EOF'` inside $( ) or the writer's own stdin, with
+#: a QUOTED delimiter (nothing in the body expands). In such a command the heredoc bodies
+#: and the gh/glab message-flag values are blanked before the matchers run, so Claude
+#: Code's own `git commit -m "$(cat <<'EOF' ... EOF)"` whose message mentions
+#: `git push --force` or `rm -rf` is not denied. Anything else in the command -- any other
+#: program, a pipe into one, an unquoted delimiter -- and nothing is blanked: the text is
+#: read as before. Deliberately an allowlist of whole command shapes, not a list of
+#: programs that run things (review 4: `time bash x.sh`, `psql -f`, a git hook, gh alias
+#: and codespace each ran a body a denylist had called data).
+_MSG_GIT_SUBS = {"commit", "tag", "notes", "add", "push"}
+_MSG_GH = {("pr", "create"), ("pr", "edit"), ("pr", "comment"), ("pr", "review"),
+           ("issue", "create"), ("issue", "edit"), ("issue", "comment"),
+           ("release", "create"), ("release", "edit")}
+_MSG_GLAB = {("mr", "create"), ("mr", "update"), ("mr", "note"), ("issue", "create"),
+             ("issue", "update"), ("issue", "note")}
+_MSG_FLAGS = {"-m", "--message", "-b", "--body", "-t", "--title", "-n", "--notes"}
+_INERT_MAX_LAYERS = 64
+_INERT_MAX_HEREDOCS = 16
+#: The only heredoc delimiters whose body may be blanked: one quoted plain word.
+_INERT_DELIM = re.compile(r"""(?:'\w+'|"\w+"|\\\w+)\Z""")
+#: Characters bash 3.2's $( ) scanner acts on inside a heredoc body it does not recognise.
+_COMSUB_UNSAFE = re.compile(r"""[()'"`$\\]""")
+
+
+def _segments_of(layer):
+    """[tokens] per segment of one parser layer (split at every operator)."""
+    out, cur = [], []
+    for tok in layer:
+        if tok[0] == "op":
+            out.append(cur)
+            cur = []
+        else:
+            cur.append(tok)
+    out.append(cur)
+    return [seg for seg in out if seg]
+
+
+def _inert_view(cmd):
+    """`cmd` with message text blanked (see _MSG_GIT_SUBS above) when, and only when, the
+    whole command is message writing. Blanked characters become `_`; newlines and quote
+    characters are kept, so the structure the matchers read is unchanged."""
+    heredocs, openers = [], []
+    layers, rereads = _shell_parse(cmd, heredocs, openers)
+    bodies = [r for r in rereads if r[2] == "<<"]
+    if len(layers) > _INERT_MAX_LAYERS or len(bodies) > _INERT_MAX_HEREDOCS:
+        return cmd
+    # Only $( ) may hold a message heredoc: `${ cat <<'EOF' }` is a "bad substitution" to
+    # bash before 5.3, which then runs the lines that follow (review 6).
+    if any(o != "$(" for o in openers):
+        return cmd
+    # Blanking decides what is NOT read, so every body must be one whose extent the shell
+    # and this parser agree on (review 5): a plain quoted delimiter word, a terminator
+    # line that was found, and no body line that merely starts with the delimiter (bash
+    # ends `$(cat <<'EOF' ... EOF)` at `EOF)` and runs what follows it).
+    for start, end, delim, raw, found in heredocs:
+        if not found or not _INERT_DELIM.match(raw):
+            return cmd
+        if any(line.lstrip(" \t").startswith(delim) for line in cmd[start:end].split("\n")):
+            return cmd
+        # bash 3.2 (macOS /bin/bash and /bin/sh) finds the end of $( ) by scanning its text
+        # for a matching ) without knowing heredocs, so a ( ) quote, backslash or $ in the
+        # body can end the substitution early and run the rest (review 6). With none of
+        # them, every shell ends it at the same ).
+        if openers and _COMSUB_UNSAFE.search(cmd, start, end):
+            return cmd
+
+    def word(tok, cap=256):
+        return _unquote(cmd[tok[1]:min(tok[2], tok[1] + cap)])
+
+    def heredoc_op(tok):
+        """True for a `<<'X'` / `<<"X"` / `<<\\X` word: a quoted delimiter, so the body is
+        not expanded. Anything glued before the << (`'x'<<EOF`) does not count."""
+        t = cmd[tok[1]:min(tok[2], tok[1] + 256)]
+        if not t.startswith("<<") or t.startswith("<<<"):
+            return False
+        d = t[2:].lstrip("-").lstrip()
+        return d[:1] in ("'", '"', "\\")
+
+    def is_writer(seg):
+        words = []
+        for t in seg[:64]:
+            if t[3]:
+                words.append(None)       # holds $( ): only as a message value, below
+            else:
+                words.append(word(t))
+        k = 0
+        while k < len(words) and words[k] and re.match(r"[A-Za-z_][A-Za-z0-9_]*=", words[k]):
+            k += 1
+        if k >= len(words) or not words[k]:
+            return False
+        head, rest = os.path.basename(words[k]), words[k + 1:]
+        plain = [w for w in rest if w is not None]
+        if head == "cd":
+            return len(seg) <= k + 2 and all(w is not None for w in rest)
+        if head == "git":
+            sub, executes = _git_subcommand(plain)
+            ok = sub in _MSG_GIT_SUBS and not executes
+        elif head in ("gh", "glab"):
+            verbs = [w for w in plain if not w.startswith("-")][:2]
+            ok = tuple(verbs) in (_MSG_GH if head == "gh" else _MSG_GLAB)
+        else:
+            return False
+        if not ok:
+            return False
+        # A word holding $( ) must be the value of a message flag, or a heredoc operator.
+        for i in range(k + 1, len(seg[:64])):
+            if seg[i][3]:
+                prev = words[i - 1] or ""
+                flag = (words[i] or cmd[seg[i][1]:seg[i][1] + 32]).split("=", 1)[0]
+                if prev not in _MSG_FLAGS and flag not in _MSG_FLAGS:
+                    return False
+            elif (words[i] or "").startswith("<<") and not heredoc_op(seg[i]):
+                return False
+        return len(seg) <= 64
+
+    def is_cat_heredoc(seg):
+        return len(seg) == 2 and not seg[0][3] and word(seg[0]) == "cat" and heredoc_op(seg[1])
+
+    for li, layer in enumerate(layers):
+        for seg in _segments_of(layer):
+            if li == 0:
+                if not is_writer(seg):
+                    return cmd
+            elif not is_cat_heredoc(seg):
+                return cmd
+    # Every operator a body could hang off is a quoted-delimiter heredoc (checked above),
+    # so every body is plain text.
+    blank = [(a, b) for a, b, _ in bodies]
+    quoted = sorted(r for r in rereads if r[2] in ("'", '"'))
+    starts = [r[0] for r in quoted]
+    for seg in _segments_of(layers[0]):
+        for i, t in enumerate(seg[:64]):
+            w = cmd[t[1]:min(t[2], t[1] + 64)]
+            if w.split("=", 1)[0] in _MSG_FLAGS and "=" in w:
+                span = (t[1] + len(w.split("=", 1)[0]) + 1, t[2])
+            elif i > 0 and cmd[seg[i - 1][1]:seg[i - 1][2]] in _MSG_FLAGS:
+                span = (t[1], t[2])
+            else:
+                continue
+            for a, b, _ in quoted[bisect.bisect_left(starts, span[0]):bisect.bisect_left(starts, span[1])]:
+                if b <= span[1] and "`" not in cmd[a:b] and "$(" not in cmd[a:b]:
+                    blank.append((a, b))
+    if not blank:
+        return cmd
+    chars = list(cmd)
+    for a, b in blank:
+        for i in range(a, min(b, len(chars))):
+            if chars[i] not in "\n'\"":
+                chars[i] = "_"
+    return "".join(chars)
+
+
 def command_is_read_only(cmd):
     """True if EVERY segment of the command is read-only and nothing executes
     via substitution. Replaces the old single-segment check, which lost the
@@ -1041,6 +1241,78 @@ def ask(reason):
         }
     }))
     sys.exit(0)
+
+
+def _carries_override(seg):
+    """True when the segment's leading assignments include the override token."""
+    try:
+        words = shlex.split(seg)
+    except ValueError:
+        return False
+    for w in words:
+        if not re.match(r"[A-Za-z_][A-Za-z0-9_]*=", w):
+            return False
+        if w == OVERRIDE_TOKEN:
+            return True
+    return False
+
+
+def _segment_needs_confirming(seg):
+    """True when one segment, on its own, is something the guard would stop: wildcard
+    staging, or a hit for any destructive matcher. A segment the matchers cannot read
+    counts as needing it."""
+    try:
+        if INDISCRIMINATE_STAGING.search(_mask_quotes(seg)):
+            return True
+        if _segment_is_read_only(seg) and not _text_tool_executes(seg):
+            return False
+        pats = list(DESTRUCTIVE) + list(VENDOR_CLI_DESTRUCTIVE)
+        if any(re.search(pat, seg, re.IGNORECASE) for pat, _ in pats):
+            return True
+        if _rm_flag_hits(seg):
+            return True
+        alias_cmds = []
+        if _git_hits(seg + "\n" + "\n".join(_git_invocations(seg, shell_out=alias_cmds))):
+            return True
+        return any(_rm_flag_hits(sc) or any(re.search(pat, sc, re.IGNORECASE) for pat, _ in DESTRUCTIVE)
+                   for sc in alias_cmds)
+    except Exception:  # noqa: BLE001 - unreadable: treat as needing confirmation
+        return True
+
+
+def override_asserted(cmd):
+    """True when the override token confirms every part of the command that needs it.
+
+    The token counts only as a leading assignment of the segment it confirms, as the shell
+    reads it: `CONFIRMED_DESTRUCTIVE=1 rm -rf x`, also after `cd d &&`. It confirms THAT
+    segment only. Every other segment (and every $( ) / backtick command inside one) must
+    need no confirmation of its own, so `rm -rf x; CONFIRMED_DESTRUCTIVE=1 true` asks
+    (review: one token used to unlock the whole command). The token in a comment, a quoted
+    string or an echo asserts nothing (it used to pass on a plain substring match). A
+    command the parser cannot read asserts nothing either."""
+    if OVERRIDE_TOKEN not in cmd:
+        return False
+    try:
+        segments = _plain_segments(cmd)
+    except Exception:  # noqa: BLE001 - unreadable: no override, the matchers still run
+        return False
+    confirmed = False
+    for seg in segments:
+        if _carries_override(seg):
+            confirmed = True
+        elif _segment_needs_confirming(seg):
+            return False
+    # A heredoc body that can run commands is not what the token leads
+    # (`CONFIRMED_DESTRUCTIVE=1 cat > x <<EOF` with `$(rm -rf y)` inside).
+    try:
+        _, rereads = _shell_parse(cmd)
+    except Exception:  # noqa: BLE001
+        return False
+    for a, b, kind in rereads:
+        body = cmd[a:b]
+        if kind == "<<" and any(c in body for c in "$`") and _segment_needs_confirming(body):
+            return False
+    return confirmed
 
 
 def first_word(cmd):
@@ -1263,10 +1535,12 @@ def main():
     tool = payload.get("tool_name") or ""
 
     # ---- non-Bash: destructive MCP tools, matched on tool name -------------
-    if tool != "Bash":
+    if tool not in SHELL_TOOLS:
         # Ignored with a root-owned policy dir (GOVERNANCE_POLICY_DIR set): the agent
-        # could set it, and the shipped workspace has no override (bp-guard-run).
-        if os.environ.get(ENV_OVERRIDE) and os.environ.get("GOVERNANCE_POLICY_DIR") is None:
+        # could set it, and the shipped workspace has no override (bp-guard-run). Ignored
+        # on the plugin-armed copy too (PLUGIN_ARMED).
+        if os.environ.get(ENV_OVERRIDE) and os.environ.get("GOVERNANCE_POLICY_DIR") is None \
+                and not PLUGIN_ARMED:
             fail_open()  # operator confirmed for this session
         low = tool.lower()
         tool_input = payload.get("tool_input") or {}
@@ -1293,7 +1567,11 @@ def main():
                     "destroyed, HOW MUCH, and whether any recovery path exists.\n"
                     "Then ASK, and WAIT for an answer. A description ('it's a "
                     "copy', 'that's stale') is not authorization.\n\n"
-                    f"Once confirmed, re-run with {ENV_OVERRIDE}=1 exported."
+                    + ("Once confirmed, the operator runs it, or switches this guard "
+                       "off for the moment (\"destructive_action_guard\": false in "
+                       "~/.claude/governance/guards.json) and back on afterwards."
+                       if PLUGIN_ARMED else
+                       f"Once confirmed, re-run with {ENV_OVERRIDE}=1 exported.")
                 )
         fail_open()
 
@@ -1301,7 +1579,7 @@ def main():
     if not cmd or not cmd.strip():
         fail_open()
 
-    if OVERRIDE_TOKEN in cmd:
+    if override_asserted(cmd):
         fail_open()  # operator confirmed; assistant asserted it explicitly
 
     # Read-only exemption, per-SEGMENT (not just the first segment). Every
@@ -1345,6 +1623,12 @@ def main():
             f"If the operator has already confirmed, re-run with {OVERRIDE_TOKEN} in the "
             "command."
         )
+
+    shown = cmd
+    try:
+        cmd = _inert_view(cmd)
+    except Exception:  # noqa: BLE001 - unreadable: the matchers read the whole text
+        cmd = shown
 
     if command_is_read_only(cmd):
         fail_open()
@@ -1402,7 +1686,7 @@ def main():
         f"Detected: {'; '.join(hits)}\n"
         f"Scope:    {scope}\n"
         f"{bulk}"
-        f"\nCommand:  {cmd.strip()[:400]}\n\n"
+        f"\nCommand:  {shown.strip()[:400]}\n\n"
         "STOP. Do not retry, do not reword, do not route around this. Tell the\n"
         "operator, in plain language, BEFORE asking to proceed:\n"
         "  1. WHAT will be destroyed (paths, repos, refs, remote objects) and HOW MUCH\n"

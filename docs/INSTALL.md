@@ -50,11 +50,16 @@ then `claude plugin install governance@governance`. That install id has its own 
 (`~/.claude/plugins/data/governance-governance/`), so its audit trail is separate from
 `governance@bulletproof`'s.
 
-The hooks self-register through `hooks/hooks.json`. **By default only two
-`PreToolUse` hooks are armed** — the external-communication / data-classification
-approval gate (`approval_gate_hook.py`) and the trust-broker pre-tool check
-(`pre_tool_check_wrapper.sh`). The other hooks ship on disk but are deliberately not
-registered: arming them all at once once blocked every tool call. See
+The hooks self-register through `hooks/hooks.json`. **Armed by default:** the
+external-communication / data-classification approval gate (`approval_gate_hook.py`),
+the trust-broker pre-tool check (`pre_tool_check_wrapper.sh`), and four guards run
+through `hooks/guard_run.sh` — destructive actions, secrets in command output,
+credentials written to files or memory, and a session signalling itself. The guards need
+only a Python 3.9+ and pass when none is found; each has its own off switch in
+`~/.claude/governance/guards.json`
+([CONFIGURATION.md](CONFIGURATION.md#guards-armed-on-install)). The other hooks ship on
+disk but are deliberately not registered: arming them all at once once blocked every
+tool call. See
 [HOW-TO-USE.md](HOW-TO-USE.md#arming-more-hooks) to arm them one at a time, and
 [CONFIGURATION.md](CONFIGURATION.md) for every setting.
 

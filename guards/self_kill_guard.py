@@ -81,16 +81,91 @@ def segments(cmd):
     return re.split(r'(?:\|\||&&|[;|&\n()])', cmd)
 
 
+# Wrappers that run the command after them: (name, options that take a value). `timeout`
+# also takes its duration as the first plain word.
+_WRAPPERS = {
+    "sudo": ("-u", "-g", "-C", "-D", "-h", "-p", "-U"),
+    "command": (), "builtin": (), "exec": ("-a",), "env": ("-u", "-C", "-S"),
+    "nohup": (), "time": (), "nice": ("-n",), "timeout": ("-s", "-k", "--signal", "--kill-after"),
+    "xargs": ("-I", "-L", "-n", "-P", "-s", "-d", "-E", "-a", "-J", "-R"),
+}
+
+# A PID list produced by pgrep/pidof and handed to kill: `kill $(pgrep -x claude)`,
+# `pgrep claude | xargs kill`. The pgrep pattern is then the real target. Only these
+# calls count: a pgrep on its own (`pgrep -x claude; kill 123`) signals nothing. Read with
+# a linear scan, not a backtracking regex (a padded command must not outlast the hook's
+# timeout, which lets the call through).
+_PGREP_VALUE_OPTS = ("-u", "-U", "-g", "-G", "-P", "-s", "-t", "-F", "-o")
+_FEED_TOKEN = re.compile(r"\$\(|`|\)|\|\|?|[^\s$`)|]+|\$")
+
+
+def _unq(word):
+    return word.strip("'\"")
+
+
+def _fed_pgrep_patterns(cmd):
+    pats = []
+    for seg in re.split(r"[;&\n]", cmd):
+        if "kill" not in seg or ("pgrep" not in seg and "pidof" not in seg):
+            continue
+        toks = _FEED_TOKEN.findall(seg)
+        for i, t in enumerate(toks):
+            if os.path.basename(_unq(t)) not in ("pgrep", "pidof"):
+                continue
+            j, words = i + 1, []
+            while j < len(toks) and toks[j] not in ("$(", "`", ")", "|", "||"):
+                words.append(toks[j])
+                j += 1
+            in_subst = i > 0 and toks[i - 1] in ("$(", "`") and \
+                any(os.path.basename(_unq(x)) == "kill" for x in toks[:i - 1])
+            to_xargs = j < len(toks) and toks[j] == "|" and \
+                any(os.path.basename(_unq(x)) == "xargs" for x in toks[j + 1:]) and \
+                any(os.path.basename(_unq(x)) == "kill" for x in toks[j + 1:])
+            if not (in_subst or to_xargs):
+                continue
+            k = 0
+            while k < len(words):
+                if words[k] in _PGREP_VALUE_OPTS:
+                    k += 2
+                    continue
+                if not words[k].startswith("-"):
+                    pats.append(_unq(words[k]))
+                k += 1
+    return pats
+
+
 def signal_calls(cmd):
-    """Yield (tool, [args]) for each kill/pkill/killall at a command position."""
+    """Yield (tool, [args]) for each kill/pkill/killall at a command position, after any
+    wrapper that runs it (sudo, env, exec, timeout, nice, nohup, xargs, ...), plus
+    pgrep/pidof calls whose PIDs are fed to kill (reported as "pgrep")."""
+    fed = _fed_pgrep_patterns(cmd)
+    if fed:
+        yield "pgrep", fed
     for seg in segments(cmd):
         toks = seg.strip().split()
         if not toks:
             continue
-        # skip leading env assignments and sudo
         i = 0
-        while i < len(toks) and (re.match(r'^\w+=', toks[i]) or toks[i] in ("sudo", "command", "builtin")):
+        while i < len(toks):
+            t = toks[i]
+            base = os.path.basename(t)
+            if re.match(r'^\w+=', t):
+                i += 1
+                continue
+            if base not in _WRAPPERS:
+                break
+            takes_value = _WRAPPERS[base]
             i += 1
+            while i < len(toks) and toks[i].startswith("-") and toks[i] != "-":
+                opt = toks[i]
+                i += 1
+                if opt in takes_value and i < len(toks):
+                    i += 1
+            if base == "timeout" and i < len(toks):
+                i += 1  # the duration
+            if base == "env":
+                while i < len(toks) and re.match(r'^\w+=', toks[i]):
+                    i += 1
         if i >= len(toks):
             continue
         tool = os.path.basename(toks[i])
@@ -103,11 +178,12 @@ def main():
         data = json.load(sys.stdin)
     except Exception:
         sys.exit(0)
-    if data.get("tool_name") != "Bash":
+    # A Bash matcher also receives Monitor commands (Claude Code hooks docs).
+    if data.get("tool_name") not in ("Bash", "Monitor"):
         sys.exit(0)
     cmd = (data.get("tool_input") or {}).get("command") or ""
 
-    if not re.search(r'(?:^|[\s;&|(`$])(?:kill|pkill|killall)\b', cmd):
+    if not re.search(r'(?:^|[\s;&|(`$/])(?:kill|pkill|killall)\b', cmd):
         sys.exit(0)
 
     # Past this point the command DOES contain a signalling verb, so a silent
@@ -152,10 +228,16 @@ def analyse(cmd, chain):
             if sig == "0":
                 continue
         else:
-            targets = [a for a in args if not a.startswith("-")]
+            targets = [a.strip("'\"") for a in args if not a.startswith("-")]
 
         if tool == "kill":
             for t in targets:
+                # $PPID in the command is the parent of the Bash tool's shell: this session
+                # (or the wrapper that started the shell, which is in our ancestry too).
+                if re.fullmatch(r'-?(?:\$PPID|\$\{PPID\}|"\$PPID"|"\$\{PPID\}")', t):
+                    hits.append("`$PPID` is the parent of the shell running this command: "
+                                "this session's own process")
+                    continue
                 if re.match(r'^-?\d+$', t):
                     n = int(t)
                     if n == -1:
@@ -169,7 +251,8 @@ def analyse(cmd, chain):
                         label = "this session's own process" if n == os.getppid() else "an ancestor of this session"
                         hits.append(f"PID {n} is {label} ({who[:60] or 'unknown'})")
         else:
-            # pkill / killall: does the pattern match anything in our ancestry?
+            # pkill / killall, or a pgrep/pidof whose PIDs go to kill: does the pattern
+            # match anything in our ancestry?
             #
             # Match against argv[0] only (path + basename), NOT the whole argv.
             # Transient shells in our ancestry carry the *user's own command
@@ -183,6 +266,8 @@ def analyse(cmd, chain):
             # argv is its own flags, never a carried-in payload.
             for pat in targets:
                 for pid, ccmd in chain:
+                    if pid == os.getpid():
+                        continue  # this guard's own short-lived process is not the session
                     argv0 = ccmd.split()[0] if ccmd else ""
                     base = os.path.basename(argv0)
                     hay = [argv0, base]

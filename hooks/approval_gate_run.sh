@@ -27,6 +27,10 @@
 #   unless hardened mode is installed (docs/HARDENED-MODE.md). This closes the environment
 #   variable route; it does not make a same-UID agent unable to edit the plugin.
 
+# The /usr/bin/python3 stub runs `$DEVELOPER_DIR/usr/bin/xcrun`; drop the loader and macOS
+# toolchain selectors so a project settings `env` block cannot pick the interpreter.
+unset DEVELOPER_DIR SDKROOT TOOLCHAINS LD_PRELOAD LD_AUDIT LD_LIBRARY_PATH GCONV_PATH
+
 HOOK="${1:-}"
 INPUT="$(/bin/cat)"
 

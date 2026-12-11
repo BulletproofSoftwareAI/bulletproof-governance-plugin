@@ -39,11 +39,12 @@ Claude Code plugin with pre/post-tool hooks.
 - **Change-impact gate** — risky changes (keys, ssh, hooks/settings, launchd/systemd,
   cron, firewall, destructive docker...) are denied until a ledger entry records what
   depends on the target. ([change_impact/docs/spec.md](change_impact/docs/spec.md))
-- **Opt-in guards** — destructive-action, credential-write, secret-output redaction,
-  self-kill, estate-constraint, dead-end and open-ended-question gates, and (since 0.3.8)
-  the install gate, which you register one at a time. Since 0.3.11 the secret-output guard
-  also wraps and redacts reads of a container's `/secrets` mount, and fails closed when its
-  redactor is missing. ([guards/README.md](guards/README.md))
+- **Guards** — four are armed on install, each with its own off switch: destructive-action,
+  secret-output redaction, credential-write and self-kill. The estate-constraint, dead-end
+  and open-ended-question gates and (since 0.3.8) the install gate stay opt-in: you register
+  them one at a time. Since 0.3.11 the secret-output guard also wraps and redacts reads of a
+  container's `/secrets` mount, and fails closed when its redactor is missing.
+  ([guards/README.md](guards/README.md))
 
 ### Two tiers
 
@@ -52,12 +53,26 @@ Claude Code plugin with pre/post-tool hooks.
 | **Plugin** (default) | Commands, libraries, the hooks in `hooks/hooks.json` | `claude plugin install` — no root |
 | **Hardened mode** (optional, macOS) | Gates run root-owned from managed settings through a verifying launcher, so the governed session cannot edit or disable them | Per-host sudo installers today; a generic installer is **proposed** in [docs/HARDENED-MODE.md](docs/HARDENED-MODE.md) |
 
-**Armed by default:** only the approval gate and the trust-broker pre-tool check. The
-pre-tool check needs an interpreter with PyYAML (it tries `GOVERNANCE_PYTHON`, the
-governance venv, the `python3` on your PATH, then `/usr/bin/python3`); with none it
-says once per session that it is not evaluating and lets tool calls through. The
-other hooks ship on disk but are not registered — arming every hook at once once
-blocked all tool calls. See [Arming more hooks](docs/HOW-TO-USE.md#arming-more-hooks).
+**Armed by default:** the approval gate, the trust-broker pre-tool check, and four guards
+that protect a new install from the start:
+
+| Guard | Runs on | What it stops |
+|---|---|---|
+| destructive-action | every tool | irreversible actions (recursive deletes outside temp dirs, force pushes, `git reset --hard`, `DROP DATABASE`, `git add .`, destructive cloud CLIs and MCP tools) until you confirm |
+| secret-output | `Bash`, `Monitor` | secrets printed by a command: the command is rewritten so its output passes through the redactor |
+| credential-write | `Write`, `Edit`, `MultiEdit`, `NotebookEdit`, `memory_store` | a real-looking credential value written into a file or a memory |
+| self-kill | `Bash` | `kill`/`pkill` aimed at the Claude Code session itself or its parents |
+
+Each guard has its own off switch, a key in `~/.claude/governance/guards.json`, for
+example `{"destructive_action_guard": false}` ([CONFIGURATION.md](docs/CONFIGURATION.md#guards-armed-on-install)).
+The guards need only a Python 3.9+ (stock `/usr/bin/python3` is enough); with none they
+pass. They never approve a call on your behalf, so Claude Code's own permission prompts
+are unchanged. The pre-tool check needs an interpreter with PyYAML (it tries
+`GOVERNANCE_PYTHON`, the governance venv, the `python3` on your PATH, then
+`/usr/bin/python3`); with none it says once per session that it is not evaluating and
+lets tool calls through. The other hooks ship on disk but are not registered — arming
+every hook at once once blocked all tool calls. See
+[Arming more hooks](docs/HOW-TO-USE.md#arming-more-hooks).
 
 ## Install (as a Claude Code plugin)
 
@@ -217,7 +232,10 @@ published on 2026-11-28 (tag `v1.0.0`, commit `b3fc93e`). What that release reco
   plugin's `hooks/hooks.json`: destructive-action, credential-write, secret-output and the
   install gate. Each runs from a root-owned copy through the suite's launcher
   (`images/workspace/rootfs/etc/claude-code/managed-settings.json`,
-  `images/workspace/rootfs/opt/bp/libexec/bp-guard-run`).
+  `images/workspace/rootfs/opt/bp/libexec/bp-guard-run`). Since this plugin arms
+  destructive-action, credential-write and secret-output itself, those three also run from
+  the plugin there unless an administrator's `guards.json` beside the plugin's guards
+  switches the plugin's copies off (docs/CONFIGURATION.md, "Guards armed on install").
 
 ## Security
 
