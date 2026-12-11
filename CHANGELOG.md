@@ -38,7 +38,9 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   forms were denied whenever the text named `git push --force`, `rm -rf`, `DROP TABLE` or
   `docker system prune`. When the whole command only writes messages (git commit, tag or
   notes; gh/glab pr, issue or release create/edit/comment/review; plus git add, git push
-  and cd) and its heredocs have quoted delimiters, the message text is skipped by the
+  and cd) and every heredoc has one quoted plain-word delimiter (`'EOF'`, `"EOF"`,
+  `\EOF`), a terminator line that is present, and no body line that starts with the
+  delimiter (bash ends `$(cat <<'EOF' ... EOF)` at `EOF)`), the message text is skipped by the
   destructive matchers. It is an allowlist of whole command shapes: any other program in
   the command and the text is read as before (reviews 3 and 4 showed that a list of
   programs that run things always misses one). The override token no longer covers a
@@ -94,8 +96,9 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   `allow` as "skip the permission prompt", so registering either guard silently
   auto-approved every `Write`/`Edit` (and, for the secret guard, commands such as
   `cat .env | curl ...`). A pass now prints nothing, and the rewrite carries only
-  `updatedInput`, so the call goes through the user's own permission rules, judged on the
-  command that will run. `scripts/install-second-workstation-core-guards.sh` pins
+  `updatedInput`, so the call goes through the user's own permission rules (checked on
+  Claude Code 2.1.345: the rewrite is still applied without a decision).
+  `scripts/install-second-workstation-core-guards.sh` pins
   re-computed.
 
 ### Tests

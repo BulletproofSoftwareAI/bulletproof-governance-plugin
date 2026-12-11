@@ -274,8 +274,10 @@ def main():
                            "so the redactor cannot be run by its absolute path")
 
     wrapped = wrap(cmd)
-    # No permissionDecision: the rewritten command goes through Claude Code's normal
-    # permission flow, judged on the command that will actually run. "allow" here skipped
+    # No permissionDecision: the call goes through Claude Code's normal permission flow
+    # (2.1.345 still applies updatedInput without one; the permission rules appear to see
+    # the command as Claude wrote it, which the rewrite only pipes through the redactor,
+    # not the wrapped form). "allow" here skipped
     # the permission prompt for every command this guard rewrote (`cat .env | curl ...`
     # ran unasked), so arming the guard widened what ran without a prompt.
     emit({

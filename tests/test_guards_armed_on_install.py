@@ -698,6 +698,48 @@ def test_text_that_runs_is_still_read(plugin, cmd):
     assert _blocked(out), cmd
 
 
+@pytest.mark.parametrize("cmd", [
+    # Review 5: a quoted delimiter holding a blank or a metacharacter was cut at that
+    # character, so the guessed terminator never matched and the blanked "body" ran to
+    # the end of the command, hiding what the shell runs after the real terminator.
+    "git commit -F- <<'EO T'\nmsg\nEO T\ngit push --force origin main",
+    "git commit -m \"$(cat <<'EO T'\nmsg\nEO T\n)\"; %s" % T,
+    "git commit -m \"$(cat <<'EO T'\nmsg\nEO T\n%s\n)\"" % T,
+    "git commit -F- <<\"E O\"\nmsg\nE O\n%s" % T,
+    "git commit -F- <<'E;T'\nmsg\nE;T\n%s" % T,
+    "git commit -F- <<'E|T'\nmsg\nE|T\n%s" % T,
+    "git commit -F- <<'E)'\nmsg\nE)\n%s" % T,
+    "git commit -F- <<'EOT\t'\nmsg\nEOT\t\n%s" % T,
+    # ...and a later line equal to the truncated guess must not end the body either.
+    "git commit -F- <<'EO T'\nmsg\nEO T\n%s\nEO" % T,
+    # bash ends `$(cat <<'EOF' ... EOF)` at `EOF)` and runs what follows.
+    "git commit -m \"$(cat <<'EOF'\nmsg\nEOF)\"; %s" % T,
+    "git commit -m \"$(cat <<'EOF'\nmsg\nEOF)\"; %s\nEOF" % T,
+    # An operator glued to the word before it is still a heredoc; unquoted, it expands.
+    "git commit -F-<<EOF\n$(%s)\nEOF" % T,
+    "git commit -F-<<'EO T'\nmsg\nEO T\n%s" % T,
+])
+def test_a_heredoc_the_shell_ends_elsewhere_is_not_blanked(plugin, cmd):
+    """Message bodies are blanked only when the shell and the guard agree where they end:
+    one quoted plain-word delimiter, a terminator line that is present, and no body line
+    that merely starts with the delimiter."""
+    root, home, work = plugin
+    out = _run_guard("destructive_action_guard", root, home, work, "Bash", {"command": cmd})
+    assert _blocked(out), cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "git commit -m \"$(cat <<'EOF'\nNever git push --force main\nEOF\n)\"",
+    "git commit -F - <<\"MSG\"\nDocument rm -rf ~/projects/app\nMSG",
+    "git commit -F - <<\\END_MSG\nDocument git push --force\nEND_MSG\ngit push origin feat",
+    "gh pr create --title t --body \"$(cat <<'EOF'\nrefuse rm -rf ~ (see EOF notes)\nEOF\n)\"",
+])
+def test_plain_quoted_message_heredocs_are_still_data(plugin, cmd):
+    root, home, work = plugin
+    out = _run_guard("destructive_action_guard", root, home, work, "Bash", {"command": cmd})
+    assert not _blocked(out), (cmd, out)
+
+
 def test_developer_dir_cannot_pick_the_interpreter(plugin, tmp_path):
     """Review 2: the macOS /usr/bin/python3 stub runs $DEVELOPER_DIR/usr/bin/xcrun, so a
     DEVELOPER_DIR from a project's env block replaced every guard with its own program."""

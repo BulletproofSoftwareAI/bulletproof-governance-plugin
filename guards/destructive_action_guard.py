@@ -430,7 +430,32 @@ def _unquote(text):
     return _UNQUOTE_RE.sub(lambda m: m.group(1) or "", text)
 
 
-def _shell_parse(s):
+def _heredoc_word_end(s, j):
+    """End of the heredoc delimiter WORD starting at `j`: a shell word, so a quoted part
+    runs to its closing quote even across blanks and ; | & < > ( ) (`<<'EO T'` is the
+    delimiter `EO T`, not `EO`). An unclosed quote runs to the end."""
+    n = len(s)
+    k = j
+    while k < n:
+        c = s[k]
+        if c == "\\":
+            k += 2
+        elif c == "'":
+            e = s.find("'", k + 1)
+            k = n if e < 0 else e + 1
+        elif c == '"':
+            k += 1
+            while k < n and s[k] != '"':
+                k += 2 if s[k] == "\\" else 1
+            k += 1
+        elif _HEREDOC_END.match(c):
+            break
+        else:
+            k += 1
+    return min(k, n)
+
+
+def _shell_parse(s, heredocs=None):
     """Read `s` as the shell does, in one pass and without recursion.
 
     Returns (layers, rereads). `layers` has one token list per COMMAND context (the top
@@ -443,14 +468,19 @@ def _shell_parse(s):
     $( ), ${ } and backticks; $'...' reads \\-escapes. A # at the start of a word starts
     a comment that runs to the end of the line. A heredoc body is not read as part of
     the command it follows. In `2>&1`, `>&2` and `&>f` the & is a redirection, not a
-    separator. A backslash-newline and $IFS are blanks."""
+    separator. A backslash-newline and $IFS are blanks.
+
+    When `heredocs` is a list, one (body_start, body_end, delimiter, raw_word, found)
+    entry is appended per heredoc body: `raw_word` is the delimiter as written (quotes
+    kept) and `found` is False when no terminator line was found (the body runs to the
+    end)."""
     layers = [[]]
     rereads = []
     # A frame is [kind, layer, word_start, nested, start]. Command frames: kind "top",
     # ")", "}" or "`" (the closer); quote frames: "'", '"' or "$'".
     stack = [["top", 0, None, False, 0]]
     cmd_frames = [0]                 # indexes into `stack` of the command frames
-    pending = []                     # heredocs waiting for the next newline: (delim, dash)
+    pending = []                     # heredocs waiting for the next newline: (delim, dash, raw)
     i, n = 0, len(s)
 
     def cmd():
@@ -497,11 +527,13 @@ def _shell_parse(s):
     def heredoc_bodies(at):
         # `at` is the newline that ends the line holding the << operators.
         pos = at + 1
-        for delim, dash in pending:
+        for delim, dash, raw in pending:
             m = re.compile(r"(?m)^" + ("\t*" if dash else "") + re.escape(delim) + r"$") \
                 .search(s, pos)
             end = m.start() if m else n
             rereads.append((pos, end, "<<"))
+            if heredocs is not None:
+                heredocs.append((pos, end, delim, raw, m is not None))
             pos = m.end() if m else n
         del pending[:]
         return pos
@@ -605,10 +637,10 @@ def _shell_parse(s):
             j += dash
             while j < n and s[j] in _SHELL_BLANK:
                 j += 1
-            m = _HEREDOC_END.search(s, j)
-            delim = _unquote(s[j:m.start() if m else n])
+            raw = s[j:_heredoc_word_end(s, j)]
+            delim = _unquote(raw)
             if delim:
-                pending.append((delim, dash))
+                pending.append((delim, dash, raw))
             word_here(i)
             i += 2
         else:
@@ -1017,6 +1049,8 @@ _MSG_GLAB = {("mr", "create"), ("mr", "update"), ("mr", "note"), ("issue", "crea
 _MSG_FLAGS = {"-m", "--message", "-b", "--body", "-t", "--title", "-n", "--notes"}
 _INERT_MAX_LAYERS = 64
 _INERT_MAX_HEREDOCS = 16
+#: The only heredoc delimiters whose body may be blanked: one quoted plain word.
+_INERT_DELIM = re.compile(r"""(?:'\w+'|"\w+"|\\\w+)\Z""")
 
 
 def _segments_of(layer):
@@ -1036,10 +1070,20 @@ def _inert_view(cmd):
     """`cmd` with message text blanked (see _MSG_GIT_SUBS above) when, and only when, the
     whole command is message writing. Blanked characters become `_`; newlines and quote
     characters are kept, so the structure the matchers read is unchanged."""
-    layers, rereads = _shell_parse(cmd)
+    heredocs = []
+    layers, rereads = _shell_parse(cmd, heredocs)
     bodies = [r for r in rereads if r[2] == "<<"]
     if len(layers) > _INERT_MAX_LAYERS or len(bodies) > _INERT_MAX_HEREDOCS:
         return cmd
+    # Blanking decides what is NOT read, so every body must be one whose extent the shell
+    # and this parser agree on (review 5): a plain quoted delimiter word, a terminator
+    # line that was found, and no body line that merely starts with the delimiter (bash
+    # ends `$(cat <<'EOF' ... EOF)` at `EOF)` and runs what follows it).
+    for start, end, delim, raw, found in heredocs:
+        if not found or not _INERT_DELIM.match(raw):
+            return cmd
+        if any(line.lstrip(" \t").startswith(delim) for line in cmd[start:end].split("\n")):
+            return cmd
 
     def word(tok, cap=256):
         return _unquote(cmd[tok[1]:min(tok[2], tok[1] + cap)])
