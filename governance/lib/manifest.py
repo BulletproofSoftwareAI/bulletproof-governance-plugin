@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-import yaml
+from governance.lib import yamlcompat as yaml  # PyYAML when present, else the stdlib subset parser
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -134,7 +134,9 @@ def load_static_manifest(agent_id: str) -> Optional[dict]:
             return None
         try:
             manifest = yaml.safe_load(r.text)
-        except Exception:
+        except Exception as e:
+            paths.config_problem("manifests/%s.yaml" % agent_id, "does not parse (%s: %s)"
+                                 % (type(e).__name__, e), "using the restrictive default")
             return None
         if not isinstance(manifest, dict):
             return None
@@ -150,7 +152,9 @@ def load_static_manifest(agent_id: str) -> Optional[dict]:
             return None
         manifest["manifest_hash"] = _hash_manifest(manifest)
         return manifest
-    except Exception:
+    except Exception as e:
+        paths.config_problem("manifests/%s.yaml" % agent_id, "does not parse (%s: %s)"
+                             % (type(e).__name__, e), "using the restrictive default")
         return None
 
 

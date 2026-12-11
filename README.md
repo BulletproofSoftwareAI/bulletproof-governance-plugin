@@ -5,7 +5,7 @@
 ![bulletproof-governance-plugin — overview](docs/media/infographic.png)
 
 `bulletproof-governance-plugin` adds a governance layer to Claude Code — agent identity
-manifests, a trust broker, an audit bus that only appends (by convention), a policy engine, and a memory
+manifests, a trust broker, a hash-chained append-only audit bus, a policy engine, and a memory
 governor that classifies and guards what gets written to memory. It installs as a
 Claude Code plugin with pre/post-tool hooks.
 
@@ -19,8 +19,12 @@ Claude Code plugin with pre/post-tool hooks.
 - **Identity manifests** — every agent has a declared manifest (kept in the data directory's `manifests/`)
   defining its capabilities and permissions.
 - **Trust broker** — validates agent identity and brokers cross-agent trust.
-- **Audit bus** — audit log of governance-relevant events; the bus only appends
-  (`INSERT OR IGNORE`), but there is no trigger or hash chain to make it tamper-evident.
+- **Audit bus** — audit log of governance-relevant events and session steps (prompt, tool
+  call, tool result, decision, refusal, gate verdict), each with its session id, tool-use
+  id and timestamp. Every row is hash-chained (bp-chain v1) and checkpointed; append-only
+  triggers refuse edits, and `scripts/governance-audit verify` names the first broken link.
+  `governance-audit export --session <id> --format jsonl|md` exports one session. See
+  [commands/governance-audit.md](commands/governance-audit.md).
 - **Policy engine** — evaluates tool calls against policy (host allowlists, data
   classification, approval gates).
 - **Memory governor** — classifies content (public/internal/…) and enforces rules
@@ -53,9 +57,10 @@ Claude Code plugin with pre/post-tool hooks.
 | **Hardened mode** (optional, macOS) | Gates run root-owned from managed settings through a verifying launcher, so the governed session cannot edit or disable them | Per-host sudo installers today; a generic installer is **proposed** in [docs/HARDENED-MODE.md](docs/HARDENED-MODE.md) |
 
 **Armed by default:** only the approval gate and the trust-broker pre-tool check. The
-pre-tool check needs an interpreter with PyYAML (it tries `GOVERNANCE_PYTHON`, the
-governance venv, the `python3` on your PATH, then `/usr/bin/python3`); with none it
-says once per session that it is not evaluating and lets tool calls through. The
+pre-tool check needs a Python 3.9+ (standard library only; PyYAML is optional). It tries
+`GOVERNANCE_PYTHON`, the governance venv, the `python3` on your PATH, then
+`/usr/bin/python3`; with none it says once per session that it is not evaluating and lets
+tool calls through. The
 other hooks ship on disk but are not registered — arming every hook at once once
 blocked all tool calls. See [Arming more hooks](docs/HOW-TO-USE.md#arming-more-hooks).
 
@@ -90,7 +95,7 @@ Bulletproof product: [PORTS.md](https://github.com/BulletproofSoftwareAI/bulletp
 The hooks self-register via `hooks/hooks.json`. Point `GOVERNANCE_PYTHON` at a Python
 3.11+ that has `requirements.txt` installed if the `python3` on your PATH does not
 (the pre-tool check wrapper tries the interpreters listed above and uses the first that
-can import PyYAML). The approval gate does not read `GOVERNANCE_PYTHON`: its launcher,
+is a usable Python 3.9+). The approval gate does not read `GOVERNANCE_PYTHON`: its launcher,
 `hooks/approval_gate_run.sh`, runs a system Python 3.9+ from a fixed list
 (`/usr/bin/python3` first) in isolated mode, needs only the standard library, and denies
 an outbound call if the gate cannot run.

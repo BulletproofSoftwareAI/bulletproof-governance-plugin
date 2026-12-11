@@ -27,6 +27,27 @@ sys.path.insert(0, str(PLUGIN_ROOT))
 DELEGATION_TOOLS = ("Task", "Agent")
 
 
+def _finish(output: dict, manifest, tool_name: str, action: str, reason: str = "") -> None:
+    """Print the hook's answer, after recording it on the audit chain as a decision (the
+    call goes through) or a refusal (it is blocked), keyed by the call's tool_use_id.
+    Recording never changes the answer; a failure to record is logged loudly."""
+    try:
+        if manifest is not None:
+            from governance.lib.audit_bus import EventType
+            from governance.lib.singletons import get_audit_bus
+            bus = get_audit_bus()
+            blocked = output.get("decision") == "block"
+            bus.emit(EventType.REFUSAL if blocked else EventType.DECISION, manifest,
+                     outcome="deny" if blocked else "allow", tool_name=tool_name,
+                     detail={"hook": "pre_tool_check", "action": action,
+                             "reason": reason[:1024]})
+            bus.flush()
+    except Exception as exc:  # noqa: BLE001 - recording must not change the decision
+        print("governance: pre_tool_check verdict not audited (%s: %s)"
+              % (type(exc).__name__, exc), file=sys.stderr)
+    print(json.dumps(output))
+
+
 def main():
     try:
         raw = sys.stdin.read()
@@ -80,6 +101,12 @@ def main():
         manifest["agent_id"] = agent_id
         if session_id:
             manifest["audit_session_id"] = session_id
+        # Every row this call emits (policy checks, denials, the final verdict) carries
+        # the call's tool_use_id, and the build it belongs to is resolved from its cwd.
+        if isinstance(input_data.get("tool_use_id"), str):
+            manifest["tool_use_id"] = input_data["tool_use_id"]
+        if isinstance(input_data.get("cwd"), str):
+            manifest["cwd"] = input_data["cwd"]
 
         # Trust broker for delegation events
         # Claude Code renamed the subagent tool from Task to Agent; state/tool-tiers.yaml
@@ -96,11 +123,11 @@ def main():
                         "deny_reason": "unresolvable_target",
                         "tool_input_keys": list(tool_input.keys()),
                     })
-                print(json.dumps({
+                _finish({
                     "decision": "block",
                     "reason": ("[Governance] Cannot resolve delegation "
                                "target — no subagent_type field"),
-                }))
+                }, manifest, tool_name, "trust_deny", "unresolvable_target")
                 return
 
             task_description = tool_input.get("prompt", "")
@@ -109,16 +136,16 @@ def main():
                 manifest, target_agent_id, task_description)
 
             if trust_decision.action == "deny":
-                print(json.dumps({
+                _finish({
                     "decision": "block",
                     "reason": f"[Governance] {trust_decision.reason}",
-                }))
+                }, manifest, tool_name, "trust_deny", str(trust_decision.reason))
                 return
             if trust_decision.action == "escalate":
-                print(json.dumps({
+                _finish({
                     "decision": "block",
                     "reason": f"[Governance] {trust_decision.reason}",
-                }))
+                }, manifest, tool_name, "trust_escalate", str(trust_decision.reason))
                 return
 
         # Policy engine for all tools
@@ -127,12 +154,12 @@ def main():
             manifest, tool_name, tool_input, load_conductor_tier())
 
         if decision.action == "allow":
-            print(json.dumps({}))
+            _finish({}, manifest, tool_name, "allow")
         elif decision.action == "deny":
-            print(json.dumps({
+            _finish({
                 "decision": "block",
                 "reason": f"[Governance] {decision.reason}",
-            }))
+            }, manifest, tool_name, "deny", str(decision.reason))
         elif decision.action == "human_gate":
             # A human gate BLOCKS. It used to degrade to allow because the HITL API
             # (governance.lib.hitl_api) is read-only and has no approve endpoint, so
@@ -148,9 +175,9 @@ def main():
             # Ignored with a root-owned policy dir: the agent could set it.
             if os.environ.get("GOVERNANCE_HUMAN_GATE_MODE", "").strip().lower() == "audit" \
                     and os.environ.get("GOVERNANCE_POLICY_DIR") is None:
-                print(json.dumps({}))
+                _finish({}, manifest, tool_name, "human_gate_audit", str(decision.reason))
             else:
-                print(json.dumps({
+                _finish({
                     "decision": "block",
                     "reason": (f"[Governance] Human approval required: {decision.reason}. "
                                "This is an operator decision; there is no in-session "
@@ -158,7 +185,7 @@ def main():
                                "stop. (Operator: adjust the agent manifest or conductor "
                                "tier, or set GOVERNANCE_HUMAN_GATE_MODE=audit to record "
                                "human gates without blocking.)"),
-                }))
+                }, manifest, tool_name, "human_gate", str(decision.reason))
 
     except Exception:
         # Fail-open on any exception — but NEVER silently.

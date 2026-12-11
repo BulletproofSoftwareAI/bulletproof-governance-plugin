@@ -37,7 +37,7 @@ docker run --rm -v "$PWD":/w -v "$PWD/trivy":/usr/local/bin/trivy:ro -w /w pytho
 
 | Component | Version | Scope | License | Declared in | Notes |
 |-----------|---------|-------|---------|-------------|-------|
-| `pyyaml` | 6.0.3 | required | MIT | `pyproject.toml` (`>=6.0.3`), `requirements.txt` (`==6.0.3`) | YAML parsing for manifests and config. |
+| `pyyaml` | 6.0.3 | optional (`yaml` extra) | MIT | `pyproject.toml` (`[project.optional-dependencies] yaml`, `>=6.0.3`), `requirements.txt` (`==6.0.3`) | YAML parsing for manifests and config when installed; without it `governance/lib/yamlcompat.py` (standard library) reads the policy files. |
 | `setuptools` | 84.2.1 | required (build) | MIT | `requirements.in` (`==84.2.1`), `pyproject.toml` build-system (`>=84.2.1`) | Build backend. Not in `requirements.txt`: pip-compile leaves it out of the lock as an unsafe package. Bumped from 75.8.0 to remediate **CVE-2025-47273** (HIGH) and **CVE-2026-59890** (MODERATE). |
 | `httpx` | >=0.28.0 (locked 0.28.1) | optional | BSD-3-Clause | `requirements.in`, `requirements.txt` | HTTP client used by the runtime-security modules (Ollama/embedding calls). |
 | `numpy` | >=1.26.0 (locked 2.4.6) | optional | BSD-3-Clause | `requirements.in`, `requirements.txt` | Vector math for memory-integrity anomaly scoring. |

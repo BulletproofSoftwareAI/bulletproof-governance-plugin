@@ -24,6 +24,8 @@ from pathlib import Path
 
 import pytest
 
+from governance.lib import audit_chain
+
 ROOT = Path(__file__).resolve().parent.parent
 PLUGIN_FILES = ["governance", "hooks", "guards", "state/manifests/unknown.yaml",
                 "state/tool-tiers.yaml", "state/host-allowlist.yaml",
@@ -546,10 +548,11 @@ def test_merge_never_replaces_an_existing_live_row(tmp_path):
     env = _clean_env(tmp_path / "home", CLAUDE_PLUGIN_DATA=pdata, GOVERNANCE_LEGACY_ROOTS="")
     db = _emit(root, env, 2, "live")
     c = sqlite3.connect(str(db))
-    c.execute("INSERT INTO audit_events (event_id, timestamp, audit_session_id, event_type, agent_id, "
-              "tool_name, outcome) VALUES ('old-000', 'live-ts', 'live-s', 'tool_invoked', 'live-agent', "
-              "'Read', 'live-outcome')")
-    c.commit()
+    with audit_chain.write_tx(c):  # the live trail is hash-chained: append through it
+        audit_chain.append(c, {"event_id": "old-000", "timestamp": "live-ts",
+                               "audit_session_id": "live-s", "event_type": "tool_invoked",
+                               "agent_id": "live-agent", "tool_name": "Read",
+                               "outcome": "live-outcome"})
     c.close()
     live_row = _row(db, "old-000")
     old = tmp_path / "elsewhere" / "governance"
@@ -902,7 +905,8 @@ def test_no_qdrant_note_once_per_session(tmp_path):
         rows = c.execute("SELECT tool_name, event_type FROM audit_events").fetchall()
     finally:
         c.close()
-    assert len(rows) == 6 and set(rows) == {("Bash", "policy_check")}, rows
+    # ...and the hook's own decision row for it on the audit chain.
+    assert sorted(rows) == [("Bash", "decision")] * 6 + [("Bash", "policy_check")] * 6, rows
 
 
 @pytest.mark.parametrize("hostile", ['a"b', 'x") SELECT 1 --', '""'])

@@ -94,9 +94,10 @@ fi
 
 # The venv python is preferred: an interpreter without qdrant_client (an
 # ImportError, which this hook fails open on) DEGRADES threat detection to
-# the no-Qdrant path. An interpreter without PyYAML cannot load the governance
-# library at all, so the candidates are tried in order and the first that can import
-# yaml wins: GOVERNANCE_PYTHON, the governance venv, python3 on PATH, /usr/bin/python3.
+# the no-Qdrant path. The governance library itself needs only a Python 3.9+ standard
+# library (GOVERNANCE_PY_PROBE in lib/data-dir.sh), so the candidates are tried in order
+# and the first that passes wins: GOVERNANCE_PYTHON, the governance venv, python3 on
+# PATH, /usr/bin/python3.
 PATH_PY="$(command -v python3 2>/dev/null || true)"
 PY_FLAGS=""
 if governance_policy_mode; then
@@ -110,12 +111,12 @@ else
 fi
 if [ "$PICKED" -eq 0 ]; then
     if [ -z "$PY_FLAGS" ] && [ -n "${GOVERNANCE_PYTHON:-}" ] && [ "$VENV_PY" != "$GOVERNANCE_PYTHON" ]; then
-        governance_note_once python-fallback "GOVERNANCE_PYTHON=$GOVERNANCE_PYTHON cannot import yaml — using $VENV_PY (shown once per session)"
+        governance_note_once python-fallback "GOVERNANCE_PYTHON=$GOVERNANCE_PYTHON is not a usable Python 3.9+ — using $VENV_PY (shown once per session)"
     fi
 else
     # Unchanged contract for this hook: run the Python side anyway (it handles its own
     # import failure). Say once per session why it cannot load.
-    governance_note_once no-yaml "no interpreter with PyYAML found (tried GOVERNANCE_PYTHON, $DEFAULT_VENV_PY, python3 on PATH, /usr/bin/python3) — the security hook cannot load the governance library (shown once per session)"
+    governance_note_once no-python "no usable Python 3.9+ found (tried GOVERNANCE_PYTHON, $DEFAULT_VENV_PY, python3 on PATH, /usr/bin/python3) — the security hook cannot load the governance library (shown once per session)"
     if [ -n "$PY_FLAGS" ]; then VENV_PY=/usr/bin/python3; else VENV_PY="${GOVERNANCE_PYTHON:-/usr/bin/python3}"; fi
 fi
 

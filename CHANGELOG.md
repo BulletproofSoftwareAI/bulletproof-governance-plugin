@@ -4,6 +4,41 @@ All notable changes to this plugin. Versions follow semver; the version source i
 `.claude-plugin/plugin.json` (mirrored in `plugin.json`, `.claude-plugin/marketplace.json`
 and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
+## Unreleased
+
+### Fixed
+- **The audit write path no longer needs PyYAML.** On a clean machine the library failed to
+  import without PyYAML, so no hook evaluated anything, no audit DB was written and export
+  died with `ModuleNotFoundError`. The policy files are now read with PyYAML when it is
+  installed and otherwise with `governance/lib/yamlcompat.py`, a standard-library parser for
+  the YAML subset the files use; anything outside the subset is an error naming the line,
+  never a silently different policy. `pyyaml` moved to the optional `yaml` extra. The hook
+  wrappers accept any Python 3.9+ (they used to require one that could import yaml). A
+  policy file that is missing or does not parse is now reported on stderr and in
+  `logs/policy-errors.log` instead of falling back without a word.
+
+### Added
+- **Tamper-evident audit trail (bp-chain v1).** Every `audit_events` row stores the previous
+  row's hash and its own SHA-256 over canonical JSON of every column (the format of the
+  per-build audit view design, shared with the compliance ledger; the design's test vectors
+  are in `tests/test_audit_chain.py`). Appends take the write lock before reading the chain
+  head; triggers refuse UPDATE, DELETE and un-chained INSERTs; checkpoints commit to RFC 6962
+  Merkle roots in C2SP checkpoint notes (unsigned). Existing audit DBs are migrated in place
+  on first open (rows that predate the chain are hashed then, and `verify` says so); the
+  migration is idempotent. Free text is kept outside the chain in `audit_payloads`, so it can
+  be erased without breaking the chain.
+- **`scripts/governance-audit`** (`verify`, `export --session|--build --format jsonl|md`,
+  `checkpoint`, `migrate`; also the `governance-audit` console script). `verify` names the
+  first broken link; `verify --export FILE` checks an export offline.
+- **Every step of a session is recorded.** New event types `prompt`, `tool_call`,
+  `tool_result`, `decision`, `refusal`, `gate_verdict` and `stop`; new columns `build_id`,
+  `tool_use_id` and `payload_sha256`. `hooks/audit_step_run.sh` records prompts, tool calls,
+  tool results, harness refusals and stops; the pre-tool check records its decision or
+  refusal and the approval gate its verdict, keyed by the call's `tool_use_id`. Prompts and
+  tool content are redacted with the built-in secret patterns and clipped
+  (`GOVERNANCE_AUDIT_PAYLOAD_MAX`, `GOVERNANCE_AUDIT_CONTENT=hash`). Events queued with
+  `emit_nowait` are flushed before a hook process exits.
+
 ## 0.4.1 — 2026-12-10
 
 ### Added
