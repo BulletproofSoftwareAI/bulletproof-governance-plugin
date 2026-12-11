@@ -327,9 +327,9 @@ def chain_ts(value: Any) -> Any:
     try:
         dt = datetime(int(y), int(mo), int(d), int(h), int(mi), int(sec),
                       int((frac or "").ljust(6, "0")), tzinfo=timezone(offset))
-    except ValueError:
+        return dt.astimezone(timezone.utc).strftime(TS_FORMAT)
+    except (ValueError, OverflowError):  # a bad date, or one that leaves year 1..9999 in UTC
         return value
-    return dt.astimezone(timezone.utc).strftime(TS_FORMAT)
 
 
 def valid_id(value: Any) -> Optional[str]:
@@ -710,7 +710,11 @@ def append(conn: sqlite3.Connection, event: Dict[str, Any],
                      "VALUES (?, ?, ?, ?)", (digest, content, len(data), utc_now()))
         ev["payload_sha256"] = digest
     ev = normalize_event(ev)
-    if _meta(conn).get("chain_version") != CHAIN_VERSION:
+    meta = _meta(conn)
+    if meta.get("chain_version") != CHAIN_VERSION:
+        if "migration_started" not in meta:
+            raise ChainError("audit DB is not on the hash chain (no chain metadata): not "
+                             "appending around it; run governance-audit verify")
         # A migration is still hashing older rows (ensure_chain ran out of its budget).
         # The row goes in now and the backfill hashes it in rowid order, after them.
         cols = list(EVENT_COLUMNS)
@@ -906,8 +910,8 @@ def verify(conn: sqlite3.Connection,
             break
         try:
             computed = row_hash(record_for(r, seq, prev))
-        except CanonicalError as exc:
-            where["reason"] = "row %d cannot be encoded: %s" % (seq, exc)
+        except Exception as exc:  # noqa: BLE001 - any row that cannot be hashed is the break
+            where["reason"] = "row %d cannot be encoded: %s: %s" % (seq, type(exc).__name__, exc)
             result["first_break"] = where
             break
         if not _HEX64.match(str(r["row_hash"])) or computed != r["row_hash"]:
@@ -1039,7 +1043,7 @@ def verify_export(lines: Iterable[str]) -> Dict[str, Any]:
             try:
                 if row_hash(row) != h:
                     return {"ok": False, "reason": "row %d: content does not match its hash" % i}
-            except CanonicalError as exc:
+            except Exception as exc:  # noqa: BLE001
                 return {"ok": False, "reason": "row %d: %s" % (i, exc)}
         acc.add(leaf_hash(bytes.fromhex(h)))
         roots[i] = acc.root()

@@ -736,6 +736,7 @@ class AuditBus:
             enforce_token if enforce_token is not None else _is_token_required()
         )
         self._access_violations: list = []  # in-memory counter for tests
+        self.chain_error: Optional[str] = None  # set when the chain could not be opened
         self._queue: queue.Queue = queue.Queue(maxsize=self.QUEUE_MAX)
         self._worker = threading.Thread(target=self._drain, daemon=True)
         self._worker.start()
@@ -781,7 +782,19 @@ class AuditBus:
             # rows written before the chain existed, append-only triggers. Idempotent.
             # Hashing a large old DB is bounded per process (resumed by the next one), so
             # a hook never runs past its timeout and loses its verdict.
-            report = audit_chain.ensure_chain(conn, budget_s=_migrate_budget())
+            try:
+                report = audit_chain.ensure_chain(conn, budget_s=_migrate_budget())
+            except Exception as exc:  # noqa: BLE001
+                # Never let the audit store decide a verdict: a broken chain (its metadata
+                # removed, a row that cannot be hashed) must not raise into the policy
+                # engine, whose caller fails open. Say so loudly; writes are refused by
+                # audit_chain.append and buffered, and verify names the problem.
+                self.chain_error = "%s: %s" % (type(exc).__name__, exc)
+                sys.stderr.write("governance: the audit trail is NOT recording on the hash "
+                                 "chain (%s). Events are buffered; run governance-audit "
+                                 "verify\n" % self.chain_error)
+                logger.error("audit chain unavailable: %s", self.chain_error)
+                report = {}
         finally:
             conn.close()
         if not report.get("complete", True):
@@ -1163,24 +1176,43 @@ class AuditBus:
         except OSError:
             shutil.move(str(self.buffer_path), str(replay_path))
 
+        # One transaction per event: an event that cannot be written stays in the buffer
+        # and does not hold back the others.
+        kept: list = []
         try:
             with open(replay_path) as f:
-                events = [json.loads(line) for line in f if line.strip()]
+                lines = [line for line in f if line.strip()]
             conn = self._get_connection()
             try:
-                with audit_chain.write_tx(conn):
-                    for event in events:
-                        self._insert_event(conn, event)
+                for line in lines:
+                    try:
+                        event = json.loads(line)
+                        with audit_chain.write_tx(conn):
+                            self._insert_event(conn, event)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("audit buffer replay: event kept (%s)",
+                                       type(exc).__name__)
+                        kept.append(line if line.endswith("\n") else line + "\n")
             finally:
                 conn.close()
-            replay_path.unlink()
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - the store is not reachable at all
             logger.warning("audit buffer replay failed (%s); buffer kept for the next run",
                            type(exc).__name__)
             try:
                 replay_path.rename(self.buffer_path)
             except Exception:
                 pass
+            return
+        try:
+            if kept:
+                fd = os.open(self.buffer_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+                with os.fdopen(fd, "a") as f:
+                    f.writelines(kept)
+                sys.stderr.write("governance: %d buffered audit event(s) could not be "
+                                 "written and stay in %s\n" % (len(kept), self.buffer_path))
+            replay_path.unlink()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("audit buffer replay bookkeeping failed (%s)", type(exc).__name__)
 
     # ------------------------------------------------------------------
     # Query

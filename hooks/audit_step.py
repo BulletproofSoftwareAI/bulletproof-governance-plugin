@@ -47,7 +47,8 @@ PLUGIN_ROOT = Path(_OWN_ROOT if os.environ.get("GOVERNANCE_POLICY_DIR") is not N
 sys.path.insert(0, str(PLUGIN_ROOT))
 
 DEFAULT_PAYLOAD_MAX = 16384
-REDACT_MARGIN = 4096  # bytes past the clip point redacted too, so no secret is cut in half
+REDACT_MARGIN = 4096  # characters past the clip point redacted too, so no secret is cut in half
+CLIP_MARK = " [... clipped]"
 CHECKPOINT_EVERY = timedelta(hours=1)
 REDACTED = "[REDACTED]"
 
@@ -81,27 +82,45 @@ def _payload_max() -> int:
 
 # Secret shapes redacted from stored content on top of the built-in restricted patterns
 # (governance/lib/memory_governor.py), which classify memory writes and only match a
-# keyword standing alone. Audit content is shell commands, env dumps, JSON tool input and
-# URLs, so a key name is matched inside a longer name (GITHUB_TOKEN, DB_PASSWORD), with
-# JSON quoting around it, and known token formats are matched on their own.
-# The lookbehind starts a key only at the start of a name, which keeps the scan linear on
-# long runs of name characters (a base64 blob).
-_SECRET_KEY = (r"(?<![A-Za-z0-9_.\-])[A-Za-z0-9_.\-]*(?:passw(?:or)?d|passphrase|secret|token(?!s)|api[_\-]?key|"
-               r"apikey|private[_\-]?key|access[_\-]?key|credential|session[_\-]?id|"
-               r"cookie|signature)[A-Za-z0-9_.\-]*")
+# keyword standing alone. Audit content is shell commands, env dumps, file bodies, JSON
+# tool input and URLs, so a key name is matched inside a longer name (GITHUB_TOKEN,
+# DB_PASSWORD) and with quotes around it, and known token formats are matched on their own.
+#
+# Structured tool input is redacted leaf by leaf on the decoded values (redact_value), never
+# on its JSON text, where every quote inside a command or file body would arrive escaped.
+#
+# Every pattern runs in linear time: names start only at a name boundary (the lookbehind)
+# and the name characters around a keyword are bounded, and no pattern nests quantifiers
+# over overlapping classes.
+_NAME = r"[A-Za-z0-9_.\-]"
+_KEYWORDS = (r"(?:passw(?:or)?d|passphrase|secret|token(?![a-z])|api[_\-]?key|apikey|"
+             r"private[_\-]?key|access[_\-]?key|credential|cookie)")
+_SECRET_KEY = (r"(?<![A-Za-z0-9_.\-])" + _NAME + r"{0,40}" + _KEYWORDS + _NAME
+               + r"{0,40}(?![A-Za-z0-9_.\-])")
+# Environment-style names ending in _KEY, _PASS, ... (case-sensitive: OPENAI_KEY=, not key=).
+_ENV_KEY = r"(?<![A-Za-z0-9_])[A-Z][A-Z0-9_]{0,60}_(?:KEY|PASS|PWD|AUTH|PAT|DSN)(?![A-Za-z0-9_])"
+_ANY_KEY = r"(?:(?i:" + _SECRET_KEY + r")|" + _ENV_KEY + r")"
+_SECRET_NAME = re.compile(r"\A(?:(?i:" + _NAME + r"{0,40}" + _KEYWORDS + _NAME + r"{0,40})|"
+                          r"[A-Z][A-Z0-9_]{0,60}_(?:KEY|PASS|PWD|AUTH|PAT|DSN))\Z")
 _AUDIT_SECRET_PATTERNS = [
-    # PEM private key blocks, whole (JSON-escaped newlines included).
-    (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
-                re.S), REDACTED),
-    # A private key block whose end was clipped away: everything from its start.
-    (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*", re.S), REDACTED),
+    # PEM private key blocks, whole; and one whose end was clipped away, to the end.
+    (re.compile(r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----.*?-----END [A-Z0-9 ]{0,40}"
+                r"PRIVATE KEY-----", re.S), REDACTED),
+    (re.compile(r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----.*", re.S), REDACTED),
     # Credentials in a URL: scheme://user:password@host or scheme://token@host.
-    (re.compile(r"(?i)\b([a-z][a-z0-9+.\-]*://)[^/\s@\"'<>]+@"), r"\1" + REDACTED + "@"),
-    # Authorization schemes.
-    (re.compile(r"(?i)\b(bearer|basic|token)(\s+)[A-Za-z0-9\-._~+/]{8,}=*"),
-     r"\1\2" + REDACTED),
+    (re.compile(r"(?i)\b([a-z][a-z0-9+.\-]{0,30}://)[^/\s@\"'<>]{1,512}@"),
+     r"\1" + REDACTED + "@"),
+    # Authorization headers, whatever the scheme; a bare bearer token of real length.
+    (re.compile(r"(?i)\b((?:proxy-)?authorization[\"']?\s*[:=]\s*[\"']?"
+                r"(?:(?:bearer|basic|token|digest|apikey)\s+)?)[^\s\"',;]+"), r"\1" + REDACTED),
+    (re.compile(r"(?i)\b(bearer\s+)[A-Za-z0-9\-._~+/]{16,}=*"), r"\1" + REDACTED),
+    # Command-line flags: --password X, --token=X, curl -u user:password.
+    (re.compile(r"(?i)((?<![A-Za-z0-9_\-])--?(?:password|passwd|pass|token|secret|api-?key|"
+                r"access-?key|auth-?token)(?:=|\s+)[\"']?)(?!-)[^\s\"';&|]+"), r"\1" + REDACTED),
+    (re.compile(r"((?<![A-Za-z0-9_\-])(?:-u|--user)(?:=|\s+)[\"']?[^\s:\"']{1,256}:)"
+                r"[^\s\"']+"), r"\1" + REDACTED),
     # Token formats with a fixed prefix.
-    (re.compile(r"\b(?:sk|rk|pk)-(?:[A-Za-z0-9]+-)*[A-Za-z0-9_\-]{16,}"), REDACTED),
+    (re.compile(r"\b(?:sk|rk|pk)-[A-Za-z0-9_\-]{16,}"), REDACTED),
     (re.compile(r"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}"), REDACTED),
     (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}"), REDACTED),
     (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"), REDACTED),
@@ -112,16 +131,17 @@ _AUDIT_SECRET_PATTERNS = [
     (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), REDACTED),
     (re.compile(r"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}"), REDACTED),
     # key = "quoted value" / "key": "value" (the value up to its closing quote).
-    (re.compile(r"(?i)(" + _SECRET_KEY + r"[\"']?\s*[:=]\s*)([\"'])((?:\\.|(?!\2).)*)\2"),
+    (re.compile("(" + _ANY_KEY + r"[\"']?\s*[:=]\s*)([\"'])((?:\\.|(?!\2)[^\\])*)\2"),
      r"\1\2" + REDACTED + r"\2"),
     # key=value / key: value, unquoted (to the next space, quote or separator).
-    (re.compile(r"(?i)(" + _SECRET_KEY + r"[\"']?\s*[:=]\s*)(?![\"'\s])[^\s\"',;&}\]]+"),
+    (re.compile("(" + _ANY_KEY + r"[\"']?\s*[:=]\s*)(?![\"'\s])[^\s\"',;&}\]]+"),
      r"\1" + REDACTED),
 ]
 
 
 def redact(text: str) -> str:
-    """Replace secrets: the audit patterns above, then the built-in restricted patterns."""
+    """Replace secrets in one string: the audit patterns above, then the built-in
+    restricted patterns."""
     from governance.lib.memory_governor import BUILTIN_RESTRICTED_PATTERNS
     for rx, repl in _AUDIT_SECRET_PATTERNS:
         text = rx.sub(repl, text)
@@ -130,40 +150,71 @@ def redact(text: str) -> str:
     return text
 
 
-def _as_text(value) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, str):
-        return value
-    return json.dumps(value, sort_keys=True, ensure_ascii=False, default=str)
+def redact_value(value, budget: int):
+    """Redact a decoded tool input or output (str, dict, list, scalar): each string on its
+    own, the value of a secret-named key whole. At most ``budget`` characters of string
+    content are kept (in the sorted-key order the JSON is written in); the rest becomes
+    a clip marker, so the work is bounded however large the value is."""
+    left = [max(0, budget)]
+
+    def walk(v):
+        if isinstance(v, str):
+            if left[0] <= 0:
+                return CLIP_MARK if v else v
+            part = v[:left[0]]
+            left[0] -= len(part)
+            return redact(part) + (CLIP_MARK if len(part) < len(v) else "")
+        if isinstance(v, dict):
+            out = {}
+            for k in sorted(v, key=str):
+                val = v[k]
+                if isinstance(k, str) and _SECRET_NAME.match(k) and \
+                        isinstance(val, (str, int, float)) and not isinstance(val, bool) \
+                        and val != "":
+                    out[k] = REDACTED
+                else:
+                    out[k] = walk(val)
+            return out
+        if isinstance(v, (list, tuple)):
+            return [walk(x) for x in v]
+        return v
+
+    return walk(value)
 
 
 def content_fields(value):
     """(payload to store or None, detail fields).
 
-    detail: content_bytes (length of the full original), truncated, and content_sha256,
-    the SHA-256 of the redacted, clipped text (what is stored; in hash mode, what would
-    have been). Never a hash of the original: on the append-only chain it could not be
-    erased and would let a guessed secret be confirmed.
+    detail: content_bytes (length of the full original as JSON or text), truncated, and
+    content_sha256, the SHA-256 of the redacted, clipped text (what is stored; in hash
+    mode, what would have been). Never a hash of the original: on the append-only chain it
+    could not be erased and would let a guessed secret be confirmed.
 
-    Only the first limit + REDACT_MARGIN bytes are redacted and kept, so a large tool
-    output costs bounded time; a secret cut at that edge is still caught by the clipped
-    key-block rule or lies past what is stored.
+    Only the first limit + REDACT_MARGIN characters of content are redacted and kept, so a
+    large tool output costs bounded time; a secret cut at that edge is still caught by the
+    clipped key-block rule or lies past what is stored.
     """
-    text = _as_text(value)
-    raw = text.encode("utf-8", "replace")
+    if value is None or value == "":
+        return None, {"content_sha256": hashlib.sha256(b"").hexdigest(), "content_bytes": 0,
+                      "truncated": False}
     limit = _payload_max()
-    window = raw[:limit + REDACT_MARGIN].decode("utf-8", "ignore") \
-        if len(raw) > limit + REDACT_MARGIN else text
-    data = redact(window).encode("utf-8", "replace")
-    truncated = len(raw) > limit or len(data) > limit
-    clean = (data[:limit].decode("utf-8", "ignore") + " [... clipped]") if truncated \
-        else data.decode("utf-8", "replace")
-    detail = {"content_sha256": hashlib.sha256(clean.encode("utf-8", "replace")).hexdigest(),
-              "content_bytes": len(raw), "truncated": truncated}
-    if not text or _content_mode() == "hash":
+    original = value if isinstance(value, str) else \
+        json.dumps(value, sort_keys=True, ensure_ascii=False, default=str)
+    raw_len = len(original.encode("utf-8", "replace"))
+    clean = redact_value(value, limit + REDACT_MARGIN)
+    text = clean if isinstance(clean, str) else \
+        json.dumps(clean, sort_keys=True, ensure_ascii=False, default=str)
+    data = text.encode("utf-8", "replace")
+    truncated = raw_len > limit or len(data) > limit or CLIP_MARK in text
+    if len(data) > limit:
+        text = data[:limit].decode("utf-8", "ignore") + CLIP_MARK
+    elif not isinstance(clean, str) and truncated and not text.endswith(CLIP_MARK):
+        text = text + CLIP_MARK
+    detail = {"content_sha256": hashlib.sha256(text.encode("utf-8", "replace")).hexdigest(),
+              "content_bytes": raw_len, "truncated": truncated}
+    if _content_mode() == "hash":
         return None, detail
-    return clean, detail
+    return text, detail
 
 
 def _log_failure(message: str) -> None:
@@ -208,7 +259,7 @@ def record(payload: dict) -> bool:
         if value is None or key == field:
             continue
         if isinstance(value, str):
-            value = redact(value)[:1024]
+            value = redact(value[:4096])[:1024]
         elif not isinstance(value, (bool, int)):
             continue
         detail[key] = value
@@ -261,16 +312,34 @@ def _checkpoint(bus) -> None:
         _log_failure("checkpoint not written (%s: %s)" % (type(exc).__name__, exc))
 
 
+# Seconds the hook may spend recording before it answers anyway (the hook timeout is 10).
+STEP_BUDGET_S = 6.0
+
+
 def main() -> None:
-    try:
-        raw = sys.stdin.read()
-        if raw.strip():
-            payload = json.loads(raw)
-            if isinstance(payload, dict):
-                record(payload)
-    except Exception as exc:  # noqa: BLE001 - observe-only hook: report, never block
-        _log_failure("step not recorded (%s: %s)" % (type(exc).__name__, exc))
-    print(json.dumps({}))
+    """Record the step in a bounded worker thread, then always answer {}: a busy or broken
+    audit store can never hold the hook past its timeout or make it print nothing."""
+    import threading
+
+    def work() -> None:
+        try:
+            raw = sys.stdin.read()
+            if raw.strip():
+                payload = json.loads(raw)
+                if isinstance(payload, dict):
+                    record(payload)
+        except Exception as exc:  # noqa: BLE001 - observe-only hook: report, never block
+            _log_failure("step not recorded (%s: %s)" % (type(exc).__name__, exc))
+
+    worker = threading.Thread(target=work, daemon=True, name="audit-step")
+    worker.start()
+    worker.join(STEP_BUDGET_S)
+    if worker.is_alive():
+        _log_failure("step not recorded within %.0fs (audit store busy)" % STEP_BUDGET_S)
+    sys.stdout.write(json.dumps({}) + "\n")
+    sys.stdout.flush()
+    if worker.is_alive():
+        os._exit(0)  # do not wait for the stuck write (or the bus's exit-time flush)
 
 
 if __name__ == "__main__":

@@ -16,7 +16,7 @@ import pytest
 
 from governance.lib import audit_chain as ac
 from governance.lib import singletons
-from governance.lib.audit_bus import AuditBus
+from governance.lib.audit_bus import AuditBus, EventType
 
 ROOT = Path(__file__).resolve().parent.parent
 HOOK = ROOT / "hooks" / "audit_step.py"
@@ -277,3 +277,106 @@ def test_redaction_time_is_bounded_on_large_output():
     stored, detail = mod.content_fields(blob)
     assert time.monotonic() - t0 < 2
     assert detail["truncated"] and detail["content_bytes"] == 4_000_000
+
+
+def test_redaction_is_linear_on_adversarial_names(monkeypatch):
+    """Long runs of name characters around keywords: no quadratic backtracking, even with
+    the largest clip size allowed."""
+    import time
+    mod = _audit_step_module()
+    monkeypatch.setenv("GOVERNANCE_AUDIT_PAYLOAD_MAX", str(1 << 20))
+    for blob in ("secret-" * 40000, "a" * 200000 + "token", "x_" * 100000 + "=" + "\\" * 5000):
+        t0 = time.monotonic()
+        mod.content_fields({"command": blob})
+        assert time.monotonic() - t0 < 3, blob[:20]
+
+
+def test_secrets_in_real_tool_input_are_redacted_end_to_end():
+    """Through the real hook: a quoted export inside a Bash command and a JSON file body
+    in a Write call (quotes that arrive escaped in the payload's JSON text)."""
+    _step(hook_event_name="PreToolUse", tool_name="Bash", tool_use_id="toolu_e1",
+          tool_input={"command": 'export GITHUB_TOKEN="' + _V + '"; gh pr list'})
+    _step(hook_event_name="PreToolUse", tool_name="Write", tool_use_id="toolu_e2",
+          tool_input={"file_path": "/w/cfg.json",
+                      "content": '{\n  "api_key": "' + _V + '",\n  "name": "demo"\n}\n'})
+    _step(hook_event_name="PreToolUse", tool_name="Bash", tool_use_id="toolu_e3",
+          tool_input={"command": "mysql --password " + _V + " -e 'select 1'; "
+                                 "curl -u admin:" + _V + " https://x; OPENAI_KEY=" + _V + " run"})
+    rows, c = _rows()
+    stored = [r[0] for r in c.execute("SELECT content FROM audit_payloads")]
+    assert len(stored) == 3
+    for text in stored:
+        assert _V not in text and _V[:12] not in text, text
+    decoded = [json.loads(t) for t in stored]  # stored as JSON, still valid after redaction
+    assert decoded[0]["command"].endswith('="[REDACTED]"; gh pr list')
+    assert '"name": "demo"' in decoded[1]["content"]  # ordinary content survives
+    assert decoded[2]["command"].startswith("mysql --password [REDACTED] -e 'select 1'")
+
+
+def test_redaction_keeps_ordinary_prose():
+    mod = _audit_step_module()
+    # ("bearer <word>" is still redacted by the shared built-in restricted pattern.)
+    for text in ("This is a basic example of token handling",
+                 "Basic configuration explained", "session_id: abc123",
+                 "tokenizer: bpe", "max_tokens=512", "primary key: id"):
+        assert mod.content_fields(text)[0] == text, text
+
+
+def test_a_broken_chain_never_turns_a_deny_into_an_allow(tmp_path):
+    """Chain metadata removed from the live DB: the pre-tool check still blocks what it
+    blocked before, and says the audit trail is not recording."""
+    import os
+    env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(ROOT), CLAUDE_AGENT_ID="agent-without-manifest")
+    hook = ROOT / "hooks" / "pre_tool_check.py"
+    call = {"session_id": SID, "tool_name": "Bash", "tool_input": {"command": "ls"},
+            "tool_use_id": "toolu_d1", "cwd": "/"}
+    first = subprocess.run([sys.executable, str(hook)], input=json.dumps(call),
+                           capture_output=True, text=True, env=env, timeout=60)
+    assert json.loads(first.stdout)["decision"] == "block"
+    _, c = _rows()
+    c.execute("DROP TABLE audit_chain_meta")
+    c.commit()
+    c.close()
+    again = subprocess.run([sys.executable, str(hook)], input=json.dumps(dict(call, tool_use_id="toolu_d2")),
+                           capture_output=True, text=True, env=env, timeout=60)
+    assert json.loads(again.stdout)["decision"] == "block", again.stderr[-2000:]
+    assert "NOT recording on the hash chain" in again.stderr
+
+
+def test_buffer_replay_keeps_only_the_events_it_cannot_write(tmp_path):
+    bus = AuditBus(db_path=tmp_path / "audit.db", buffer_path=tmp_path / "b.json")
+    good = bus._build_event(EventType.PROMPT, {"agent_id": "a", "audit_session_id": SID},
+                            "info")
+    good.pop("_payload", None)
+    (tmp_path / "b.json").write_text("{not json\n" + json.dumps(good) + "\n")
+    AuditBus(db_path=tmp_path / "audit.db", buffer_path=tmp_path / "b.json")
+    c = sqlite3.connect(str(tmp_path / "audit.db"))
+    ids = {r[0] for r in c.execute("SELECT event_id FROM audit_events")}
+    assert good["event_id"] in ids
+    assert (tmp_path / "b.json").read_text() == "{not json\n"
+    assert ac.verify(c)["ok"]
+
+
+def test_audit_step_answers_even_when_the_store_is_locked(tmp_path):
+    """Another process holds the audit DB's write lock: the hook still prints {} within its
+    budget instead of being killed at the hook timeout with no output."""
+    import os
+    import time
+    _step(hook_event_name="UserPromptSubmit", prompt="create the db")
+    from governance.lib import paths
+    holder = sqlite3.connect(str(paths.data_dir() / "audit.db"), timeout=1)
+    holder.isolation_level = None
+    holder.execute("BEGIN IMMEDIATE")
+    try:
+        env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(ROOT))
+        t0 = time.monotonic()
+        r = subprocess.run([sys.executable, str(HOOK)], capture_output=True, text=True, env=env,
+                           input=json.dumps({"hook_event_name": "UserPromptSubmit",
+                                             "session_id": SID, "cwd": "/", "prompt": "x"}),
+                           timeout=60)
+        elapsed = time.monotonic() - t0
+    finally:
+        holder.execute("ROLLBACK")
+        holder.close()
+    assert r.returncode == 0 and json.loads(r.stdout) == {}
+    assert elapsed < 9, elapsed

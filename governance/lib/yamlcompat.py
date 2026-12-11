@@ -84,9 +84,9 @@ _BAD_PLAIN_START = set("[]{},#&*!|>'\"%@`")
 
 
 def _resolve_plain(text: str, line_no: int) -> Any:
-    if text == "=":
-        # YAML 1.1's "value" key; PyYAML cannot construct it.
-        raise YamlSubsetError("line %d: a bare '=' is not a value" % line_no)
+    if text in ("=", "<<"):
+        # YAML 1.1's "value" and "merge" keys; PyYAML cannot construct them as values.
+        raise YamlSubsetError("line %d: a bare %r is not a value" % (line_no, text))
     if text in _NULL:
         return None
     if text in _BOOL_TRUE:

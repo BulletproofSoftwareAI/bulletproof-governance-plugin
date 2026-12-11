@@ -133,7 +133,9 @@ def test_chain_ts_normalises_to_fixed_width_utc():
     assert ac.chain_ts("2026-12-11T06:34:00.1234+00:00") == "2026-12-11T06:34:00.123400Z"
     assert ac.chain_ts("2026-12-11T06:34:00+0000") == "2026-12-11T06:34:00.000000Z"
     assert ac.chain_ts("2026-12-11T06:34:00.1Z") == "2026-12-11T06:34:00.100000Z"
-    for kept in ("2026-12-11T06:34:00", "2026-02-30T00:00:00Z", "t"):
+    # Kept as written: no zone, an impossible date, one that leaves year 9999 in UTC.
+    for kept in ("2026-12-11T06:34:00", "2026-02-30T00:00:00Z", "t",
+                 "9999-12-31T23:30:00-05:00", "0001-01-01T00:30:00+01:00"):
         assert ac.chain_ts(kept) == kept
     assert ac.chain_ts("not a time") == "not a time"
 
