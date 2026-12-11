@@ -249,7 +249,60 @@ def _bounded_evaluate(tool: str, tool_input: dict, gated: bool):
     return box["result"]
 
 
+_PAYLOAD: dict = {}
+AUDIT_BUDGET_S = 2.0
+# A SHA-256 as the gate prints it (hex, whole or in dash-separated groups of 16).
+_DIGEST_RE = re.compile(r"\b[0-9a-fA-F]{16}(?:-?[0-9a-fA-F]{16}){3}\b|\b[0-9a-fA-F]{64}\b")
+
+
+def _record_verdict(action: str, reason: str, gated: bool) -> None:
+    """Append a gate_verdict row to the governance audit chain for this tool call.
+
+    Best effort and bounded: it runs in a daemon thread given AUDIT_BUDGET_S, so the audit
+    store can never delay or change the gate's decision. A failure is reported on stderr,
+    never silently dropped.
+
+    The gate's reason can quote the outbound content (a matched third-party indicator) and
+    names its SHA-256 for the operator's approval token. Neither belongs on the append-only
+    chain, where it could never be erased: the reason goes to the payload store (outside
+    the chain, referenced by hash) with content digests removed and secrets redacted, and
+    the chained row keeps only the action.
+    """
+    def run() -> None:
+        try:
+            from governance.lib.audit_bus import EventType
+            from governance.lib.singletons import get_audit_bus, session_id_for
+            sid = session_id_for(_PAYLOAD) or "unknown"
+            manifest = {"agent_id": _PAYLOAD.get("agent_type") or "unknown",
+                        "audit_session_id": sid, "cwd": _PAYLOAD.get("cwd")}
+            text = _DIGEST_RE.sub("[content digest omitted]", (reason or "")[:4096])
+            try:
+                from governance.lib.memory_governor import BUILTIN_RESTRICTED_PATTERNS
+                for pattern in BUILTIN_RESTRICTED_PATTERNS:
+                    text = re.sub(pattern, "[REDACTED]", text, flags=re.IGNORECASE)
+            except Exception:  # noqa: BLE001 - no patterns: store nothing rather than guess
+                text = ""
+            get_audit_bus().emit(
+                EventType.GATE_VERDICT, manifest,
+                outcome="deny" if action == "deny" else "allow",
+                tool_name=_TOOL_SEEN or None, tool_use_id=_PAYLOAD.get("tool_use_id"),
+                detail={"gate": "approval_gate", "action": action, "gated": gated},
+                payload=text[:1024] or None)
+        except Exception as exc:  # noqa: BLE001 - reported, never fatal for the gate
+            try:
+                sys.stderr.write("governance: approval gate verdict not audited (%s)\n"
+                                 % type(exc).__name__)
+            except Exception:
+                pass
+
+    worker = threading.Thread(target=run, daemon=True, name="approval-audit")
+    worker.start()
+    worker.join(AUDIT_BUDGET_S)
+
+
 def _emit_deny(reason: str, notice: str = "") -> None:
+    _record_verdict("deny", reason, os.environ.get(
+        "CLAUDE_DATA_CLASSIFICATION_GATE", "").lower() in ("1", "true", "yes"))
     out = {"hookSpecificOutput": {
         # REQUIRED. Without it the harness silently discards the whole response.
         "hookEventName": "PreToolUse",
@@ -263,11 +316,14 @@ def _emit_deny(reason: str, notice: str = "") -> None:
 
 
 def main() -> None:
-    global _TOOL_SEEN
+    global _TOOL_SEEN, _PAYLOAD
     try:
         payload = json.load(sys.stdin)
     except Exception:  # noqa: BLE001
         sys.exit(0)  # malformed stdin is not an outbound send
+    if not isinstance(payload, dict):
+        sys.exit(0)
+    _PAYLOAD = payload
 
     tool = payload.get("tool_name") or ""
     _TOOL_SEEN = tool
@@ -313,6 +369,8 @@ def main() -> None:
     notice = result.get("notice") if isinstance(result.get("notice"), str) else ""
     if result["decision"] == "deny":
         _emit_deny(result["reason"], notice)
+    _record_verdict(str(result.get("decision") or "allow"),
+                    str(result.get("reason") or ""), gated)
     if notice:
         # No permission decision: the call goes on through the normal permission flow.
         print(json.dumps({"systemMessage": notice}))

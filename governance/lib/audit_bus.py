@@ -1,9 +1,12 @@
-"""Governance audit bus — SQLite-backed append-only event store.
+"""Governance audit bus — SQLite-backed, hash-chained, append-only event store.
 
 All governance actions emit events here. WAL mode for concurrent writes.
 Bounded queue for async emission. Buffer fallback for resilience.
+Every row is appended through the bp-chain v1 hash chain (governance/lib/audit_chain.py).
+Standard library only: nothing on the write path may need a third-party package.
 """
 
+import atexit
 import hmac
 import json
 import logging
@@ -13,12 +16,15 @@ import secrets
 import shutil
 import sqlite3
 import stat
+import sys
 import threading
 import uuid
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
 from typing import Optional
+
+from governance.lib import audit_chain
 
 logger = logging.getLogger("governance.audit_bus")
 
@@ -39,10 +45,14 @@ logger = logging.getLogger("governance.audit_bus")
 #      to `<data dir>/audit.token` (0600). The singleton getter loads it; ad-hoc
 #      AuditBus() instantiations from agent code that lack the token fail.
 #
-#   3. Append-only by convention: there is no UPDATE/DELETE on `audit_events` from
-#      this module — only `INSERT OR IGNORE`. There is no database trigger, hash
-#      chain or signature, so this is not tamper-evidence: anything that can open
-#      the file can change it (migrations/001_add_human_user_id.sql UPDATEs rows).
+#   3. Tamper evidence: every row is appended through the bp-chain v1 hash chain
+#      (governance/lib/audit_chain.py). Each row stores the previous row's hash, the
+#      row's own hash covers every column, checkpoints commit to Merkle roots, and
+#      `governance-audit verify` names the first broken link. SQLite triggers refuse
+#      UPDATE, DELETE and un-chained INSERTs; the triggers only stop bugs and casual
+#      edits (whoever can write the file can drop them), the chain is the evidence.
+#      Checkpoints are unsigned: anchoring them outside this file (the compliance
+#      ledger, or a copy the agent cannot write) is what defeats a full rewrite.
 #
 # Read access is allowed without a token (auditors/dashboards must be able to
 # query) but is logged. Production deployments may further restrict reads via
@@ -201,6 +211,18 @@ class EventType(str, Enum):
     ECONOMICS_CHARGEBACK_GENERATED = "economics.chargeback_generated"
     SECURITY_RUNTIME_EVENT         = "security.runtime_event"
 
+    # --- Session steps (hooks/audit_step.py and the PreToolUse hooks) ---
+    # One row per step of a Claude Code session, keyed by session_id, build_id and,
+    # for tool steps, tool_use_id. Free text (the prompt, tool input, tool output, the
+    # final message) is stored in audit_payloads and only its hash enters the chain.
+    PROMPT       = "prompt"          # UserPromptSubmit
+    TOOL_CALL    = "tool_call"       # PreToolUse
+    TOOL_RESULT  = "tool_result"     # PostToolUse / PostToolUseFailure
+    DECISION     = "decision"        # a governance hook let a tool call through
+    REFUSAL      = "refusal"         # a governance hook or the harness refused a call
+    GATE_VERDICT = "gate_verdict"    # the approval gate's verdict on a gated call
+    STOP         = "stop"            # Stop / SubagentStop / StopFailure
+
 
 # Detail schema contract — not enforced at write, validated during export
 DETAIL_SCHEMAS = {
@@ -335,6 +357,16 @@ DETAIL_SCHEMAS = {
     "security.runtime_event": [
         "rs_event_type", "severity", "source_service", "payload",
     ],
+
+    # --- Session steps ---
+    "prompt": ["hook_event", "prompt_id", "content_sha256", "content_bytes", "truncated"],
+    "tool_call": ["hook_event", "content_sha256", "content_bytes", "truncated"],
+    "tool_result": ["hook_event", "is_error", "duration_ms", "content_sha256",
+                    "content_bytes", "truncated"],
+    "decision": ["hook", "action"],
+    "refusal": ["hook", "action", "reason"],
+    "gate_verdict": ["gate", "action", "gated", "reason"],
+    "stop": ["hook_event", "stop_hook_active", "content_sha256", "content_bytes"],
 }
 
 # PRD 18 REQ-RCA-001/002/004 — Human Attribution
@@ -668,7 +700,18 @@ _FILTERABLE_COLUMNS = {
     "manifest_id", "trust_level", "data_classification",
     "tool_name", "task_id", "target_agent_id", "outcome",
     "human_user_id", "responsible_person", "mfa_verified", "mfa_method",
+    "build_id", "tool_use_id",
 }
+
+
+def _migrate_budget() -> float:
+    """Seconds one process may spend hashing an old audit DB on open
+    (GOVERNANCE_AUDIT_MIGRATE_BUDGET_S, default 2)."""
+    try:
+        v = float(os.environ.get("GOVERNANCE_AUDIT_MIGRATE_BUDGET_S", "2"))
+    except ValueError:
+        return 2.0
+    return v if v >= 0 else 2.0
 
 
 class AuditBus:
@@ -693,9 +736,13 @@ class AuditBus:
             enforce_token if enforce_token is not None else _is_token_required()
         )
         self._access_violations: list = []  # in-memory counter for tests
+        self.chain_error: Optional[str] = None  # set when the chain could not be opened
         self._queue: queue.Queue = queue.Queue(maxsize=self.QUEUE_MAX)
         self._worker = threading.Thread(target=self._drain, daemon=True)
         self._worker.start()
+        # Hook processes exit right after their decision; without this, events queued
+        # by emit_nowait() would die with the daemon worker and the step would be lost.
+        atexit.register(self.flush)
         self._ensure_schema()
         self._replay_buffer_if_needed()
         # REQ-RCA-007: tighten file mode at the end of init (after the schema
@@ -731,8 +778,30 @@ class AuditBus:
             self._migrate_schema(conn)
             conn.executescript(_SCHEMA_SQL)
             conn.commit()
+            # bp-chain v1: chain columns, payload/checkpoint tables, a one-time hash of
+            # rows written before the chain existed, append-only triggers. Idempotent.
+            # Hashing a large old DB is bounded per process (resumed by the next one), so
+            # a hook never runs past its timeout and loses its verdict.
+            try:
+                report = audit_chain.ensure_chain(conn, budget_s=_migrate_budget())
+            except Exception as exc:  # noqa: BLE001
+                # Never let the audit store decide a verdict: a broken chain (its metadata
+                # removed, a row that cannot be hashed) must not raise into the policy
+                # engine, whose caller fails open. Say so loudly; writes are refused by
+                # audit_chain.append and buffered, and verify names the problem.
+                self.chain_error = "%s: %s" % (type(exc).__name__, exc)
+                sys.stderr.write("governance: the audit trail is NOT recording on the hash "
+                                 "chain (%s). Events are buffered; run governance-audit "
+                                 "verify\n" % self.chain_error)
+                logger.error("audit chain unavailable: %s", self.chain_error)
+                report = {}
         finally:
             conn.close()
+        if not report.get("complete", True):
+            sys.stderr.write(
+                "governance: migrating the audit trail to the hash chain: %d row(s) hashed, "
+                "%d to go; later calls continue (or run: governance-audit migrate)\n"
+                % (report.get("legacy_rows", 0), report.get("pending", 0)))
 
     def _migrate_schema(self, conn: sqlite3.Connection) -> None:
         """Forward-compatible column additions for pre-existing audit DBs.
@@ -838,11 +907,13 @@ class AuditBus:
         try:
             conn = self._get_connection()
             try:
-                self._insert_event(conn, event)
-                conn.commit()
+                with audit_chain.write_tx(conn):
+                    self._insert_event(conn, event)
             finally:
                 conn.close()
-        except Exception:
+        except Exception as exc:
+            logger.warning("audit store write failed (%s); event buffered",
+                           type(exc).__name__)
             self._buffer_event_dict(event)
         return event["event_id"]
 
@@ -857,11 +928,13 @@ class AuditBus:
         try:
             conn = self._get_connection()
             try:
-                self._insert_event(conn, event)
-                conn.commit()
+                with audit_chain.write_tx(conn):
+                    self._insert_event(conn, event)
             finally:
                 conn.close()
-        except Exception:
+        except Exception as exc:
+            logger.warning("audit store write failed (%s); event buffered",
+                           type(exc).__name__)
             self._buffer_event_dict(event)
 
     # ------------------------------------------------------------------
@@ -875,6 +948,19 @@ class AuditBus:
                 (event_type, manifest, kwargs))
         except queue.Full:
             self._emit_safe(event_type, manifest, **kwargs)
+
+    def flush(self, timeout: float = 5.0) -> bool:
+        """Wait (up to timeout seconds) until every emit_nowait() event is written or
+        buffered. True when the queue drained."""
+        import time
+        deadline = time.monotonic() + timeout
+        while self._queue.unfinished_tasks:
+            if time.monotonic() >= deadline:
+                logger.warning("audit queue not drained within %.1fs: %d event(s) pending",
+                               timeout, self._queue.unfinished_tasks)
+                return False
+            time.sleep(0.01)
+        return True
 
     def _drain(self) -> None:
         """Single worker thread drains the queue. Daemon — exits with process."""
@@ -933,10 +1019,14 @@ class AuditBus:
             MFA_TIMESTAMP_MAX_LEN,
         )
 
+        session_id = manifest.get("audit_session_id", "unknown")
+        build_id = kwargs.get("build_id", manifest.get("build_id"))
+        if not audit_chain.valid_id(build_id):
+            build_id = audit_chain.resolve_build_id(session_id, manifest.get("cwd"))
         event = {
             "event_id": str(uuid.uuid4()),
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-            "audit_session_id": manifest.get("audit_session_id", "unknown"),
+            "timestamp": datetime.now(timezone.utc).isoformat(timespec="microseconds"),
+            "audit_session_id": session_id,
             "event_type": event_type.value if isinstance(event_type, EventType) else str(event_type),
             "agent_id": manifest.get("agent_id", "unknown"),
             "manifest_id": manifest.get("manifest_id"),
@@ -956,50 +1046,29 @@ class AuditBus:
             "mfa_verified": 1 if mfa_verified else 0,
             "mfa_method": mfa_method,
             "mfa_timestamp": mfa_timestamp,
+            "build_id": build_id,
+            "tool_use_id": audit_chain.valid_id(
+                kwargs.get("tool_use_id", manifest.get("tool_use_id"))),
         }
+        payload = kwargs.get("payload")
+        if payload is not None:
+            # Free text for audit_payloads; only its hash enters the chain.
+            event["_payload"] = payload if isinstance(payload, str) else json.dumps(
+                payload, sort_keys=True, default=str)
         return event
 
     # ------------------------------------------------------------------
     # Insert
     # ------------------------------------------------------------------
     def _insert_event(self, conn: sqlite3.Connection, event: dict) -> int:
-        """INSERT OR IGNORE one event. Returns 1 if inserted, 0 if the
-        event_id already existed."""
-        return conn.execute(
-            """INSERT OR IGNORE INTO audit_events
-               (event_id, timestamp, audit_session_id, event_type,
-                agent_id, manifest_id, manifest_version, manifest_hash,
-                trust_level, data_classification, autonomy_depth_remaining,
-                tool_name, task_id, target_agent_id, context_hash,
-                detail, outcome, human_user_id, responsible_person,
-                mfa_verified, mfa_method, mfa_timestamp)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                       ?, ?, ?, ?, ?)""",
-            (
-                event.get("event_id"),
-                event.get("timestamp"),
-                event.get("audit_session_id"),
-                event.get("event_type"),
-                event.get("agent_id"),
-                event.get("manifest_id"),
-                event.get("manifest_version"),
-                event.get("manifest_hash"),
-                event.get("trust_level"),
-                event.get("data_classification"),
-                event.get("autonomy_depth_remaining"),
-                event.get("tool_name"),
-                event.get("task_id"),
-                event.get("target_agent_id"),
-                event.get("context_hash"),
-                event.get("detail"),
-                event.get("outcome"),
-                event.get("human_user_id") or HUMAN_USER_ID_SYSTEM,
-                event.get("responsible_person"),
-                int(bool(event.get("mfa_verified", 0))),
-                event.get("mfa_method"),
-                event.get("mfa_timestamp"),
-            ),
-        ).rowcount
+        """Append one event to the hash chain (INSERT OR IGNORE semantics). The caller
+        holds audit_chain.write_tx(conn). Returns 1 if inserted, 0 if the event_id
+        already existed."""
+        row = dict(event)
+        payload = row.pop("_payload", None)
+        row["human_user_id"] = row.get("human_user_id") or HUMAN_USER_ID_SYSTEM
+        row["mfa_verified"] = int(bool(row.get("mfa_verified", 0)))
+        return audit_chain.append(conn, row, payload=payload)
 
     # ------------------------------------------------------------------
     # External ingest (host audit-ingest receiver only)
@@ -1036,7 +1105,7 @@ class AuditBus:
             try:
                 conn = self._get_connection()
                 try:
-                    with conn:
+                    with audit_chain.write_tx(conn):
                         for index, event in valid:
                             inserted = self._insert_event(conn, event)
                             results[index] = {
@@ -1086,14 +1155,28 @@ class AuditBus:
             fd = os.open(self.buffer_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
             with os.fdopen(fd, "a") as f:
                 f.write(json.dumps(safe_event) + "\n")
-        except Exception:
-            pass  # last resort — drop silently
+        except Exception as exc:
+            # Last resort: the event is lost. Say so on stderr rather than silently.
+            try:
+                import sys
+                sys.stderr.write("governance: audit event %s LOST: store and buffer both "
+                                 "failed (%s)\n" % (event.get("event_id"), type(exc).__name__))
+            except Exception:
+                pass
 
     # ------------------------------------------------------------------
     # Buffer replay
     # ------------------------------------------------------------------
+    # Seconds one process may spend replaying buffered events (they run in the hook's main
+    # thread, before its verdict); what is left waits for the next process.
+    REPLAY_BUDGET_S = 1.0
+
     def _replay_buffer_if_needed(self) -> None:
         if not self.buffer_path.exists():
+            return
+        if self.chain_error:
+            # The chain refuses every write until it is repaired: replaying would only
+            # re-read a growing buffer on every call. Leave it for after the repair.
             return
         replay_path = self.buffer_path.with_suffix(".replaying")
         try:
@@ -1101,22 +1184,57 @@ class AuditBus:
         except OSError:
             shutil.move(str(self.buffer_path), str(replay_path))
 
+        # One transaction per event: an event that cannot be written stays in the buffer
+        # and does not hold back the others. Bounded by REPLAY_BUDGET_S; a chain error
+        # (every later write would fail the same way) stops the replay at once.
+        import time
+        kept: list = []
+        failed = 0
         try:
             with open(replay_path) as f:
-                events = [json.loads(line) for line in f if line.strip()]
+                lines = [line for line in f if line.strip()]
+            deadline = time.monotonic() + self.REPLAY_BUDGET_S
             conn = self._get_connection()
             try:
-                with conn:
-                    for event in events:
-                        self._insert_event(conn, event)
+                for i, line in enumerate(lines):
+                    if time.monotonic() >= deadline:
+                        kept.extend(lines[i:])
+                        break
+                    try:
+                        event = json.loads(line)
+                        with audit_chain.write_tx(conn):
+                            self._insert_event(conn, event)
+                    except audit_chain.ChainError:
+                        kept.extend(lines[i:])
+                        failed += 1
+                        break
+                    except Exception:  # noqa: BLE001 - this one event is bad
+                        kept.append(line)
+                        failed += 1
             finally:
                 conn.close()
-            replay_path.unlink()
-        except Exception:
+            kept = [x if x.endswith("\n") else x + "\n" for x in kept]
+            if failed:
+                logger.warning("audit buffer replay: %d event(s) could not be written", failed)
+        except Exception as exc:  # noqa: BLE001 - the store is not reachable at all
+            logger.warning("audit buffer replay failed (%s); buffer kept for the next run",
+                           type(exc).__name__)
             try:
                 replay_path.rename(self.buffer_path)
             except Exception:
                 pass
+            return
+        try:
+            if kept:
+                fd = os.open(self.buffer_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+                with os.fdopen(fd, "a") as f:
+                    f.writelines(kept)
+                if failed:
+                    sys.stderr.write("governance: %d buffered audit event(s) not written yet; "
+                                     "they stay in %s\n" % (len(kept), self.buffer_path))
+            replay_path.unlink()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("audit buffer replay bookkeeping failed (%s)", type(exc).__name__)
 
     # ------------------------------------------------------------------
     # Query

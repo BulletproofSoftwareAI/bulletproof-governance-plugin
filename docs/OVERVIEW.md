@@ -6,10 +6,13 @@ and its tools. In the default install two hooks run before every tool call: the
 approval gate for outbound sends, and the trust and policy check. Identity, memory
 integrity and threat-scanning hooks ship on disk but are not registered until you arm
 them (HOW-TO-USE.md, "Arming more hooks"). Governance decisions are written to an audit
-log that the audit bus only appends to (`INSERT OR IGNORE`; there is no database
-trigger or hash chain).
+log that the audit bus only appends to: every row is hash-chained (bp-chain v1,
+governance/lib/audit_chain.py), append-only triggers refuse edits, and
+`governance-audit verify` reports the first broken link.
 
-The framework is pure Python (>= 3.11), depends only on `pyyaml` at its core
+The framework is pure Python (>= 3.11; the hooks and the audit path also run on the
+3.9 system Python), needs only the standard library at its core (`pyyaml` is used for
+the policy files when installed, otherwise a built-in parser reads them)
 (with `httpx`, `numpy`, and `qdrant-client` for the runtime-security modules),
 and self-registers its hooks through `hooks/hooks.json`.
 
