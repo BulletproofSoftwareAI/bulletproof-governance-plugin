@@ -11,7 +11,9 @@
 #   - the interpreter comes from the fixed list below, never from GOVERNANCE_PYTHON or PATH;
 #   - it runs with -I, so PYTHONPATH / PYTHONSTARTUP / the user site are ignored;
 #   - the guards are found beside this script, never through CLAUDE_PLUGIN_ROOT;
-#   - `bash -p` (in the registered command) ignores BASH_ENV and exported functions;
+#   - `bash -p` (in the registered command) ignores BASH_ENV and exported functions in
+#     THIS shell. The shell Claude Code starts to read the hook command comes first and
+#     is not ours to harden (docs/CONFIGURATION.md, "Limits of the armed guards");
 #   - the loader and macOS toolchain selectors are dropped before anything runs: the
 #     /usr/bin/python3 stub runs `$DEVELOPER_DIR/usr/bin/xcrun`, so a DEVELOPER_DIR set in a
 #     project's settings `env` block would otherwise pick the code.

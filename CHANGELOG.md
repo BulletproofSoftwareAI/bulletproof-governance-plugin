@@ -40,7 +40,10 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   forms were denied whenever the text named `git push --force`, `rm -rf`, `DROP TABLE` or
   `docker system prune`. A pipe into a shell, `bash -c`/`ssh`/`eval` around the
   substitution, an unquoted delimiter with `$( )` or backticks in the body, or a process
-  substitution keeps the text read.
+  substitution keeps the text read. So does an unquoted delimiter whose body holds any
+  `$`, backtick or `\` (a line continuation can join `$` to `(cmd)`), and any command that
+  also runs a file (`bash x.sh`, `./x.sh`, `make`...), since the heredoc may have written it.
+  The override token no longer covers a runnable heredoc body of the command it leads.
 - **The redactor streams.** It masks and writes line by line (a private-key block is held
   until its END line), so a long-running command that touches secret material shows its
   output as it comes, instead of all at once when it exits.
@@ -73,7 +76,15 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   command came back with its characters mangled. The guards now run with `-X utf8`.
 - **A private key with no END line leaked through the redactor** (`head -3 id_ed25519`).
   Everything from the BEGIN line on is now masked, and key-body lines after a block cut
-  off at the line cap stay masked.
+  off at the line cap stay masked. Armored PGP private key blocks are masked too.
+- **A multi-line `/secrets` value printed in clear once output streamed.** Each line of
+  a multi-line mount value (down to 8 characters) is now a literal of its own.
+- **The redactor found the home secret files through `$HOME` only**, which a project
+  `env` block can move. It reads the account's passwd home as well.
+- **Self-kill guard:** a `pgrep` on its own no longer counts as feeding `kill`
+  (`pgrep -x claude; kill $(pgrep -f vite)` was denied), `pkill python` no longer matches
+  the guard's own process, and `Monitor` commands (which a `Bash` matcher receives) are
+  read.
 - **The credential-write and secret-output guards no longer approve calls on the user's
   behalf.** `credential_write_guard` answered `permissionDecision: "allow"` for every write
   it passed and `secret_output_guard` for every command it rewrote. Claude Code reads
@@ -103,8 +114,13 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   calls, including commit and PR messages that mention destructive commands. Payloads are
   sent as raw UTF-8.
 - **Limits** are listed in docs/CONFIGURATION.md, "Limits of the armed guards": a
-  project's `disableAllHooks`, skill-injected commands, interpreter heredocs read as text,
-  `cd` inside a rewritten command, secrets split across lines.
+  project's `disableAllHooks`, and its `env` block reaching the shell that starts every
+  hook (`BASH_ENV`, `SHELLOPTS`, `ZDOTDIR`), skill-injected commands, interpreter heredocs
+  read as text, `cd` inside a rewritten command, secrets split across lines, `.env` files
+  outside the working directory.
+- Third review: a `$\<newline>(...)` heredoc, write-then-run, the override token on `cat`,
+  a lone `pgrep`, `Monitor` for the self-kill guard, a multi-line mount value, a PGP key,
+  and the passwd home are each covered.
 
 ## 0.4.1 — 2026-12-10
 

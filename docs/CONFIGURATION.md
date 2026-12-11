@@ -354,10 +354,12 @@ What else differs on the plugin-armed copies:
   block is held until its END line), so a long-running command or a `Monitor` watch that
   touches secret material shows its output as it comes. A key block with no END line
   (`head -3 id_ed25519`, a cut-off stream) is masked from its BEGIN line on.
-- **Nothing in the environment picks the code.** `hooks/guard_run.sh` takes its Python
-  from a fixed list, runs it with `-I -X utf8`, and drops `DEVELOPER_DIR`, `SDKROOT`,
-  `TOOLCHAINS` and the loader variables first (the macOS `/usr/bin/python3` stub runs
-  `$DEVELOPER_DIR/usr/bin/xcrun`). Hook input is read as UTF-8 whatever the locale.
+- **The launcher takes nothing from the environment that picks the code.**
+  `hooks/guard_run.sh` takes its Python from a fixed list, runs it with `-I -X utf8`, and
+  drops `DEVELOPER_DIR`, `SDKROOT`, `TOOLCHAINS` and the loader variables first (the macOS
+  `/usr/bin/python3` stub runs `$DEVELOPER_DIR/usr/bin/xcrun`). Hook input is read as
+  UTF-8 whatever the locale. The shell that starts the launcher is not covered; see the
+  limits below.
 
 **Limits of the armed guards**, stated plainly. They are pattern-based protection on top of
 Claude Code's permission prompts, not a sandbox:
@@ -365,6 +367,12 @@ Claude Code's permission prompts, not a sandbox:
 - A project's `.claude/settings.json` can set `"disableAllHooks": true`, which turns off
   every hook, these included. Only managed settings (hardened mode,
   docs/HARDENED-MODE.md) close that.
+- The same goes for the environment of the shell Claude Code starts to run a hook
+  command: before `bash -p` applies, that outer shell reads `BASH_ENV` (bash),
+  `SHELLOPTS`/`PS4` (sh) or `ZDOTDIR` (zsh), so a project `env` block that sets them can
+  stop every hook from running, the approval gate included. The plugin cannot harden a
+  shell that starts before its own code; pin those variables in managed settings, as for
+  `disableAllHooks`.
 - Shell commands a skill injects into its own prompt run without `PreToolUse` hooks, so
   no guard sees them.
 - A script an interpreter runs (`python3 - <<'PY'`, `node -e`) is read as text: one that
@@ -373,6 +381,15 @@ Claude Code's permission prompts, not a sandbox:
 - A command the secret-output guard rewrites runs in a subshell, so a `cd` or `export`
   inside it does not carry over to the next command.
 - A secret split across lines (`fold -w 10 .env`) is not recognised by the redactor.
+  Literal values are read from the registered files in your home (found through both
+  `$HOME` and the account's passwd home), the `.env` / `.env.local` of the working
+  directory, `/secrets` and `redact-globs.txt`; a `.env` in another directory
+  (`cd api && cat .env`) is masked only by its key shapes. Add such files to
+  `redact-globs.txt`.
+- A heredoc counts as data only when nothing in the same command can run a file
+  (`bash`, `sh`, `source`, `make`, `./script`, an interpreter...). When it can, the body
+  is read like any command text, so a commit message heredoc next to `./run.sh` may be
+  stopped.
 - The self-kill guard recognises `kill`, `pkill`, `killall`, and `pgrep`/`pidof` output fed
   to `kill`, behind the common wrappers (`sudo`, `env`, `exec`, `timeout`, `nice`,
   `nohup`, `xargs`); a PID computed any other way is not traced.

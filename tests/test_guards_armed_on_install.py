@@ -542,10 +542,66 @@ def test_self_kill_guard_sees_through_wrappers_and_pgrep(plugin, form):
 @pytest.mark.parametrize("cmd", [
     "kill 999999", "timeout 30 make test", "kill $(pgrep -u nobody node-that-is-not-here)",
     "pgrep -f node-that-is-not-here | xargs kill",
+    # Review 3: a pgrep on its own feeds nothing to kill.
+    "pgrep -x {name}; kill $(pgrep -f node-that-is-not-here)",
 ])
 def test_self_kill_guard_passes_foreign_targets(plugin, cmd):
     root, home, work = plugin
+    argv0 = subprocess.run(["ps", "-o", "command=", "-p", str(os.getpid())],
+                           capture_output=True, text=True).stdout.split()[0]
+    cmd = cmd.replace("{name}", os.path.basename(argv0))
     assert not _blocked(_run_guard("self_kill_guard", root, home, work, "Bash", {"command": cmd})), cmd
+
+
+def test_self_kill_guard_reads_monitor_commands(plugin):
+    """A Bash matcher also receives Monitor commands; the guard used to skip them."""
+    root, home, work = plugin
+    mon = {"command": "kill -9 -1", "description": "x", "timeout_ms": 1000}
+    assert _blocked(_run_guard("self_kill_guard", root, home, work, "Monitor", mon))
+
+
+def _load_redactor(monkeypatch, home=None):
+    import importlib.util
+    if home is not None:
+        monkeypatch.setenv("HOME", str(home))
+    spec = importlib.util.spec_from_file_location(
+        "redactor_r3", ROOT / "guards" / "redact-secrets.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_a_multi_line_mount_value_is_masked_line_by_line(monkeypatch, tmp_path):
+    """Review 3: the streaming redactor masks one line at a time, so a multi-line mount
+    value (recovery codes) never matched as a whole and every code was printed."""
+    mount = tmp_path / "secrets" / "svc"
+    mount.mkdir(parents=True)
+    codes = ["k7Qm2-9xRt4", "p3Ws8-1vBn6", "z5Hc4-7yLd2", "r9Jf1-3uGa8"]
+    (mount / "recovery").write_text("\n".join(codes) + "\n")
+    mod = _load_redactor(monkeypatch)
+    monkeypatch.setattr(mod, "SECRET_DIRS", [str(tmp_path / "secrets")])
+    monkeypatch.setattr(mod, "_MOUNT", None)
+    lits = mod.harvest_literals()
+    out = "".join(mod.redact(c + "\n", lits) for c in codes)
+    assert not any(c in out for c in codes), out
+
+
+def test_a_pgp_private_key_block_is_masked(plugin):
+    root, home, work = plugin
+    body = b"lQOYBGVzZXJldmlld2tleQEIAMy3uQ"
+    key = (b"-----BEGIN PGP PRIVATE KEY BLOCK-----\n\n" + body + b"\n=Ab3x\n"
+           b"-----END PGP PRIVATE KEY BLOCK-----\nafter\n")
+    p = subprocess.run([sys.executable, "-I", str(root / "guards" / "redact-secrets.py")],
+                       input=key, capture_output=True, cwd=str(work), env=_env(root, home), timeout=30)
+    assert body not in p.stdout and p.stdout.endswith(b"after\n"), p.stdout
+
+
+def test_the_redactor_reads_the_accounts_real_home_too(monkeypatch, tmp_path):
+    """Review 3: secret files were found through $HOME only, which a project env can move."""
+    import pwd
+    real = pwd.getpwuid(os.getuid()).pw_dir
+    mod = _load_redactor(monkeypatch, home=tmp_path)
+    assert any(g.startswith(real + "/.claude/") for g in mod.SECRET_GLOBS), mod.SECRET_GLOBS
 
 
 T = "rm -rf ~/projects/app"
@@ -564,6 +620,12 @@ T = "rm -rf ~/projects/app"
     "gh pr create --body \"$(%s)\"" % T,
     "git commit -m \"$(cat <<'EOF'\nmsg\nEOF\n)\" && %s" % T,
     "python3 - <<'PY'\nimport shutil; shutil.rmtree('/Users/x/projects/app')  # rm -rf\nPY",
+    # Review 3: a line continuation joins `$` to `(...)`; a file written and then run;
+    # the override token leading `cat`, not the substitution in its body.
+    "cat > x <<EOF\n$\\\n(%s)\nEOF" % T,
+    "cat > x.sh <<'EOF'\n%s\nEOF\nbash x.sh" % T,
+    "cat > x.sh <<'EOF'\n%s\nEOF\nchmod +x x.sh && ./x.sh" % T,
+    "CONFIRMED_DESTRUCTIVE=1 cat > x <<EOF\n$(%s)\nEOF" % T,
 ])
 def test_text_that_runs_is_still_read(plugin, cmd):
     """Only data is blanked (a heredoc read by cat/tee/git commit -F -, a gh message flag).
@@ -616,6 +678,27 @@ def test_a_key_with_no_end_line_is_still_masked(plugin):
     p = subprocess.run(redactor, input=long, capture_output=True, cwd=str(work),
                        env=_env(root, home), timeout=30)
     assert body not in p.stdout and p.stdout.endswith(b"build ok\n"), p.stdout[-200:]
+
+
+@pytest.mark.parametrize("cmd", [
+    'gh x --body "$(cat <<E\n' * 3000,
+    "cat <<'E'\n" * 3000,
+    "gh x -b 'y' " * 20000,
+    "echo $(gh x -b 'a' " * 3000,
+    "git -c alias.x=!$(" * 20000,
+])
+def test_the_data_reader_stays_linear_on_hostile_input(monkeypatch, cmd):
+    """The heredoc/message-flag reader runs before the matchers on every command; hostile
+    nesting must not make it the slow part (a timed-out hook lets the call through)."""
+    import importlib.util
+    import time
+    monkeypatch.syspath_prepend(str(ROOT / "guards"))
+    spec = importlib.util.spec_from_file_location("dag_perf", ROOT / "guards" / "destructive_action_guard.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    t0 = time.monotonic()
+    mod._inert_view(cmd)
+    assert time.monotonic() - t0 < 3, len(cmd)
 
 
 def test_credential_guard_covers_any_memory_store_registration(plugin):

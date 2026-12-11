@@ -1010,6 +1010,11 @@ _MSG_HEADS = {"gh", "glab"}
 _MSG_FLAGS = {"-m", "--message", "-b", "--body", "-t", "--title", "-n", "--notes",
               "-d", "--description"}
 _OUTER_DATA_HEADS = {"echo", "printf", "gh", "glab"}
+#: A command that also runs one of these may run a file the heredoc just wrote
+#: (`cat > x.sh <<'EOF' ... EOF; bash x.sh`), so its heredoc bodies stay visible.
+_RUNNER_HEADS = {"sh", "bash", "zsh", "dash", "ksh", "fish", "source", ".", "eval", "exec",
+                 "node", "perl", "ruby", "php", "deno", "bun", "ssh", "xargs", "sudo", "doas",
+                 "env", "nohup", "timeout", "watch", "make", "crontab", "at", "osascript"}
 _OUTER_DATA_GIT = {"commit", "tag", "notes"}
 
 
@@ -1031,6 +1036,10 @@ def _inert_view(cmd):
     characters kept, so the shell structure the matchers read is unchanged. Returns `cmd`
     itself when anything is unclear."""
     layers, rereads = _shell_parse(cmd)
+    # Ordinary commands have a few layers and heredocs; past these bounds nothing is
+    # blanked (the matchers read everything), so hostile nesting stays linear.
+    if len(layers) > 64 or sum(1 for r in rereads if r[2] == "<<") > 16:
+        return cmd
 
     def text(tok):
         return cmd[tok[1]:tok[2]]
@@ -1040,19 +1049,19 @@ def _inert_view(cmd):
         return any(o is not None and o != "" and text(o) == "|" for o in (before, after))
 
     def head_of(tokens):
-        """(basename of the command word, the words after it), or ("", [])."""
-        words = [_unquote(text(t)) for t in tokens]
-        k = 0
-        while k < len(words) and re.match(r"[A-Za-z_][A-Za-z0-9_]*=", words[k]):
-            k += 1
-        if k >= len(words):
-            return "", []
-        return os.path.basename(words[k]), words[k + 1:]
+        """(basename of the command word, index of the token after it), or ("", None).
+        Only a bounded prefix of each word is read: a word can hold a nested command that
+        runs to the end of the input, and every layer has one (linear, not quadratic)."""
+        for k, t in enumerate(tokens):
+            w = _unquote(cmd[t[1]:min(t[2], t[1] + 256)])
+            if not re.match(r"[A-Za-z_][A-Za-z0-9_]*=", w):
+                return os.path.basename(w), k + 1
+        return "", None
 
     def is_outer_data(tokens):
-        head, rest = head_of(tokens)
+        head, k = head_of(tokens)
         if head == "git":
-            sub, executes = _git_subcommand(rest)
+            sub, executes = _git_subcommand([_unquote(text(t)) for t in tokens[k:k + 64]])
             return sub in _OUTER_DATA_GIT and not executes
         return head in _OUTER_DATA_HEADS
 
@@ -1088,11 +1097,18 @@ def _inert_view(cmd):
         return True
 
     blank = []
+    runs_something = False
+    for li, segs in seg_table.items():
+        for tokens, _, _ in segs:
+            head, _ = head_of(tokens)
+            first = _unquote(cmd[tokens[0][1]:min(tokens[0][2], tokens[0][1] + 256)]) if tokens else ""
+            if head in _RUNNER_HEADS or head.startswith("python") or first.startswith(("./", "~/")):
+                runs_something = True
     # Heredoc bodies, matched to their << operators in order.
     ops = sorted((t[1], li) for li, layer in enumerate(layers) for t in layer
                  if t[0] == "w" and not t[3] and "<<" in text(t) and "<<<" not in text(t))
     bodies = [r for r in rereads if r[2] == "<<"]
-    if len(ops) == len(bodies):
+    if len(ops) == len(bodies) and not runs_something:
         for (pos, li), body in zip(ops, bodies):
             tok = next(t for t in layers[li] if t[0] == "w" and t[1] == pos)
             lj, si = where[(tok[1], tok[2])]
@@ -1101,17 +1117,19 @@ def _inert_view(cmd):
             # cat / tee, or what reads its message from stdin: git commit -F -, gh --body-file -.
             owner_reads_data = head in _DATA_HEADS or (head not in ("echo", "printf")
                                                        and is_outer_data(seg[0]))
-            # An unquoted delimiter runs the body's $( ) and backticks; `cat <<EOF > >(sh)`
-            # hands the body to a command: neither is data.
+            # An unquoted delimiter expands the body: $( ), backticks, and a `$` or `\`
+            # that a line continuation joins to the next line (`$\<newline>(cmd)`) can all
+            # run a command, so any of $, ` or \ keeps it visible. `cat <<EOF > >(sh)`
+            # hands the body to a command: not data either.
             delim_quoted = any(q in text(tok) for q in "'\"\\")
-            runs_substitutions = not delim_quoted and ("$(" in cmd[body[0]:body[1]]
-                                                       or "`" in cmd[body[0]:body[1]])
+            runs_substitutions = not delim_quoted and any(c in cmd[body[0]:body[1]] for c in "$`\\")
             if not text(seg[0][0]).startswith("<<") and owner_reads_data \
                     and not runs_substitutions and not any(t[3] for t in seg[0]) \
                     and not piped(seg) and flows_only_into_data(lj, pos):
                 blank.append((body[0], body[1]))
     # gh / glab message values, when they hold no command substitution.
-    quoted = [r for r in rereads if r[2] in ("'", '"')]
+    quoted = sorted(r for r in rereads if r[2] in ("'", '"'))
+    quoted_starts = [r[0] for r in quoted]
     for li, segs in seg_table.items():
         for tokens, before, after in segs:
             head, _ = head_of(tokens)
@@ -1128,9 +1146,10 @@ def _inert_view(cmd):
                     continue
                 if t[3]:
                     continue  # holds $( ) or backticks: its commands run
-                for a, b, kind in quoted:
-                    if span[0] <= a and b <= span[1] and "`" not in cmd[a:b] \
-                            and "$(" not in cmd[a:b]:
+                k0 = bisect.bisect_left(quoted_starts, span[0])
+                k1 = bisect.bisect_left(quoted_starts, span[1])
+                for a, b, kind in quoted[k0:k1]:
+                    if b <= span[1] and "`" not in cmd[a:b] and "$(" not in cmd[a:b]:
                         blank.append((a, b))
     if not blank:
         return cmd
@@ -1256,6 +1275,16 @@ def override_asserted(cmd):
         if _carries_override(seg):
             confirmed = True
         elif _segment_needs_confirming(seg):
+            return False
+    # A heredoc body that can run commands is not what the token leads
+    # (`CONFIRMED_DESTRUCTIVE=1 cat > x <<EOF` with `$(rm -rf y)` inside).
+    try:
+        _, rereads = _shell_parse(cmd)
+    except Exception:  # noqa: BLE001
+        return False
+    for a, b, kind in rereads:
+        body = cmd[a:b]
+        if kind == "<<" and any(c in body for c in "$`") and _segment_needs_confirming(body):
             return False
     return confirmed
 

@@ -91,17 +91,36 @@ _WRAPPERS = {
 }
 
 # A PID list produced by pgrep/pidof and handed to kill: `kill $(pgrep -x claude)`,
-# `pgrep claude | xargs kill`. The pgrep pattern is then the real target.
+# `pgrep claude | xargs kill`. The pgrep pattern is then the real target. Only these
+# calls count: a pgrep on its own (`pgrep -x claude; kill 123`) signals nothing.
 _PID_SOURCE_FED = re.compile(
-    r"(?:\$\(|`)\s*(?:\S*/)?(?:pgrep|pidof)\b"
-    r"|(?:^|[\s;&|(])(?:\S*/)?(?:pgrep|pidof)\b[^;&\n]*\|\s*(?:\S*/)?xargs\b[^;&|\n]*\bkill\b")
+    r"\bkill\b[^;&|\n]*(?:\$\(|`)\s*(?:\S*/)?(?:pgrep|pidof)\s+([^)`;&|\n]*)"
+    r"|(?:^|[\s;&|(])(?:\S*/)?(?:pgrep|pidof)\s+([^;&|\n]*)\|\s*(?:\S*/)?xargs\b[^;&|\n]*\bkill\b")
+_PGREP_VALUE_OPTS = ("-u", "-U", "-g", "-G", "-P", "-s", "-t", "-F", "-o")
+
+
+def _fed_pgrep_patterns(cmd):
+    pats = []
+    for m in _PID_SOURCE_FED.finditer(cmd):
+        rest = (m.group(1) if m.group(1) is not None else m.group(2) or "").split()
+        j = 0
+        while j < len(rest):
+            if rest[j] in _PGREP_VALUE_OPTS:
+                j += 2
+                continue
+            if not rest[j].startswith("-"):
+                pats.append(rest[j])
+            j += 1
+    return pats
 
 
 def signal_calls(cmd):
     """Yield (tool, [args]) for each kill/pkill/killall at a command position, after any
     wrapper that runs it (sudo, env, exec, timeout, nice, nohup, xargs, ...), plus
     pgrep/pidof calls whose PIDs are fed to kill (reported as "pgrep")."""
-    fed = bool(_PID_SOURCE_FED.search(cmd))
+    fed = _fed_pgrep_patterns(cmd)
+    if fed:
+        yield "pgrep", fed
     for seg in segments(cmd):
         toks = seg.strip().split()
         if not toks:
@@ -132,18 +151,6 @@ def signal_calls(cmd):
         tool = os.path.basename(toks[i])
         if tool in ("kill", "pkill", "killall"):
             yield tool, toks[i + 1:]
-        elif tool in ("pgrep", "pidof") and fed:
-            # Only the pattern: an option's value (`-u alice`, `-P 1`) is not a name.
-            pats, rest = [], toks[i + 1:]
-            j = 0
-            while j < len(rest):
-                if rest[j] in ("-u", "-U", "-g", "-G", "-P", "-s", "-t", "-F", "-o"):
-                    j += 2
-                    continue
-                if not rest[j].startswith("-"):
-                    pats.append(rest[j])
-                j += 1
-            yield "pgrep", pats
 
 
 def main():
@@ -151,7 +158,8 @@ def main():
         data = json.load(sys.stdin)
     except Exception:
         sys.exit(0)
-    if data.get("tool_name") != "Bash":
+    # A Bash matcher also receives Monitor commands (Claude Code hooks docs).
+    if data.get("tool_name") not in ("Bash", "Monitor"):
         sys.exit(0)
     cmd = (data.get("tool_input") or {}).get("command") or ""
 
@@ -238,6 +246,8 @@ def analyse(cmd, chain):
             # argv is its own flags, never a carried-in payload.
             for pat in targets:
                 for pid, ccmd in chain:
+                    if pid == os.getpid():
+                        continue  # this guard's own short-lived process is not the session
                     argv0 = ccmd.split()[0] if ccmd else ""
                     base = os.path.basename(argv0)
                     hay = [argv0, base]

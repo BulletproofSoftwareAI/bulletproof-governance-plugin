@@ -24,6 +24,11 @@ import stat
 import sys
 
 HOME = os.path.expanduser("~")
+try:  # the account's real home too: $HOME alone could be pointed away from the secret files
+    import pwd
+    _PW_HOME = pwd.getpwuid(os.getuid()).pw_dir
+except Exception:  # noqa: BLE001
+    _PW_HOME = HOME
 
 # Files whose values are secret regardless of shape. GLOBS, not fixed paths, so
 # the same script works on every machine without editing — a machine-specific list
@@ -38,6 +43,8 @@ SECRET_GLOBS = [
     ".env",
     ".env.local",
 ]
+if _PW_HOME and os.path.realpath(_PW_HOME) != os.path.realpath(HOME):
+    SECRET_GLOBS += [g.replace(HOME, _PW_HOME, 1) for g in SECRET_GLOBS if g.startswith(HOME + "/")]
 # Site-specific additions (e.g. a service account's env file, a compose stack's .env):
 # one glob per line in redact-globs.txt BESIDE this script (root-owned when installed,
 # so a session cannot edit it), '#' comments allowed, a leading ~ means $HOME. See
@@ -54,7 +61,8 @@ except OSError:
 
 # label -> pattern. Order matters; longer/more specific first.
 SHAPES = [
-    ("private-key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S)),
+    ("private-key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----.*?"
+                               r"-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----", re.S)),
     ("bot-token",   re.compile(r"\b\d{8,10}:[A-Za-z0-9_-]{30,}")),
     ("jwt",         re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b")),
     ("aws-key",     re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
@@ -78,6 +86,9 @@ SHAPES = [
 GIT_SHA = re.compile(r"\b[0-9a-f]{40}\b")
 
 MIN_LITERAL = 12  # below this, masking creates noise rather than safety
+# A line of a MULTI-line mount value (recovery codes, one per line) down to this length is
+# a literal of its own: output is masked line by line, so the whole value never matches.
+MIN_LINE_LITERAL = 8
 
 
 def harvest_literals():
@@ -167,8 +178,9 @@ def _mount():
                 if text is None:
                     continue
                 files += 1
-                for v in [text.strip()] + [ln.strip() for ln in text.splitlines()]:
-                    if len(v) < MIN_LITERAL:
+                lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+                for v in [text.strip()] + lines:
+                    if len(v) < (MIN_LINE_LITERAL if len(lines) > 1 else MIN_LITERAL):
                         continue
                     vals.add(v)
                     if (chars < SECRET_DIR_MAX_WINDOW_CHARS and len(windows) < MAX_WINDOWS
@@ -236,8 +248,8 @@ WITHHELD = "redact-secrets: output withheld (redactor error)\n"
 # no END marker (`head -3 id_ed25519`, a cut-off stream) is still key material: everything
 # from the BEGIN marker on is replaced, and key-body lines that follow a block cut off at
 # PEM_MAX_LINES stay replaced until a line that is not key body.
-PEM_BEGIN = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
-PEM_END = re.compile(r"-----END [A-Z ]*PRIVATE KEY-----")
+PEM_BEGIN = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----")
+PEM_END = re.compile(r"-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----")
 PEM_BODY = re.compile(r"^\s*(?:[A-Za-z0-9+/=]+|[A-Za-z-]+:.*)?\s*$")
 PEM_MAX_LINES = 400
 KEY_PLACEHOLDER = "<redacted:private-key>\n"
