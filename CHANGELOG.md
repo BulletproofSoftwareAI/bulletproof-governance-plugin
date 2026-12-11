@@ -37,16 +37,19 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   store never holds up the verdict. `hooks/audit_step_run.sh` records prompts, tool calls,
   tool results, harness refusals and stops; it is not registered in `hooks/hooks.json` yet.
   Stored content is redacted leaf by leaf on the decoded tool input (secret key/value
-  pairs, including inside longer names, quoted or not; secret flags such as `--password`
-  and `curl -u`; URL credentials; authorization headers; private key blocks; common token
-  formats) with linear-time patterns, and clipped (`GOVERNANCE_AUDIT_PAYLOAD_MAX`,
+  pairs, including inside longer names, quoted or not; secret flags such as `--password`,
+  `--client-secret`, `curl -u` and `mysql -p`; URL credentials and webhook URLs; `.netrc`
+  entries; authorization headers; private key blocks; common token formats) with
+  linear-time patterns, and clipped (`GOVERNANCE_AUDIT_PAYLOAD_MAX`,
   `GOVERNANCE_AUDIT_CONTENT=hash`); no hash of unredacted content is kept. The step hook
   answers within 6 s even when the store is locked. Events queued with `emit_nowait` are
   flushed before a hook process exits.
 - **The audit store can never decide a verdict.** A chain that cannot be opened (its
   metadata removed, a row that cannot be hashed) is reported on stderr and its events are
   buffered; it no longer raises into the policy engine, whose caller fails open. Buffer
-  replay writes one event per transaction, so one bad event cannot hold back the rest.
+  replay writes one event per transaction, so one bad event cannot hold back the rest; it
+  is skipped while the chain refuses writes and bounded to 1 s per process. The approval
+  gate's reason (which can name the outbound content's SHA-256) is kept off the chain.
 - **Existing audit DBs are migrated in place**, in committed batches. A hook spends at
   most `GOVERNANCE_AUDIT_MIGRATE_BUDGET_S` (default 2 s) hashing an old DB and the next
   call resumes, so a large trail never pushes a verdict past the hook timeout;

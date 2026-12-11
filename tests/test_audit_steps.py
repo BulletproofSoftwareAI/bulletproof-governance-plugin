@@ -243,6 +243,14 @@ _SECRET_CASES = [
     "-----BEGIN OPENSSH PRIVATE KEY-----\n" + _V + "\n-----END OPENSSH PRIVATE KEY-----",
     "client_secret: '" + _V + " with spaces'",
     "eyJ" + _V[:12] + "." + _V[:12] + "." + _V[:12],
+    {"headers": {"Authorization": "Basic " + _V}},
+    {"pass": _V}, {"pwd": _V},
+    "mysql -u root -p" + _V + " app",
+    "sshpass -p " + _V + " ssh host",
+    "docker login -u me -p " + _V + " registry.example",
+    "tool --client-secret " + _V,
+    "curl https://hooks.slack.com/services/T0/B0/" + _V,
+    "machine host.example login me password " + _V,
 ]
 
 
@@ -315,10 +323,15 @@ def test_secrets_in_real_tool_input_are_redacted_end_to_end():
 
 def test_redaction_keeps_ordinary_prose():
     mod = _audit_step_module()
-    # ("bearer <word>" is still redacted by the shared built-in restricted pattern.)
+    # The shared built-in restricted patterns (memory_governor) still redact "bearer <word>"
+    # and "<keyword> <sep> <anything>" such as "secret: true" or "token == None"; they are
+    # kept equal to the shipped classification file, so they are not narrowed here.
     for text in ("This is a basic example of token handling",
                  "Basic configuration explained", "session_id: abc123",
-                 "tokenizer: bpe", "max_tokens=512", "primary key: id"):
+                 "tokenizer: bpe", "max_tokens=512", "primary key: id",
+                 "token_count = 5",
+                 "git clone ssh://git@github.com/o/r.git", "cookie_jar = {}",
+                 "mysql -u root -p", "secret_name: prod-db"):
         assert mod.content_fields(text)[0] == text, text
 
 
@@ -341,6 +354,45 @@ def test_a_broken_chain_never_turns_a_deny_into_an_allow(tmp_path):
                            capture_output=True, text=True, env=env, timeout=60)
     assert json.loads(again.stdout)["decision"] == "block", again.stderr[-2000:]
     assert "NOT recording on the hash chain" in again.stderr
+
+
+def test_a_broken_chain_does_not_slow_every_later_call(tmp_path):
+    """With the chain refusing writes, buffered events pile up; opening the bus must not
+    replay (and re-fail) all of them on every call, or a hook would drift past its timeout."""
+    import time
+    bus = AuditBus(db_path=tmp_path / "audit.db", buffer_path=tmp_path / "b.json")
+    ev = bus._build_event(EventType.PROMPT, {"agent_id": "a", "audit_session_id": SID}, "info")
+    ev.pop("_payload", None)
+    bus.emit(EventType.PROMPT, {"agent_id": "a", "audit_session_id": SID})  # one chained row
+    c = sqlite3.connect(str(tmp_path / "audit.db"))
+    c.execute("DROP TABLE audit_chain_meta")
+    c.commit()
+    line = json.dumps(ev) + "\n"
+    (tmp_path / "b.json").write_text(line * 60000)
+    t0 = time.monotonic()
+    again = AuditBus(db_path=tmp_path / "audit.db", buffer_path=tmp_path / "b.json")
+    assert time.monotonic() - t0 < 2
+    assert again.chain_error and "metadata was removed" in again.chain_error
+    again.emit(EventType.PROMPT, {"agent_id": "a", "audit_session_id": SID})  # buffered
+    assert (tmp_path / "b.json").read_text().count("\n") == 60001
+
+
+def test_gate_verdict_keeps_no_content_digest_on_the_chain(monkeypatch, tmp_path):
+    _bus_here(monkeypatch, tmp_path)
+    mod = _load_gate()
+    digest = "b21b082e214a4daf-f9dfe16a5b35976b-ad19dc052729287d-7fd39414f7df84a5"
+    monkeypatch.setattr(mod, "is_outbound", lambda *_a, **_k: True)
+    monkeypatch.setattr(mod, "evaluate", lambda *_a, **_k: {
+        "decision": "deny", "reason": "Review needed. Content SHA-256: " + digest, "sha256": ""})
+    monkeypatch.setattr(mod.sys, "stdin", io.StringIO(json.dumps(
+        {"tool_name": "Artifact", "tool_input": {}, "session_id": SID, "tool_use_id": "toolu_H"})))
+    with redirect_stdout(io.StringIO()), pytest.raises(SystemExit):
+        mod.main()
+    c = sqlite3.connect(str(tmp_path / "audit.db"))
+    row = " ".join(str(x) for x in c.execute("SELECT * FROM audit_events").fetchone())
+    assert digest not in row and digest.replace("-", "") not in row
+    stored = c.execute("SELECT content FROM audit_payloads").fetchone()[0]
+    assert digest not in stored and "Review needed" in stored and "omitted" in stored
 
 
 def test_buffer_replay_keeps_only_the_events_it_cannot_write(tmp_path):

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Governance audit-step hook: one hash-chained audit row per step of a session.
 
-Registered (through hooks/audit_step_run.sh) on UserPromptSubmit, PreToolUse,
+Meant to be registered (through hooks/audit_step_run.sh; not yet in hooks/hooks.json) on UserPromptSubmit, PreToolUse,
 PostToolUse, PostToolUseFailure, PermissionDenied, Stop, SubagentStop and StopFailure.
 Each call appends one row to the governance audit trail (governance/lib/audit_bus.py,
 chained by governance/lib/audit_chain.py) keyed by session_id, build_id and, for tool
@@ -95,28 +95,52 @@ def _payload_max() -> int:
 _NAME = r"[A-Za-z0-9_.\-]"
 _KEYWORDS = (r"(?:passw(?:or)?d|passphrase|secret|token(?![a-z])|api[_\-]?key|apikey|"
              r"private[_\-]?key|access[_\-]?key|credential|cookie)")
-_SECRET_KEY = (r"(?<![A-Za-z0-9_.\-])" + _NAME + r"{0,40}" + _KEYWORDS + _NAME
+# Names that only describe a secret (token_count, cookie_jar, secret_name) are not secrets.
+_BENIGN = (r"(?![_\-.]?(?:counts?|types?|len|length|limits?|max|min|budget|usage|names?|"
+           r"paths?|files?|urls?|uri|endpoints?|expir[a-z]*|ttl|jar|store|kind|format|"
+           r"headers?|fields?|env|var|ids?|index|size)(?![A-Za-z0-9]))")
+_SECRET_KEY = (r"(?<![A-Za-z0-9_.\-])" + _NAME + r"{0,40}" + _KEYWORDS + _BENIGN + _NAME
                + r"{0,40}(?![A-Za-z0-9_.\-])")
 # Environment-style names ending in _KEY, _PASS, ... (case-sensitive: OPENAI_KEY=, not key=).
 _ENV_KEY = r"(?<![A-Za-z0-9_])[A-Z][A-Z0-9_]{0,60}_(?:KEY|PASS|PWD|AUTH|PAT|DSN)(?![A-Za-z0-9_])"
 _ANY_KEY = r"(?:(?i:" + _SECRET_KEY + r")|" + _ENV_KEY + r")"
-_SECRET_NAME = re.compile(r"\A(?:(?i:" + _NAME + r"{0,40}" + _KEYWORDS + _NAME + r"{0,40})|"
-                          r"[A-Z][A-Z0-9_]{0,60}_(?:KEY|PASS|PWD|AUTH|PAT|DSN))\Z")
+# A dict key whose whole value is a secret: the names above, an environment-style name,
+# or a header/field that holds a credential on its own.
+_SECRET_NAME = re.compile(r"\A(?:(?i:" + _NAME + r"{0,40}" + _KEYWORDS + _BENIGN + _NAME
+                          + r"{0,40})|[A-Z][A-Z0-9_]{0,60}_(?:KEY|PASS|PWD|AUTH|PAT|DSN)|"
+                          r"(?i:(?:proxy-)?authorization|pass|passwd|pwd|auth))\Z")
+# Values that are plainly not secrets, so "secret: true" or "token == None" stay readable.
+_PLAIN_VALUE = r"(?!(?:true|false|null|none|nil|yes|no|on|off|\{\}|\[\])(?![A-Za-z0-9_]))"
 _AUDIT_SECRET_PATTERNS = [
     # PEM private key blocks, whole; and one whose end was clipped away, to the end.
     (re.compile(r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----.*?-----END [A-Z0-9 ]{0,40}"
                 r"PRIVATE KEY-----", re.S), REDACTED),
     (re.compile(r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----.*", re.S), REDACTED),
-    # Credentials in a URL: scheme://user:password@host or scheme://token@host.
-    (re.compile(r"(?i)\b([a-z][a-z0-9+.\-]{0,30}://)[^/\s@\"'<>]{1,512}@"),
-     r"\1" + REDACTED + "@"),
+    # Credentials in a URL: scheme://user:password@host or scheme://token@host (a plain
+    # user such as ssh://git@host is kept).
+    (re.compile(r"(?i)\b([a-z][a-z0-9+.\-]{0,30}://)(?:[^/\s@:\"'<>]{1,256}:[^/\s@\"'<>]{1,512}"
+                r"|[A-Za-z0-9_\-]{20,256})@"), r"\1" + REDACTED + "@"),
+    # Webhook URLs whose path is the credential.
+    (re.compile(r"(?i)(\bhttps?://hooks\.slack\.com/(?:services|workflows|triggers)/)"
+                r"[A-Za-z0-9/_\-]+"), r"\1" + REDACTED),
+    (re.compile(r"(?i)(\bhttps?://(?:canary\.|ptb\.)?discord(?:app)?\.com/api/webhooks/"
+                r"[0-9]{1,30}/)[A-Za-z0-9_\-]+"), r"\1" + REDACTED),
+    # .netrc entries.
+    (re.compile(r"(\b(?:machine\s+\S{1,256}|default)(?:\s+(?:login|account)\s+\S{1,256}){0,3}"
+                r"\s+password\s+)\S+"), r"\1" + REDACTED),
     # Authorization headers, whatever the scheme; a bare bearer token of real length.
     (re.compile(r"(?i)\b((?:proxy-)?authorization[\"']?\s*[:=]\s*[\"']?"
                 r"(?:(?:bearer|basic|token|digest|apikey)\s+)?)[^\s\"',;]+"), r"\1" + REDACTED),
     (re.compile(r"(?i)\b(bearer\s+)[A-Za-z0-9\-._~+/]{16,}=*"), r"\1" + REDACTED),
-    # Command-line flags: --password X, --token=X, curl -u user:password.
-    (re.compile(r"(?i)((?<![A-Za-z0-9_\-])--?(?:password|passwd|pass|token|secret|api-?key|"
-                r"access-?key|auth-?token)(?:=|\s+)[\"']?)(?!-)[^\s\"';&|]+"), r"\1" + REDACTED),
+    # Command-line flags: --password X, --client-secret=X, --token X, curl -u user:password,
+    # and -p (attached or not) for the tools where it is the password.
+    (re.compile(r"(?i)((?<![A-Za-z0-9_\-])--?(?:[a-z0-9]{1,20}-){0,2}(?:password|passwd|pass|"
+                r"token|secret|api-?key|access-?key|auth-?token)(?:=|\s+)[\"']?)(?!-)"
+                r"[^\s\"';&|]+"), r"\1" + REDACTED),
+    (re.compile(r"(\b(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump|sshpass)\b"
+                r"[^\n;|&]{0,300}?\s-p\s?)(?![\s-])[^\s;|&'\"]+"), r"\1" + REDACTED),
+    (re.compile(r"(\b(?:docker|podman|nerdctl|buildah|helm(?:\s+registry)?)\s+login\b"
+                r"[^\n;|&]{0,300}?\s-p(?:=|\s+))(?!-)[^\s;|&'\"]+"), r"\1" + REDACTED),
     (re.compile(r"((?<![A-Za-z0-9_\-])(?:-u|--user)(?:=|\s+)[\"']?[^\s:\"']{1,256}:)"
                 r"[^\s\"']+"), r"\1" + REDACTED),
     # Token formats with a fixed prefix.
@@ -131,11 +155,11 @@ _AUDIT_SECRET_PATTERNS = [
     (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), REDACTED),
     (re.compile(r"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}"), REDACTED),
     # key = "quoted value" / "key": "value" (the value up to its closing quote).
-    (re.compile("(" + _ANY_KEY + r"[\"']?\s*[:=]\s*)([\"'])((?:\\.|(?!\2)[^\\])*)\2"),
+    (re.compile("(" + _ANY_KEY + r"[\"']?\s*(?:=(?!=)|:)\s*)([\"'])((?:\\.|(?!\2)[^\\])*)\2"),
      r"\1\2" + REDACTED + r"\2"),
     # key=value / key: value, unquoted (to the next space, quote or separator).
-    (re.compile("(" + _ANY_KEY + r"[\"']?\s*[:=]\s*)(?![\"'\s])[^\s\"',;&}\]]+"),
-     r"\1" + REDACTED),
+    (re.compile("(" + _ANY_KEY + r"[\"']?\s*(?:=(?!=)|:)\s*)(?![\"'\s\\=])" + _PLAIN_VALUE
+                + r"[^\s\"',;&}\]]+"), r"\1" + REDACTED),
 ]
 
 
@@ -202,8 +226,15 @@ def content_fields(value):
         json.dumps(value, sort_keys=True, ensure_ascii=False, default=str)
     raw_len = len(original.encode("utf-8", "replace"))
     clean = redact_value(value, limit + REDACT_MARGIN)
-    text = clean if isinstance(clean, str) else \
-        json.dumps(clean, sort_keys=True, ensure_ascii=False, default=str)
+    if isinstance(clean, str):
+        text = clean
+    else:
+        # Once more over the JSON text with the audit patterns (not the built-in ones,
+        # whose \S+ could eat a closing quote): this catches a credential whose name and
+        # value sit in different places, such as {"Authorization": "Basic ..."}.
+        text = json.dumps(clean, sort_keys=True, ensure_ascii=False, default=str)
+        for rx, repl in _AUDIT_SECRET_PATTERNS:
+            text = rx.sub(repl, text)
     data = text.encode("utf-8", "replace")
     truncated = raw_len > limit or len(data) > limit or CLIP_MARK in text
     if len(data) > limit:

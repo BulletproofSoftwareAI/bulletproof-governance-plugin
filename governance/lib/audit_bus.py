@@ -1167,8 +1167,16 @@ class AuditBus:
     # ------------------------------------------------------------------
     # Buffer replay
     # ------------------------------------------------------------------
+    # Seconds one process may spend replaying buffered events (they run in the hook's main
+    # thread, before its verdict); what is left waits for the next process.
+    REPLAY_BUDGET_S = 1.0
+
     def _replay_buffer_if_needed(self) -> None:
         if not self.buffer_path.exists():
+            return
+        if self.chain_error:
+            # The chain refuses every write until it is repaired: replaying would only
+            # re-read a growing buffer on every call. Leave it for after the repair.
             return
         replay_path = self.buffer_path.with_suffix(".replaying")
         try:
@@ -1177,24 +1185,37 @@ class AuditBus:
             shutil.move(str(self.buffer_path), str(replay_path))
 
         # One transaction per event: an event that cannot be written stays in the buffer
-        # and does not hold back the others.
+        # and does not hold back the others. Bounded by REPLAY_BUDGET_S; a chain error
+        # (every later write would fail the same way) stops the replay at once.
+        import time
         kept: list = []
+        failed = 0
         try:
             with open(replay_path) as f:
                 lines = [line for line in f if line.strip()]
+            deadline = time.monotonic() + self.REPLAY_BUDGET_S
             conn = self._get_connection()
             try:
-                for line in lines:
+                for i, line in enumerate(lines):
+                    if time.monotonic() >= deadline:
+                        kept.extend(lines[i:])
+                        break
                     try:
                         event = json.loads(line)
                         with audit_chain.write_tx(conn):
                             self._insert_event(conn, event)
-                    except Exception as exc:  # noqa: BLE001
-                        logger.warning("audit buffer replay: event kept (%s)",
-                                       type(exc).__name__)
-                        kept.append(line if line.endswith("\n") else line + "\n")
+                    except audit_chain.ChainError:
+                        kept.extend(lines[i:])
+                        failed += 1
+                        break
+                    except Exception:  # noqa: BLE001 - this one event is bad
+                        kept.append(line)
+                        failed += 1
             finally:
                 conn.close()
+            kept = [x if x.endswith("\n") else x + "\n" for x in kept]
+            if failed:
+                logger.warning("audit buffer replay: %d event(s) could not be written", failed)
         except Exception as exc:  # noqa: BLE001 - the store is not reachable at all
             logger.warning("audit buffer replay failed (%s); buffer kept for the next run",
                            type(exc).__name__)
@@ -1208,8 +1229,9 @@ class AuditBus:
                 fd = os.open(self.buffer_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
                 with os.fdopen(fd, "a") as f:
                     f.writelines(kept)
-                sys.stderr.write("governance: %d buffered audit event(s) could not be "
-                                 "written and stay in %s\n" % (len(kept), self.buffer_path))
+                if failed:
+                    sys.stderr.write("governance: %d buffered audit event(s) not written yet; "
+                                     "they stay in %s\n" % (len(kept), self.buffer_path))
             replay_path.unlink()
         except Exception as exc:  # noqa: BLE001
             logger.warning("audit buffer replay bookkeeping failed (%s)", type(exc).__name__)

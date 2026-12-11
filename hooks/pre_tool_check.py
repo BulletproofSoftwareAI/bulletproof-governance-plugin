@@ -34,8 +34,9 @@ AUDIT_BUDGET_S = 2.0
 def _finish(output: dict, manifest, tool_name: str, action: str, reason: str = "") -> None:
     """Print the hook's answer, after recording it on the audit chain as a decision (the
     call goes through) or a refusal (it is blocked), keyed by the call's tool_use_id.
-    Recording never changes the answer and is bounded by AUDIT_BUDGET_S (a busy or slow
-    store cannot push the verdict past the hook timeout); a failure is reported loudly."""
+    Recording never changes the answer and this record is bounded by AUDIT_BUDGET_S; a
+    failure is reported loudly. (The policy engine's own policy_check write, earlier in the
+    hook, still waits on SQLite's busy timeout as it did before this record existed.)"""
     if manifest is not None:
         import threading
 
