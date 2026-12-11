@@ -335,7 +335,15 @@ What else differs on the plugin-armed copies:
   or switch the guard off for the moment and back on afterwards. The per-command
   `CONFIRMED_DESTRUCTIVE=1` prefix for shell commands still works on every copy; it counts
   only as a leading assignment of a command (`CONFIRMED_DESTRUCTIVE=1 rm -rf build`), never
-  inside a comment, a quoted string or an `echo`.
+  inside a comment, a quoted string or an `echo`, and it confirms only the command it
+  leads: in `rm -rf x; CONFIRMED_DESTRUCTIVE=1 true` the `rm` is still stopped.
+- **Text that is only data is not read as a command.** The body of a heredoc read by
+  `cat`, `tee`, `git commit|tag|notes -F -` or `gh ... --body-file -`, and the value of a
+  `gh`/`glab` message flag (`--body`, `--title`, ...), are skipped by the destructive
+  matchers, so `git commit -m "$(cat <<'EOF' ... EOF)"` whose message mentions
+  `git push --force` goes through. They are still read when anything could run them: a
+  pipe (`cat <<EOF | bash`), a substitution handed to `bash -c`, `ssh` or `eval`, an
+  unquoted delimiter whose body holds `$( )` or backticks, or a process substitution.
 - **No auto-approval.** The guards never answer `allow`: a call they pass goes on through
   Claude Code's own permission flow. The secret-output guard's rewrite (the command piped
   through the redactor) is judged by your permission rules as the command that will run,
@@ -344,7 +352,30 @@ What else differs on the plugin-armed copies:
   `Bash` more broadly for such runs, or switch the guard off for them.
 - **Output streams.** The redactor masks and writes output line by line (a private-key
   block is held until its END line), so a long-running command or a `Monitor` watch that
-  touches secret material shows its output as it comes.
+  touches secret material shows its output as it comes. A key block with no END line
+  (`head -3 id_ed25519`, a cut-off stream) is masked from its BEGIN line on.
+- **Nothing in the environment picks the code.** `hooks/guard_run.sh` takes its Python
+  from a fixed list, runs it with `-I -X utf8`, and drops `DEVELOPER_DIR`, `SDKROOT`,
+  `TOOLCHAINS` and the loader variables first (the macOS `/usr/bin/python3` stub runs
+  `$DEVELOPER_DIR/usr/bin/xcrun`). Hook input is read as UTF-8 whatever the locale.
+
+**Limits of the armed guards**, stated plainly. They are pattern-based protection on top of
+Claude Code's permission prompts, not a sandbox:
+
+- A project's `.claude/settings.json` can set `"disableAllHooks": true`, which turns off
+  every hook, these included. Only managed settings (hardened mode,
+  docs/HARDENED-MODE.md) close that.
+- Shell commands a skill injects into its own prompt run without `PreToolUse` hooks, so
+  no guard sees them.
+- A script an interpreter runs (`python3 - <<'PY'`, `node -e`) is read as text: one that
+  merely mentions `git push --force` or `DROP TABLE` is stopped like one that runs it.
+  Write such a script to a file first, or confirm it.
+- A command the secret-output guard rewrites runs in a subshell, so a `cd` or `export`
+  inside it does not carry over to the next command.
+- A secret split across lines (`fold -w 10 .env`) is not recognised by the redactor.
+- The self-kill guard recognises `kill`, `pkill`, `killall`, and `pgrep`/`pidof` output fed
+  to `kill`, behind the common wrappers (`sudo`, `env`, `exec`, `timeout`, `nice`,
+  `nohup`, `xargs`); a PID computed any other way is not traced.
 
 ## Opt-in guards
 

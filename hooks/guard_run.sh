@@ -11,13 +11,18 @@
 #   - the interpreter comes from the fixed list below, never from GOVERNANCE_PYTHON or PATH;
 #   - it runs with -I, so PYTHONPATH / PYTHONSTARTUP / the user site are ignored;
 #   - the guards are found beside this script, never through CLAUDE_PLUGIN_ROOT;
-#   - `bash -p` (in the registered command) ignores BASH_ENV and exported functions.
+#   - `bash -p` (in the registered command) ignores BASH_ENV and exported functions;
+#   - the loader and macOS toolchain selectors are dropped before anything runs: the
+#     /usr/bin/python3 stub runs `$DEVELOPER_DIR/usr/bin/xcrun`, so a DEVELOPER_DIR set in a
+#     project's settings `env` block would otherwise pick the code.
 # The four guards need the standard library only, so any Python 3.9+ will do.
 #
 # NEVER BLOCKS BY ITSELF. A guard that cannot run (no Python 3.9+, a missing file, an
 # unknown name) passes the call with a note on stderr: these guards are protection added
 # on top of Claude Code's own permission prompts, and a broken launcher must not turn into
 # a tool outage. The guards' own failure postures are in guards/README.md.
+
+unset DEVELOPER_DIR SDKROOT TOOLCHAINS LD_PRELOAD LD_AUDIT LD_LIBRARY_PATH GCONV_PATH
 
 NAME="${1:-}"
 
@@ -56,4 +61,7 @@ for c in /usr/bin/python3 /bin/python3 /usr/local/bin/python3 /opt/homebrew/bin/
 done
 [ -n "$PY" ] || _pass "no Python 3.9+ at /usr/bin/python3, /bin/python3, /usr/local/bin/python3 or /opt/homebrew/bin/python3; $NAME did not run"
 
-exec "$PY" -I "$LAUNCHER" "$NAME"
+# -X utf8: hook input is UTF-8 JSON whatever the locale. Under LC_ALL=C or an ISO-8859 locale
+# a non-ASCII character would otherwise fail to decode (the guard would pass the call) or be
+# re-encoded wrongly in a rewritten command.
+exec "$PY" -I -X utf8 "$LAUNCHER" "$NAME"

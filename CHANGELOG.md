@@ -29,8 +29,18 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   `rm -rf` through `Monitor` passed), and the secret-output guard is registered on
   `Bash|Monitor` so its rewrite applies to `Monitor` watches too.
 - **The `CONFIRMED_DESTRUCTIVE=1` override counts only as a leading assignment** of a
-  command, as the shell reads it. A plain substring match let `rm -rf x # CONFIRMED_DESTRUCTIVE=1`
-  and `echo CONFIRMED_DESTRUCTIVE=1; rm -rf x` through.
+  command, as the shell reads it, and confirms only that command. A plain substring match
+  let `rm -rf x # CONFIRMED_DESTRUCTIVE=1` and `echo CONFIRMED_DESTRUCTIVE=1; rm -rf x`
+  through, and one token used to unlock every other part of the command
+  (`rm -rf x; CONFIRMED_DESTRUCTIVE=1 true`).
+- **A message that mentions a destructive command is not stopped.** The destructive
+  matchers skip heredoc bodies read by `cat`, `tee`, `git commit|tag|notes -F -` or
+  `gh --body-file -`, and `gh`/`glab` message-flag values, when nothing can run them. Claude
+  Code's own `git commit -m "$(cat <<'EOF' ... EOF)"` and `gh pr create --body "$(cat <<'EOF'`
+  forms were denied whenever the text named `git push --force`, `rm -rf`, `DROP TABLE` or
+  `docker system prune`. A pipe into a shell, `bash -c`/`ssh`/`eval` around the
+  substitution, an unquoted delimiter with `$( )` or backticks in the body, or a process
+  substitution keeps the text read.
 - **The redactor streams.** It masks and writes line by line (a private-key block is held
   until its END line), so a long-running command that touches secret material shows its
   output as it comes, instead of all at once when it exits.
@@ -38,7 +48,9 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   code with `(exit N)` instead of `exit N`, so what Claude Code runs after the command (its
   working-directory bookkeeping) still runs.
 - **Self-kill guard:** `kill $PPID` / `kill "${PPID}"` (the session itself, seen from the
-  Bash tool's shell) and `env kill` / `exec kill` forms are refused too.
+  Bash tool's shell), `/bin/kill`, kills behind `env`, `exec`, `timeout`, `nice`, `nohup` or
+  `xargs`, and `kill $(pgrep ...)` / `pgrep ... | xargs kill` aimed at the session are
+  refused too.
 - **Credential-write guard:** covers `memory_store` under any MCP registration name
   (`mcp__<server>__memory_store`, including a plugin-bundled server's).
 - **No developer-tools dialog on macOS.** The guard launcher skips `/usr/bin/python3` when
@@ -51,6 +63,17 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   blocked. Background jobs and `nohup` are still denied. Tested under bash, zsh and sh.
 
 ### Fixed
+- **A project could replace the guards' interpreter.** The macOS `/usr/bin/python3` stub
+  runs `$DEVELOPER_DIR/usr/bin/xcrun`, so a `DEVELOPER_DIR` set in a project's settings
+  `env` block ran the project's own program in place of every guard (and of the approval
+  gate), hardened mode included. `hooks/guard_run.sh` and `hooks/approval_gate_run.sh`
+  now drop `DEVELOPER_DIR`, `SDKROOT`, `TOOLCHAINS` and the loader variables first.
+- **Non-ASCII input under a non-UTF-8 locale.** Under `LC_ALL=en_US.US-ASCII` the hook
+  JSON failed to decode and every guard passed the call; under ISO-8859-1 a rewritten
+  command came back with its characters mangled. The guards now run with `-X utf8`.
+- **A private key with no END line leaked through the redactor** (`head -3 id_ed25519`).
+  Everything from the BEGIN line on is now masked, and key-body lines after a block cut
+  off at the line cap stay masked.
 - **The credential-write and secret-output guards no longer approve calls on the user's
   behalf.** `credential_write_guard` answered `permissionDecision: "allow"` for every write
   it passed and `secret_output_guard` for every command it rewrote. Claude Code reads
@@ -73,7 +96,15 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   `HOME`/`CLAUDE_CONFIG_DIR` pointed at a repository's own `guards.json` switches a guard
   off; the override token, Monitor, `$PPID`, any-name `memory_store`, the streaming
   redactor and the wrapper's exit code are covered; no Python, a missing guard, a missing optional module or
-  `ps`, a missing redactor and a crashing guard all pass ordinary calls.
+  `ps`, a missing redactor and a crashing guard all pass ordinary calls. Second review: a
+  `DEVELOPER_DIR` with its own `xcrun`, three locales with non-ASCII input, a key with no
+  END line, the override token per segment, self-kill wrappers and `pgrep` feeds, and 12
+  heredoc/substitution forms that do run are each covered; the realistic set is now 61
+  calls, including commit and PR messages that mention destructive commands. Payloads are
+  sent as raw UTF-8.
+- **Limits** are listed in docs/CONFIGURATION.md, "Limits of the armed guards": a
+  project's `disableAllHooks`, skill-injected commands, interpreter heredocs read as text,
+  `cd` inside a rewritten command, secrets split across lines.
 
 ## 0.4.1 — 2026-12-10
 

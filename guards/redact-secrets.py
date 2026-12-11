@@ -232,10 +232,15 @@ WITHHELD = "redact-secrets: output withheld (redactor error)\n"
 
 # A private key spans lines, and its shape is only recognisable whole: lines from a BEGIN
 # marker to its END marker are held and masked as one block (at most PEM_MAX_LINES lines,
-# so a BEGIN with no END cannot hold the output back indefinitely).
+# so a BEGIN with no END cannot hold the output back indefinitely). A block that ends with
+# no END marker (`head -3 id_ed25519`, a cut-off stream) is still key material: everything
+# from the BEGIN marker on is replaced, and key-body lines that follow a block cut off at
+# PEM_MAX_LINES stay replaced until a line that is not key body.
 PEM_BEGIN = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
 PEM_END = re.compile(r"-----END [A-Z ]*PRIVATE KEY-----")
+PEM_BODY = re.compile(r"^\s*(?:[A-Za-z0-9+/=]+|[A-Za-z-]+:.*)?\s*$")
 PEM_MAX_LINES = 400
+KEY_PLACEHOLDER = "<redacted:private-key>\n"
 
 
 def _masked(text, literals):
@@ -261,27 +266,48 @@ def main():
         literals = []
     out = sys.stdout.buffer
     held = []
+    in_cut_key = False
 
-    def emit(text):
+    def write(text):
         # UTF-8 bytes, not the locale's encoding: under ISO-8859-1 a character it lacks made
         # the write raise, and the whole output was withheld (review 0.3.11 r3, LOW 5).
-        out.write(_masked(text, literals).encode("utf-8", errors="replace"))
+        out.write(text.encode("utf-8", errors="replace"))
         out.flush()
+
+    def emit(text):
+        write(_masked(text, literals))
+
+    def emit_cut_block():
+        # No END marker: keep what came before BEGIN on its line, replace the rest.
+        first = held[0]
+        m = PEM_BEGIN.search(first)
+        write((_masked(first[:m.start()], literals) if m and m.start() else "") + KEY_PLACEHOLDER)
 
     while True:
         raw = sys.stdin.buffer.readline()
         if not raw:
             break
         line = raw.decode("utf-8", errors="replace")
+        if in_cut_key:
+            if PEM_END.search(line):
+                in_cut_key = False
+                continue
+            if PEM_BODY.match(line) and not PEM_BEGIN.search(line):
+                continue
+            in_cut_key = False
         if held or PEM_BEGIN.search(line):
             held.append(line)
-            if PEM_END.search(line) or len(held) >= PEM_MAX_LINES:
+            if PEM_END.search(line):
                 emit("".join(held))
                 held = []
+            elif len(held) >= PEM_MAX_LINES:
+                emit_cut_block()
+                held = []
+                in_cut_key = True
             continue
         emit(line)
     if held:
-        emit("".join(held))
+        emit_cut_block()
 
 
 if __name__ == "__main__":

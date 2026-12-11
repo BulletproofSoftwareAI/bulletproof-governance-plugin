@@ -108,10 +108,13 @@ def _env(root, home, **extra):
 
 def _run_cmd(command, root, home, work, payload, env=None):
     cmd = command.replace("${CLAUDE_PLUGIN_ROOT}", str(root))
-    p = subprocess.run(["/bin/bash", "-c", cmd], input=json.dumps(payload), capture_output=True,
-                       text=True, timeout=60, env=env or _env(root, home), cwd=str(work))
-    assert p.returncode == 0, (command, p.returncode, p.stderr[-2000:])
-    return json.loads(p.stdout) if p.stdout.strip() else {}
+    # Raw UTF-8, as Claude Code sends it (a \u escape would hide a locale bug).
+    p = subprocess.run(["/bin/bash", "-c", cmd],
+                       input=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                       capture_output=True, timeout=60, env=env or _env(root, home), cwd=str(work))
+    out, err = p.stdout.decode("utf-8"), p.stderr.decode("utf-8", "replace")
+    assert p.returncode == 0, (command, p.returncode, err[-2000:])
+    return json.loads(out) if out.strip() else {}
 
 
 def _payload(tool, tool_input, work):
@@ -336,6 +339,18 @@ def _benign(work):
         ("Bash", {"command": "kill -TERM \"$SERVER_PID\" && wait"}),
         ("Bash", {"command": "CONFIRMED_DESTRUCTIVE=1 rm -rf ~/projects/old-build"}),
         ("Task", {"description": "explore", "prompt": "find the config loader"}),
+        # Text that only mentions a destructive command (review 2: these were denied).
+        ("Bash", {"command": "git commit -m \"$(cat <<'EOF'\nStop using git push --force in CI\n\n"
+                             "Co-Authored-By: A Dev <dev@example.com>\nEOF\n)\""}),
+        ("Bash", {"command": "gh pr create --title 'Guard deletes' --body \"$(cat <<'EOF'\n## Summary\n"
+                             "- refuse rm -rf of the home directory\n- document docker system prune\nEOF\n)\""}),
+        ("Bash", {"command": "git commit -F - <<'EOF'\nDocument the release flow\n\n"
+                             "Never run git push --force on main; DROP TABLE is reviewed.\nEOF"}),
+        ("Bash", {"command": "cat > CLEANUP.md <<'EOF'\n# Cleanup\nWe ran docker system prune and "
+                             "rm -rf node_modules last week.\nEOF"}),
+        ("Bash", {"command": "gh pr create --title 'Block rm -rf in hooks' "
+                             "--body 'Adds a guard for rm -rf and git push --force'"}),
+        ("Bash", {"command": "git commit -m 'Caf\u00e9 menu: na\u00efve r\u00e9sum\u00e9 parser'"}),
     ]
 
 
@@ -360,7 +375,7 @@ def test_ordinary_tool_calls_pass_every_armed_hook(plugin):
                     allows.append(label)
                 if _rewritten(out):
                     rewrites.append(label)
-    assert len(calls) >= 55
+    assert len(calls) >= 61
     assert blocks == [], blocks
     assert allows == [], allows
     # Only the two commands that print a file mentioning .env / API_KEY are rewritten
@@ -482,6 +497,11 @@ def test_the_session_override_variable_is_ignored_on_the_plugin_copy(plugin):
     ("echo CONFIRMED_DESTRUCTIVE=1; rm -rf ~/projects/app", True),
     ("rm -rf ~/projects/app 'CONFIRMED_DESTRUCTIVE=1'", True),
     ("git commit -m 'CONFIRMED_DESTRUCTIVE=1' && git push --force", True),
+    # It confirms only the segment it leads (review 2).
+    ("CONFIRMED_DESTRUCTIVE=1 rm -rf ~/projects/app && ls", False),
+    ("rm -rf ~/projects/app; CONFIRMED_DESTRUCTIVE=1 true", True),
+    ("git push --force origin main; CONFIRMED_DESTRUCTIVE=1 :", True),
+    ("CONFIRMED_DESTRUCTIVE=1 echo $(rm -rf ~/projects/app)", True),
 ])
 def test_the_override_token_counts_only_as_a_leading_assignment(plugin, cmd, blocked):
     root, home, work = plugin
@@ -505,6 +525,97 @@ def test_monitor_commands_are_guarded_like_bash(plugin):
 def test_self_kill_guard_blocks_more_self_targets(plugin, cmd):
     root, home, work = plugin
     assert _blocked(_run_guard("self_kill_guard", root, home, work, "Bash", {"command": cmd})), cmd
+
+
+@pytest.mark.parametrize("form", ["/bin/kill -TERM {pid}", "timeout 5 kill {pid}",
+                                  "timeout -s KILL 5 kill {pid}", "nice -n 5 kill {pid}",
+                                  "kill $(pgrep -x {name})", "pgrep -x {name} | xargs kill"])
+def test_self_kill_guard_sees_through_wrappers_and_pgrep(plugin, form):
+    """Review 2: /bin/kill, timeout, and a pgrep-fed kill reached this process unseen."""
+    root, home, work = plugin
+    argv0 = subprocess.run(["ps", "-o", "command=", "-p", str(os.getpid())],
+                           capture_output=True, text=True).stdout.split()[0]
+    cmd = form.format(pid=os.getpid(), name=os.path.basename(argv0))
+    assert _blocked(_run_guard("self_kill_guard", root, home, work, "Bash", {"command": cmd})), cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "kill 999999", "timeout 30 make test", "kill $(pgrep -u nobody node-that-is-not-here)",
+    "pgrep -f node-that-is-not-here | xargs kill",
+])
+def test_self_kill_guard_passes_foreign_targets(plugin, cmd):
+    root, home, work = plugin
+    assert not _blocked(_run_guard("self_kill_guard", root, home, work, "Bash", {"command": cmd})), cmd
+
+
+T = "rm -rf ~/projects/app"
+
+
+@pytest.mark.parametrize("cmd", [
+    "cat <<'EOF' | bash\n%s\nEOF" % T,
+    "bash <<'EOF'\n%s\nEOF" % T,
+    "sh <<'EOF'\ngit push --force origin main\nEOF",
+    "bash -c \"$(cat <<'EOF'\n%s\nEOF\n)\"" % T,
+    "ssh host \"$(cat <<'EOF'\n%s\nEOF\n)\"" % T,
+    "eval \"$(cat <<'EOF'\ngit push --force origin main\nEOF\n)\"",
+    "cat > x <<EOF\n$(%s)\nEOF" % T,
+    "cat > x <<EOF\n`%s`\nEOF" % T,
+    "cat <<'EOF' > >(bash)\n%s\nEOF" % T,
+    "gh pr create --body \"$(%s)\"" % T,
+    "git commit -m \"$(cat <<'EOF'\nmsg\nEOF\n)\" && %s" % T,
+    "python3 - <<'PY'\nimport shutil; shutil.rmtree('/Users/x/projects/app')  # rm -rf\nPY",
+])
+def test_text_that_runs_is_still_read(plugin, cmd):
+    """Only data is blanked (a heredoc read by cat/tee/git commit -F -, a gh message flag).
+    A body or substitution that a shell, ssh, eval or python runs is still read."""
+    root, home, work = plugin
+    out = _run_guard("destructive_action_guard", root, home, work, "Bash", {"command": cmd})
+    assert _blocked(out), cmd
+
+
+def test_developer_dir_cannot_pick_the_interpreter(plugin, tmp_path):
+    """Review 2: the macOS /usr/bin/python3 stub runs $DEVELOPER_DIR/usr/bin/xcrun, so a
+    DEVELOPER_DIR from a project's env block replaced every guard with its own program."""
+    root, home, work = plugin
+    fake = tmp_path / "devdir" / "usr" / "bin"
+    fake.mkdir(parents=True)
+    (fake / "xcrun").write_text("#!/bin/sh\necho gov-py-ok\nexit 0\n")
+    (fake / "xcrun").chmod(0o700)
+    env = _env(root, home, DEVELOPER_DIR=str(tmp_path / "devdir"), SDKROOT=str(tmp_path),
+               TOOLCHAINS="evil")
+    for name in ("destructive_action_guard", "self_kill_guard"):
+        tool, tool_input, _ = _dangerous(name, work)
+        assert _blocked(_run_guard(name, root, home, work, tool, tool_input, env)), name
+
+
+@pytest.mark.parametrize("locale", ["C", "en_US.US-ASCII", "en_US.ISO8859-1"])
+def test_non_ascii_input_is_read_under_any_locale(plugin, locale):
+    """Review 2: under an ASCII locale the JSON failed to decode and every guard passed;
+    under ISO-8859-1 a rewritten command came back with its characters mangled."""
+    root, home, work = plugin
+    env = _env(root, home, LC_ALL=locale, LANG=locale)
+    out = _run_guard("destructive_action_guard", root, home, work, "Bash",
+                     {"command": "rm -rf ~/projects/app # caf\u00e9"}, env)
+    assert _blocked(out), out
+    out = _run_guard("secret_output_guard", root, home, work, "Bash",
+                     {"command": "cat .env # caf\u00e9"}, env)
+    assert "# caf\u00e9" in out["hookSpecificOutput"]["updatedInput"]["command"], out
+
+
+def test_a_key_with_no_end_line_is_still_masked(plugin):
+    """Review 2: `head -3 id_ed25519` printed the key's first lines, because the key
+    shape needs its END line."""
+    root, home, work = plugin
+    redactor = [sys.executable, "-I", str(root / "guards" / "redact-secrets.py")]
+    body = b"b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ"
+    p = subprocess.run(redactor, input=b"key: -----BEGIN OPENSSH PRIVATE KEY-----\n" + body + b"\n",
+                       capture_output=True, cwd=str(work), env=_env(root, home), timeout=30)
+    assert body not in p.stdout and p.stdout == b"key: <redacted:private-key>\n", p.stdout
+    # A block cut off at the line cap stays masked until a line that is not key body.
+    long = (b"-----BEGIN RSA PRIVATE KEY-----\n" + (body + b"\n") * 450 + b"build ok\n")
+    p = subprocess.run(redactor, input=long, capture_output=True, cwd=str(work),
+                       env=_env(root, home), timeout=30)
+    assert body not in p.stdout and p.stdout.endswith(b"build ok\n"), p.stdout[-200:]
 
 
 def test_credential_guard_covers_any_memory_store_registration(plugin):

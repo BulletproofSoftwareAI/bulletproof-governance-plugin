@@ -997,6 +997,151 @@ def _text_tool_executes(cmd):
     return False
 
 
+#: Text that is only ever DATA: the body of a heredoc read by `cat` or `tee` (or by
+#: `git commit|tag|notes -F -`, `gh ... --body-file -`), and the value
+#: of a message flag of `gh` / `glab`. A commit message or PR body that mentions
+#: `git push --force` or `rm -rf` is not that command, so these spans are blanked before
+#: the matchers run (they used to deny Claude Code's own `git commit -m "$(cat <<'EOF' ...`
+#: form whenever the message named a destructive command). Blanked only when every
+#: command the text flows into is a data consumer: `cat <<EOF | bash`, a `$( )` inside
+#: `bash -c "..."` or `ssh host "..."`, and any other consumer keep the body visible.
+_DATA_HEADS = {"cat", "tee"}
+_MSG_HEADS = {"gh", "glab"}
+_MSG_FLAGS = {"-m", "--message", "-b", "--body", "-t", "--title", "-n", "--notes",
+              "-d", "--description"}
+_OUTER_DATA_HEADS = {"echo", "printf", "gh", "glab"}
+_OUTER_DATA_GIT = {"commit", "tag", "notes"}
+
+
+def _segments_of(layer):
+    """[(tokens, op_before, op_after)] for one parser layer; ops as their text."""
+    out, cur, before = [], [], ""
+    for tok in layer:
+        if tok[0] == "op":
+            out.append((cur, before, tok))
+            cur, before = [], tok
+        else:
+            cur.append(tok)
+    out.append((cur, before, None))
+    return out
+
+
+def _inert_view(cmd):
+    """`cmd` with data-only spans (see _DATA_HEADS) replaced by `_`, newlines and quote
+    characters kept, so the shell structure the matchers read is unchanged. Returns `cmd`
+    itself when anything is unclear."""
+    layers, rereads = _shell_parse(cmd)
+
+    def text(tok):
+        return cmd[tok[1]:tok[2]]
+
+    def piped(seg):
+        _, before, after = seg
+        return any(o is not None and o != "" and text(o) == "|" for o in (before, after))
+
+    def head_of(tokens):
+        """(basename of the command word, the words after it), or ("", [])."""
+        words = [_unquote(text(t)) for t in tokens]
+        k = 0
+        while k < len(words) and re.match(r"[A-Za-z_][A-Za-z0-9_]*=", words[k]):
+            k += 1
+        if k >= len(words):
+            return "", []
+        return os.path.basename(words[k]), words[k + 1:]
+
+    def is_outer_data(tokens):
+        head, rest = head_of(tokens)
+        if head == "git":
+            sub, executes = _git_subcommand(rest)
+            return sub in _OUTER_DATA_GIT and not executes
+        return head in _OUTER_DATA_HEADS
+
+    # Where each token sits: (layer, segment index) and the segments themselves.
+    seg_table = {}
+    where = {}
+    for li, layer in enumerate(layers):
+        segs = _segments_of(layer)
+        seg_table[li] = segs
+        for si, (tokens, _, _) in enumerate(segs):
+            for t in tokens:
+                where[(t[1], t[2])] = (li, si)
+
+    def flows_only_into_data(li, pos):
+        """True when the command substitution holding `pos` (layer li) is an argument of
+        a data consumer, all the way out to the top level, and nothing on the way is piped."""
+        depth = 0
+        while li != 0:
+            depth += 1
+            if depth > 32:
+                return False
+            enclosing = [t for lj, layer in enumerate(layers) if lj != li for t in layer
+                         if t[0] == "w" and t[3] and t[1] < pos < t[2]]
+            if not enclosing:
+                return False
+            outer = min(enclosing, key=lambda t: t[2] - t[1])
+            oli, osi = where[(outer[1], outer[2])]
+            seg = seg_table[oli][osi]
+            if piped(seg) or not is_outer_data(seg[0]) \
+                    or any(text(t).startswith((">(", "<(")) for t in seg[0]):
+                return False
+            li, pos = oli, outer[1]
+        return True
+
+    blank = []
+    # Heredoc bodies, matched to their << operators in order.
+    ops = sorted((t[1], li) for li, layer in enumerate(layers) for t in layer
+                 if t[0] == "w" and not t[3] and "<<" in text(t) and "<<<" not in text(t))
+    bodies = [r for r in rereads if r[2] == "<<"]
+    if len(ops) == len(bodies):
+        for (pos, li), body in zip(ops, bodies):
+            tok = next(t for t in layers[li] if t[0] == "w" and t[1] == pos)
+            lj, si = where[(tok[1], tok[2])]
+            seg = seg_table[lj][si]
+            head, _ = head_of(seg[0])
+            # cat / tee, or what reads its message from stdin: git commit -F -, gh --body-file -.
+            owner_reads_data = head in _DATA_HEADS or (head not in ("echo", "printf")
+                                                       and is_outer_data(seg[0]))
+            # An unquoted delimiter runs the body's $( ) and backticks; `cat <<EOF > >(sh)`
+            # hands the body to a command: neither is data.
+            delim_quoted = any(q in text(tok) for q in "'\"\\")
+            runs_substitutions = not delim_quoted and ("$(" in cmd[body[0]:body[1]]
+                                                       or "`" in cmd[body[0]:body[1]])
+            if not text(seg[0][0]).startswith("<<") and owner_reads_data \
+                    and not runs_substitutions and not any(t[3] for t in seg[0]) \
+                    and not piped(seg) and flows_only_into_data(lj, pos):
+                blank.append((body[0], body[1]))
+    # gh / glab message values, when they hold no command substitution.
+    quoted = [r for r in rereads if r[2] in ("'", '"')]
+    for li, segs in seg_table.items():
+        for tokens, before, after in segs:
+            head, _ = head_of(tokens)
+            if head not in _MSG_HEADS or not flows_only_into_data(li, tokens[0][1] if tokens else 0):
+                continue
+            for k, t in enumerate(tokens):
+                word = text(t)
+                flag = word.split("=", 1)[0]
+                if flag in _MSG_FLAGS and "=" in word:
+                    span = (t[1] + len(flag) + 1, t[2])
+                elif k > 0 and text(tokens[k - 1]) in _MSG_FLAGS:
+                    span = (t[1], t[2])
+                else:
+                    continue
+                if t[3]:
+                    continue  # holds $( ) or backticks: its commands run
+                for a, b, kind in quoted:
+                    if span[0] <= a and b <= span[1] and "`" not in cmd[a:b] \
+                            and "$(" not in cmd[a:b]:
+                        blank.append((a, b))
+    if not blank:
+        return cmd
+    chars = list(cmd)
+    for a, b in blank:
+        for i in range(a, min(b, len(chars))):
+            if chars[i] not in "\n'\"":
+                chars[i] = "_"
+    return "".join(chars)
+
+
 def command_is_read_only(cmd):
     """True if EVERY segment of the command is read-only and nothing executes
     via substitution. Replaces the old single-segment check, which lost the
@@ -1053,29 +1198,66 @@ def ask(reason):
     sys.exit(0)
 
 
+def _carries_override(seg):
+    """True when the segment's leading assignments include the override token."""
+    try:
+        words = shlex.split(seg)
+    except ValueError:
+        return False
+    for w in words:
+        if not re.match(r"[A-Za-z_][A-Za-z0-9_]*=", w):
+            return False
+        if w == OVERRIDE_TOKEN:
+            return True
+    return False
+
+
+def _segment_needs_confirming(seg):
+    """True when one segment, on its own, is something the guard would stop: wildcard
+    staging, or a hit for any destructive matcher. A segment the matchers cannot read
+    counts as needing it."""
+    try:
+        if INDISCRIMINATE_STAGING.search(_mask_quotes(seg)):
+            return True
+        if _segment_is_read_only(seg):
+            return False
+        pats = list(DESTRUCTIVE) + list(VENDOR_CLI_DESTRUCTIVE)
+        if any(re.search(pat, seg, re.IGNORECASE) for pat, _ in pats):
+            return True
+        if _rm_flag_hits(seg):
+            return True
+        alias_cmds = []
+        if _git_hits(seg + "\n" + "\n".join(_git_invocations(seg, shell_out=alias_cmds))):
+            return True
+        return any(_rm_flag_hits(sc) or any(re.search(pat, sc, re.IGNORECASE) for pat, _ in DESTRUCTIVE)
+                   for sc in alias_cmds)
+    except Exception:  # noqa: BLE001 - unreadable: treat as needing confirmation
+        return True
+
+
 def override_asserted(cmd):
-    """True when a command, as the shell reads it, starts with the override token as one
-    of its leading assignments: `CONFIRMED_DESTRUCTIVE=1 rm -rf x`, also after `cd d &&`.
-    The token anywhere else -- in a comment, a quoted string, an echo -- asserts nothing
-    (it used to pass on a plain substring match, so `rm -rf x # CONFIRMED_DESTRUCTIVE=1`
-    went through). A command the parser cannot read asserts nothing either."""
+    """True when the override token confirms every part of the command that needs it.
+
+    The token counts only as a leading assignment of the segment it confirms, as the shell
+    reads it: `CONFIRMED_DESTRUCTIVE=1 rm -rf x`, also after `cd d &&`. It confirms THAT
+    segment only. Every other segment (and every $( ) / backtick command inside one) must
+    need no confirmation of its own, so `rm -rf x; CONFIRMED_DESTRUCTIVE=1 true` asks
+    (review: one token used to unlock the whole command). The token in a comment, a quoted
+    string or an echo asserts nothing (it used to pass on a plain substring match). A
+    command the parser cannot read asserts nothing either."""
     if OVERRIDE_TOKEN not in cmd:
         return False
     try:
         segments = _plain_segments(cmd)
     except Exception:  # noqa: BLE001 - unreadable: no override, the matchers still run
         return False
+    confirmed = False
     for seg in segments:
-        try:
-            words = shlex.split(seg)
-        except ValueError:
-            continue
-        for w in words:
-            if not re.match(r"[A-Za-z_][A-Za-z0-9_]*=", w):
-                break
-            if w == OVERRIDE_TOKEN:
-                return True
-    return False
+        if _carries_override(seg):
+            confirmed = True
+        elif _segment_needs_confirming(seg):
+            return False
+    return confirmed
 
 
 def first_word(cmd):
@@ -1387,6 +1569,12 @@ def main():
             "command."
         )
 
+    shown = cmd
+    try:
+        cmd = _inert_view(cmd)
+    except Exception:  # noqa: BLE001 - unreadable: the matchers read the whole text
+        cmd = shown
+
     if command_is_read_only(cmd):
         fail_open()
 
@@ -1443,7 +1631,7 @@ def main():
         f"Detected: {'; '.join(hits)}\n"
         f"Scope:    {scope}\n"
         f"{bulk}"
-        f"\nCommand:  {cmd.strip()[:400]}\n\n"
+        f"\nCommand:  {shown.strip()[:400]}\n\n"
         "STOP. Do not retry, do not reword, do not route around this. Tell the\n"
         "operator, in plain language, BEFORE asking to proceed:\n"
         "  1. WHAT will be destroyed (paths, repos, refs, remote objects) and HOW MUCH\n"

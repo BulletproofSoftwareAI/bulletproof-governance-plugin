@@ -81,22 +81,69 @@ def segments(cmd):
     return re.split(r'(?:\|\||&&|[;|&\n()])', cmd)
 
 
+# Wrappers that run the command after them: (name, options that take a value). `timeout`
+# also takes its duration as the first plain word.
+_WRAPPERS = {
+    "sudo": ("-u", "-g", "-C", "-D", "-h", "-p", "-U"),
+    "command": (), "builtin": (), "exec": ("-a",), "env": ("-u", "-C", "-S"),
+    "nohup": (), "time": (), "nice": ("-n",), "timeout": ("-s", "-k", "--signal", "--kill-after"),
+    "xargs": ("-I", "-L", "-n", "-P", "-s", "-d", "-E", "-a", "-J", "-R"),
+}
+
+# A PID list produced by pgrep/pidof and handed to kill: `kill $(pgrep -x claude)`,
+# `pgrep claude | xargs kill`. The pgrep pattern is then the real target.
+_PID_SOURCE_FED = re.compile(
+    r"(?:\$\(|`)\s*(?:\S*/)?(?:pgrep|pidof)\b"
+    r"|(?:^|[\s;&|(])(?:\S*/)?(?:pgrep|pidof)\b[^;&\n]*\|\s*(?:\S*/)?xargs\b[^;&|\n]*\bkill\b")
+
+
 def signal_calls(cmd):
-    """Yield (tool, [args]) for each kill/pkill/killall at a command position."""
+    """Yield (tool, [args]) for each kill/pkill/killall at a command position, after any
+    wrapper that runs it (sudo, env, exec, timeout, nice, nohup, xargs, ...), plus
+    pgrep/pidof calls whose PIDs are fed to kill (reported as "pgrep")."""
+    fed = bool(_PID_SOURCE_FED.search(cmd))
     for seg in segments(cmd):
         toks = seg.strip().split()
         if not toks:
             continue
-        # skip leading env assignments and sudo
         i = 0
-        while i < len(toks) and (re.match(r'^\w+=', toks[i]) or toks[i] in ("sudo", "command", "builtin", "exec")
-                                 or os.path.basename(toks[i]) == "env"):
+        while i < len(toks):
+            t = toks[i]
+            base = os.path.basename(t)
+            if re.match(r'^\w+=', t):
+                i += 1
+                continue
+            if base not in _WRAPPERS:
+                break
+            takes_value = _WRAPPERS[base]
             i += 1
+            while i < len(toks) and toks[i].startswith("-") and toks[i] != "-":
+                opt = toks[i]
+                i += 1
+                if opt in takes_value and i < len(toks):
+                    i += 1
+            if base == "timeout" and i < len(toks):
+                i += 1  # the duration
+            if base == "env":
+                while i < len(toks) and re.match(r'^\w+=', toks[i]):
+                    i += 1
         if i >= len(toks):
             continue
         tool = os.path.basename(toks[i])
         if tool in ("kill", "pkill", "killall"):
             yield tool, toks[i + 1:]
+        elif tool in ("pgrep", "pidof") and fed:
+            # Only the pattern: an option's value (`-u alice`, `-P 1`) is not a name.
+            pats, rest = [], toks[i + 1:]
+            j = 0
+            while j < len(rest):
+                if rest[j] in ("-u", "-U", "-g", "-G", "-P", "-s", "-t", "-F", "-o"):
+                    j += 2
+                    continue
+                if not rest[j].startswith("-"):
+                    pats.append(rest[j])
+                j += 1
+            yield "pgrep", pats
 
 
 def main():
@@ -108,7 +155,7 @@ def main():
         sys.exit(0)
     cmd = (data.get("tool_input") or {}).get("command") or ""
 
-    if not re.search(r'(?:^|[\s;&|(`$])(?:kill|pkill|killall)\b', cmd):
+    if not re.search(r'(?:^|[\s;&|(`$/])(?:kill|pkill|killall)\b', cmd):
         sys.exit(0)
 
     # Past this point the command DOES contain a signalling verb, so a silent
@@ -176,7 +223,8 @@ def analyse(cmd, chain):
                         label = "this session's own process" if n == os.getppid() else "an ancestor of this session"
                         hits.append(f"PID {n} is {label} ({who[:60] or 'unknown'})")
         else:
-            # pkill / killall: does the pattern match anything in our ancestry?
+            # pkill / killall, or a pgrep/pidof whose PIDs go to kill: does the pattern
+            # match anything in our ancestry?
             #
             # Match against argv[0] only (path + basename), NOT the whole argv.
             # Transient shells in our ancestry carry the *user's own command
