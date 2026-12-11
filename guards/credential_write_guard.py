@@ -49,8 +49,9 @@ number only -- emitting the value would leak it into the transcript, which is th
 exact harm being prevented.
 
 Fails OPEN on any error: a guard that breaks Write is worse than one that misses.
-Output contract: hookSpecificOutput with hookEventName ALWAYS present -- without
-it the harness silently discards the response (see secret_output_guard.py).
+Output contract: a block is hookSpecificOutput with hookEventName ALWAYS present --
+without it the harness silently discards the response (see secret_output_guard.py). A
+pass prints nothing, so it never approves anything on the user's behalf.
 """
 
 import json
@@ -71,6 +72,12 @@ WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
 # MCP tool after the registration, so the same server arrives under either prefix.
 MEMORY_TOOLS = {"mcp__claude-memory__memory_store", "mcp__bulletproof-memory__memory_store"}
 GUARDED_TOOLS = WRITE_TOOLS | MEMORY_TOOLS
+
+
+def is_memory_store(tool):
+    """A memory_store tool under any MCP registration name (a plugin-bundled server is
+    mcp__plugin_<plugin>_<server>__memory_store, a renamed one anything else)."""
+    return tool in MEMORY_TOOLS or (tool.startswith("mcp__") and tool.endswith("__memory_store"))
 
 # Structural credential shapes. Each entry: (name, regex, group holding the
 # candidate value). High-confidence formats only -- anything fuzzy belongs in
@@ -179,8 +186,10 @@ PATH_LIKE_RE = re.compile(
 
 
 def allow():
-    print(json.dumps({"hookSpecificOutput": {
-        "hookEventName": "PreToolUse", "permissionDecision": "allow"}}))
+    # No output: the call goes on through Claude Code's normal permission flow. A
+    # permissionDecision of "allow" here would SKIP the permission prompt for every
+    # Write/Edit this guard passes, so arming the guard would silently auto-approve
+    # file writes (the guard is armed on install since this change).
     sys.exit(0)
 
 
@@ -288,7 +297,7 @@ def main():
         allow()
 
     tool = data.get("tool_name") or ""
-    if tool not in GUARDED_TOOLS:
+    if tool not in GUARDED_TOOLS and not is_memory_store(tool):
         allow()
 
     tool_input = data.get("tool_input") or {}
@@ -334,7 +343,7 @@ def main():
             seen.add(f)
             uniq.append(f)
 
-    into_memory = tool in MEMORY_TOOLS
+    into_memory = is_memory_store(tool)
     if into_memory:
         path = (f"memory_store (project={tool_input.get('project') or 'auto-detected'}, "
                 f"type={tool_input.get('type') or 'fact'})")

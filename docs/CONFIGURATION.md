@@ -1,7 +1,7 @@
 # Configuration — bulletproof-governance-plugin
 
 Everything here is optional: with no configuration the plugin runs its conservative
-default (two armed hooks, see [INSTALL.md](INSTALL.md)) against neutral built-in
+default (two gates and four guards, see [INSTALL.md](INSTALL.md)) against neutral built-in
 defaults. A template of every environment variable is in
 [`config/governance.env.example`](../config/governance.env.example) (placeholders only).
 
@@ -286,6 +286,66 @@ wrong shape (a non-string subcommand, a port outside 1–65535, an empty path) i
 on its own and the rest apply. With the three extension keys unset nothing changes. When installed root-owned, edit it
 with the same procedure as the gate code.
 
+## Guards armed on install
+
+`hooks/hooks.json` arms four guards through `hooks/guard_run.sh`:
+
+| Guard | Event / matcher | Off switch (key in `guards.json`) |
+|---|---|---|
+| `destructive_action_guard.py` | `PreToolUse` / `""` (every tool; `Monitor` commands are judged like `Bash`) | `"destructive_action_guard": false` |
+| `secret_output_guard.py` | `PreToolUse` / `Bash\|Monitor` | `"secret_output_guard": false` |
+| `credential_write_guard.py` | `PreToolUse` / `^(Write\|Edit\|MultiEdit\|NotebookEdit\|mcp__.+__memory_store)$` (any memory server's `memory_store`) | `"credential_write_guard": false` |
+| `self_kill_guard.py` | `PreToolUse` / `Bash` (a `Bash` matcher also sees `Monitor` commands) | `"self_kill_guard": false` |
+
+The off switches live in ONE JSON file, the first of these that exists:
+
+1. `guards.json` beside the guards (`<plugin>/guards/guards.json`): an administrator's
+   file. In hardened mode install it root-owned; when it exists, yours is not read.
+2. `~/.claude/governance/guards.json`: yours, where `~` is your account's home directory
+   as the password database records it. `$HOME` and `$CLAUDE_CONFIG_DIR` are **not**
+   consulted: a project's settings `env` block reaches every hook, so either could point
+   the guards at a `guards.json` a repository ships. Not read when `GOVERNANCE_POLICY_DIR`
+   is set (a root-owned policy directory).
+
+```json
+{"destructive_action_guard": false, "self_kill_guard": false}
+```
+
+A key set to `false`, `0`, `"off"`, `"false"`, `"no"` or `"0"` switches that guard off;
+anything else, or no key, leaves it on. The change applies to the next tool call; no
+restart. The file is ignored, and every guard stays on, when it is a symlink, not a
+regular file, owned by anyone but you or root, group- or world-writable (keep it mode 600
+or 644), larger than 64 KiB, or not a JSON object; the reason goes to the hook's stderr.
+
+There is deliberately **no environment variable** for these. A settings.json `env` block,
+including a project's, reaches every hook, so an environment switch could be flipped by
+any repository a session opens. **Limit of the user file:** a file you own is a file the
+session can rewrite too, as with the approver's user-tier file above; the
+administrator's file (1.) closes that.
+
+The switches apply to the copies the plugin arms. A guard you register yourself in
+`settings.json` (guards/README.md) runs whatever this file says; remove that registration
+to stop it.
+
+What else differs on the plugin-armed copies:
+
+- **No session-wide override.** The destructive-action guard's `CLAUDE_CONFIRMED_DESTRUCTIVE`
+  environment variable (which let destructive MCP tool calls through for a whole session)
+  is ignored, for the reason above. Once you have confirmed such a call, run it yourself,
+  or switch the guard off for the moment and back on afterwards. The per-command
+  `CONFIRMED_DESTRUCTIVE=1` prefix for shell commands still works on every copy; it counts
+  only as a leading assignment of a command (`CONFIRMED_DESTRUCTIVE=1 rm -rf build`), never
+  inside a comment, a quoted string or an `echo`.
+- **No auto-approval.** The guards never answer `allow`: a call they pass goes on through
+  Claude Code's own permission flow. The secret-output guard's rewrite (the command piped
+  through the redactor) is judged by your permission rules as the command that will run,
+  so an allow rule such as `Bash(cat:*)` does not cover it: interactively you get a
+  prompt, and in a non-interactive `-p` run without a matching rule it is denied. Allow
+  `Bash` more broadly for such runs, or switch the guard off for them.
+- **Output streams.** The redactor masks and writes output line by line (a private-key
+  block is held until its END line), so a long-running command or a `Monitor` watch that
+  touches secret material shows its output as it comes.
+
 ## Opt-in guards
 
 See [guards/README.md](../guards/README.md) for registering each guard. Their files:
@@ -295,6 +355,7 @@ See [guards/README.md](../guards/README.md) for registering each guard. Their fi
 | `stop-gates.json` | `dead_end_gate.py`, `open_ended_question_gate.py` — wording only: `operator_name`, `ask_tool`, `dead_end_rule`, `open_ended_rule`, `next_step_options`, `context_hint` | `guards/examples/stop-gates.example.json` |
 | `redact-globs.txt` | `redact-secrets.py` — extra files whose values are masked in command output | `guards/examples/redact-globs.example.txt` |
 | `~/.claude/ontology/estate.yaml` | `estate_constraint_gate.py` — your estate model (hosts, roles, constraints, probes) | `guards/examples/estate.example.yaml` |
+| `guards.json` | the four guards armed on install — off switches (see above) | `guards/examples/guards.example.json` |
 
 ## Policy YAMLs (`state/`)
 

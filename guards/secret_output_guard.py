@@ -64,7 +64,11 @@ PYTHON = sys.executable if os.path.isabs(sys.executable or "") else ""
 # It guards against accidents, not a determined session. Since 0.3.10 a command can no
 # longer close the group or swap the redactor's interpreter, but it can still copy a secret
 # to a file this guard does not recognise and print that file in a later command.
-WRAP_TEMPLATE = '{ eval %s\n} 2>&1 | %s -I %s ; exit "${PIPESTATUS[0]:-${pipestatus[-2]}}"'
+# The code is handed back with `(exit N)`, not `exit N`: a subshell sets $? and the shell
+# goes on, so whatever Claude Code itself runs after the command (it appends its own
+# working-directory bookkeeping) still runs.
+WRAP_TEMPLATE = ('{ eval %s\n} 2>&1 | %s -I %s ; '
+                 '(exit "${PIPESTATUS[0]:-${pipestatus[-2]}}")')
 
 
 def wrap(cmd):
@@ -143,20 +147,24 @@ EMITTERS = [
 
 # Wrapping these in `{ ...; } | redactor` would break them, so they cannot be made
 # safe transparently. They get denied with instructions instead.
+# A heredoc is NOT here any more: since 0.3.10 the command runs through `eval` of one
+# quoted word, and eval reads a heredoc body and its terminator like any other text, so a
+# heredoc is wrapped and redacted like any other command (tests/test_secret_wrapper_shells.py
+# runs one under bash, zsh and sh). Denying it blocked ordinary work: a `python3 - <<'PY'`
+# script or a `cat > notes.md <<'EOF'` whose text merely mentions ".env" or a *_TOKEN name.
 UNSAFE_TO_WRAP = [
-    re.compile(r"<<[-']?\w"),          # heredoc
     re.compile(r"&\s*$"),              # background
     re.compile(r"\bnohup\b"),
 ]
 
 DENY_TEMPLATE = """BLOCKED: this command can print secret material, and its shape cannot be
-wrapped safely (heredoc, background job, or nohup).
+wrapped safely (background job or nohup).
 
 Matched risk pattern: {pattern}
 
 Re-run it in one of these forms:
 
-  1. Without the heredoc/background construct, so it can be auto-redacted; or
+  1. Without the background construct, so it can be auto-redacted; or
   2. Piped through the redactor yourself:
 
        {{ <your command> ; }} 2>&1 | {python} -I {redactor}
@@ -222,7 +230,9 @@ def main():
     except Exception:
         sys.exit(0)
 
-    if payload.get("tool_name") != "Bash":
+    # Monitor runs a shell command too; with a matcher that names Monitor the hook gets the
+    # Monitor call itself, and its updatedInput is applied (a Bash matcher's is not).
+    if payload.get("tool_name") not in ("Bash", "Monitor"):
         sys.exit(0)
 
     tool_input = payload.get("tool_input") or {}
@@ -247,7 +257,7 @@ def main():
     if not os.path.exists(REDACTOR):
         _deny_unredactable(f"the redactor is missing at {REDACTOR}")
 
-    # Cannot be wrapped safely -> block with instructions. This needs no interpreter of ours,
+    # Cannot be wrapped safely (background, nohup) -> block with instructions. This needs no interpreter of ours,
     # so it is decided before the PYTHON check below (0.3.9 denied these the same way).
     if any(p.search(cmd) for p in UNSAFE_TO_WRAP):
         emit({"hookSpecificOutput": {
@@ -264,11 +274,13 @@ def main():
                            "so the redactor cannot be run by its absolute path")
 
     wrapped = wrap(cmd)
+    # No permissionDecision: the rewritten command goes through Claude Code's normal
+    # permission flow, judged on the command that will actually run. "allow" here skipped
+    # the permission prompt for every command this guard rewrote (`cat .env | curl ...`
+    # ran unasked), so arming the guard widened what ran without a prompt.
     emit({
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",   # REQUIRED — see module docstring.
-            "permissionDecision": "allow",
-            "permissionDecisionReason": "Output piped through the secret redactor.",
             "updatedInput": {**tool_input, "command": wrapped},
         },
         "systemMessage": "Output piped through the secret redactor (command touches secret material).",

@@ -4,6 +4,77 @@ All notable changes to this plugin. Versions follow semver; the version source i
 `.claude-plugin/plugin.json` (mirrored in `plugin.json`, `.claude-plugin/marketplace.json`
 and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
+## Unreleased
+
+### Changed
+- **Four guards are armed on install.** `hooks/hooks.json` now registers, besides the
+  approval gate and the pre-tool check: `destructive_action_guard` (`PreToolUse`, every
+  tool), `secret_output_guard` and `self_kill_guard` (`Bash`), and `credential_write_guard`
+  (`Write|Edit|MultiEdit|NotebookEdit` and the memory server's `memory_store`). Until now a
+  new install got none of them unless the user registered each one by hand. They run
+  through the new `hooks/guard_run.sh` (a fixed list of interpreters, `python -I`, nothing
+  taken from the environment) and `guards/plugin_guard.py`; they need only a Python 3.9+
+  and pass when none is found, when a guard file is missing or when a guard crashes.
+- **Each of the four has its own off switch**, a key in one JSON file: an administrator's
+  `guards/guards.json` beside the guards if it exists, else `~/.claude/governance/guards.json`
+  in the account's passwd home (never `$HOME` or `$CLAUDE_CONFIG_DIR`, which a project's
+  settings `env` block could point at a file of its own; not read with
+  `GOVERNANCE_POLICY_DIR`). `{"destructive_action_guard": false}` switches that guard off.
+  A symlinked, foreign-owned, group/world-writable, oversized or malformed file is ignored
+  and every guard stays on. There is deliberately no environment variable. On the
+  plugin-armed copy the session-wide `CLAUDE_CONFIRMED_DESTRUCTIVE` variable is ignored for
+  the same reason. See docs/CONFIGURATION.md, "Guards armed on install".
+- **Monitor commands are guarded.** The destructive-action guard judges a `Monitor`
+  command like a `Bash` one (it treated every non-`Bash` tool as an MCP tool, so
+  `rm -rf` through `Monitor` passed), and the secret-output guard is registered on
+  `Bash|Monitor` so its rewrite applies to `Monitor` watches too.
+- **The `CONFIRMED_DESTRUCTIVE=1` override counts only as a leading assignment** of a
+  command, as the shell reads it. A plain substring match let `rm -rf x # CONFIRMED_DESTRUCTIVE=1`
+  and `echo CONFIRMED_DESTRUCTIVE=1; rm -rf x` through.
+- **The redactor streams.** It masks and writes line by line (a private-key block is held
+  until its END line), so a long-running command that touches secret material shows its
+  output as it comes, instead of all at once when it exits.
+- **The secret-output wrapper no longer ends the shell.** It hands back the command's exit
+  code with `(exit N)` instead of `exit N`, so what Claude Code runs after the command (its
+  working-directory bookkeeping) still runs.
+- **Self-kill guard:** `kill $PPID` / `kill "${PPID}"` (the session itself, seen from the
+  Bash tool's shell) and `env kill` / `exec kill` forms are refused too.
+- **Credential-write guard:** covers `memory_store` under any MCP registration name
+  (`mcp__<server>__memory_store`, including a plugin-bundled server's).
+- **No developer-tools dialog on macOS.** The guard launcher skips `/usr/bin/python3` when
+  the command line developer tools are missing (`xcode-select -p` fails), where running
+  that stub opens an install dialog.
+- **The secret-output guard wraps heredocs instead of denying them.** The command has run
+  through `eval` of one quoted word since 0.3.10, which reads a heredoc body and terminator
+  like any other text, so `cat > notes.md <<'EOF'` or a `python3 - <<'PY'` script whose
+  text merely mentions `.env` or a `*_TOKEN` name is now redacted and run rather than
+  blocked. Background jobs and `nohup` are still denied. Tested under bash, zsh and sh.
+
+### Fixed
+- **The credential-write and secret-output guards no longer approve calls on the user's
+  behalf.** `credential_write_guard` answered `permissionDecision: "allow"` for every write
+  it passed and `secret_output_guard` for every command it rewrote. Claude Code reads
+  `allow` as "skip the permission prompt", so registering either guard silently
+  auto-approved every `Write`/`Edit` (and, for the secret guard, commands such as
+  `cat .env | curl ...`). A pass now prints nothing, and the rewrite carries only
+  `updatedInput`, so the call goes through the user's own permission rules, judged on the
+  command that will run. `scripts/install-second-workstation-core-guards.sh` pins
+  re-computed.
+
+### Tests
+- `tests/test_guards_armed_on_install.py`: hooks.json is valid and names only
+  real files; each guard is armed once with its intended event, matcher and timeout; each
+  guard fires on a dangerous sample; a realistic set of 55 ordinary tool calls (git, npm,
+  pytest, docker, Monitor watches, file writes with placeholders and environment lookups,
+  memory writes...)
+  passes every armed hook with no block and no `allow`; each off switch turns off its
+  guard and only it; unsafe or unreadable switch files, the administrator's file and
+  `GOVERNANCE_POLICY_DIR` behave as documented; neither an environment variable nor a
+  `HOME`/`CLAUDE_CONFIG_DIR` pointed at a repository's own `guards.json` switches a guard
+  off; the override token, Monitor, `$PPID`, any-name `memory_store`, the streaming
+  redactor and the wrapper's exit code are covered; no Python, a missing guard, a missing optional module or
+  `ps`, a missing redactor and a crashing guard all pass ordinary calls.
+
 ## 0.4.1 — 2026-12-10
 
 ### Added

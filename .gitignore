@@ -35,6 +35,7 @@ state/*.bak.*
 change_impact/estate.json
 guards/stop-gates.json
 guards/redact-globs.txt
+guards/guards.json
 
 # Local virtualenvs and test caches
 .venv/

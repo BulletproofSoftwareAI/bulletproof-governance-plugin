@@ -43,7 +43,7 @@ def _decide(cmd):
     if not p.stdout.strip():
         return None
     hso = json.loads(p.stdout)["hookSpecificOutput"]
-    if hso["permissionDecision"] == "deny":
+    if hso.get("permissionDecision") == "deny":
         return "deny"
     return "wrap" if "redact-secrets.py" in hso["updatedInput"]["command"] else hso
 

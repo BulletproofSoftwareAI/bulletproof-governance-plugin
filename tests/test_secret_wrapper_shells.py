@@ -72,6 +72,10 @@ CASES = [
     (f"echo '{MARKER}'\"'\"'x'; cat .env", 0),
     (f"'echo' {MARKER}; cat .env", 0),
     (f"echo {MARKER}; cat .env; echo 'end'", 0),
+    # Heredocs: eval reads the body and the terminator line, so they wrap like the rest.
+    (f"cat <<EOF\n{MARKER}\n$(cat .env)\nEOF", 0),
+    (f"cat <<'EOF' > copy.txt\n{MARKER}\nEOF\ncat copy.txt .env; (exit 6)", 6),
+    (f"cat <<-EOF\n\t{MARKER}\n\tEOF\ncat .env", 0),
 ]
 
 
@@ -160,7 +164,9 @@ def _guard_rewrite(cmd):
                        input=json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}}),
                        capture_output=True, text=True, timeout=30)
     hso = json.loads(p.stdout)["hookSpecificOutput"]
-    assert hso["hookEventName"] == "PreToolUse" and hso["permissionDecision"] == "allow", hso
+    # No permissionDecision: the rewritten command takes Claude Code's normal permission
+    # flow. "allow" would skip the permission prompt for every command the guard rewrites.
+    assert hso["hookEventName"] == "PreToolUse" and "permissionDecision" not in hso, hso
     return hso["updatedInput"]["command"]
 
 
@@ -247,8 +253,8 @@ def _guard_main(monkeypatch, capsys, cmd, python):
 
 def test_without_an_absolute_interpreter_unwrappable_commands_are_still_denied(
         monkeypatch, capsys):
-    """0.3.9 denied a secret-touching heredoc whatever the interpreter; so does 0.3.10."""
-    code, answer = _guard_main(monkeypatch, capsys, "cat <<EOF > .env\nAWS_KEY_ID=x\nEOF", "")
+    """A secret-touching background job is denied whatever the interpreter."""
+    code, answer = _guard_main(monkeypatch, capsys, "cat .env &", "")
     assert code == 0 and answer["hookSpecificOutput"]["permissionDecision"] == "deny", answer
     assert "2>&1 | python3 " in answer["hookSpecificOutput"]["permissionDecisionReason"]
 

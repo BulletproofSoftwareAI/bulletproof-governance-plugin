@@ -89,7 +89,8 @@ def signal_calls(cmd):
             continue
         # skip leading env assignments and sudo
         i = 0
-        while i < len(toks) and (re.match(r'^\w+=', toks[i]) or toks[i] in ("sudo", "command", "builtin")):
+        while i < len(toks) and (re.match(r'^\w+=', toks[i]) or toks[i] in ("sudo", "command", "builtin", "exec")
+                                 or os.path.basename(toks[i]) == "env"):
             i += 1
         if i >= len(toks):
             continue
@@ -156,6 +157,12 @@ def analyse(cmd, chain):
 
         if tool == "kill":
             for t in targets:
+                # $PPID in the command is the parent of the Bash tool's shell: this session
+                # (or the wrapper that started the shell, which is in our ancestry too).
+                if re.fullmatch(r'-?(?:\$PPID|\$\{PPID\}|"\$PPID"|"\$\{PPID\}")', t):
+                    hits.append("`$PPID` is the parent of the shell running this command: "
+                                "this session's own process")
+                    continue
                 if re.match(r'^-?\d+$', t):
                     n = int(t)
                     if n == -1:

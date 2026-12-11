@@ -2,8 +2,10 @@
 
 `bulletproof-governance-plugin` is an **agent-governance framework for Claude Code**.
 It installs as a Claude Code plugin and inserts a governance layer between the model
-and its tools. In the default install two hooks run before every tool call: the
-approval gate for outbound sends, and the trust and policy check. Identity, memory
+and its tools. In the default install two gates run before every tool call, the
+approval gate for outbound sends and the trust and policy check, together with four
+guards: destructive actions, secrets in command output, credentials written to files or
+memory, and a session signalling itself (each with its own off switch). Identity, memory
 integrity and threat-scanning hooks ship on disk but are not registered until you arm
 them (HOW-TO-USE.md, "Arming more hooks"). Governance decisions are written to an audit
 log that the audit bus only appends to (`INSERT OR IGNORE`; there is no database

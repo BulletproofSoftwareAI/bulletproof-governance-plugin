@@ -13,7 +13,8 @@ Two layers, because each catches what the other cannot:
 
 Never writes the raw stream (since 0.3.11): on an error it masks again without the mount
 pieces, and if that fails too it prints a one-line notice in place of the output. The
-output is written as UTF-8 whatever the locale.
+output is written as UTF-8 whatever the locale, one line at a time as it arrives (a
+private-key block is held until its END line), so long-running commands stream.
 """
 import glob
 import itertools
@@ -229,22 +230,58 @@ def redact(text, literals, pieces=True):
 WITHHELD = "redact-secrets: output withheld (redactor error)\n"
 
 
-def main():
-    data = sys.stdin.buffer.read()
-    text = data.decode("utf-8", errors="replace")
+# A private key spans lines, and its shape is only recognisable whole: lines from a BEGIN
+# marker to its END marker are held and masked as one block (at most PEM_MAX_LINES lines,
+# so a BEGIN with no END cannot hold the output back indefinitely).
+PEM_BEGIN = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
+PEM_END = re.compile(r"-----END [A-Z ]*PRIVATE KEY-----")
+PEM_MAX_LINES = 400
+
+
+def _masked(text, literals):
     try:
-        out = redact(text, harvest_literals())
+        return redact(text, literals)
     except Exception:
         # A redactor error never lets the raw output through (0.3.11): first without the
         # mount pieces, then not at all.
         try:
-            out = redact(text, harvest_literals(), pieces=False)
+            return redact(text, literals, pieces=False)
         except Exception:
-            out = WITHHELD
-    # UTF-8 bytes, not the locale's encoding: under ISO-8859-1 a character it lacks made the
-    # write raise, and the whole output was withheld (review 0.3.11 r3, LOW 5).
-    sys.stdout.buffer.write(out.encode("utf-8", errors="replace"))
-    sys.stdout.buffer.flush()
+            return WITHHELD
+
+
+def main():
+    """Mask the stream LINE BY LINE, flushing each one, so a long-running command (a dev
+    server, a `tail -f`, a Monitor watch) shows its output as it comes instead of only when
+    it exits. Every secret shape is single-line except a private key, which is held whole.
+    """
+    try:
+        literals = harvest_literals()
+    except Exception:  # noqa: BLE001 - the shapes still mask
+        literals = []
+    out = sys.stdout.buffer
+    held = []
+
+    def emit(text):
+        # UTF-8 bytes, not the locale's encoding: under ISO-8859-1 a character it lacks made
+        # the write raise, and the whole output was withheld (review 0.3.11 r3, LOW 5).
+        out.write(_masked(text, literals).encode("utf-8", errors="replace"))
+        out.flush()
+
+    while True:
+        raw = sys.stdin.buffer.readline()
+        if not raw:
+            break
+        line = raw.decode("utf-8", errors="replace")
+        if held or PEM_BEGIN.search(line):
+            held.append(line)
+            if PEM_END.search(line) or len(held) >= PEM_MAX_LINES:
+                emit("".join(held))
+                held = []
+            continue
+        emit(line)
+    if held:
+        emit("".join(held))
 
 
 if __name__ == "__main__":

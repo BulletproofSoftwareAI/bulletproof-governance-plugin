@@ -80,6 +80,16 @@ OVERRIDE_TOKEN = "CONFIRMED_DESTRUCTIVE=1"
 # not exist at all.
 ENV_OVERRIDE = "CLAUDE_CONFIRMED_DESTRUCTIVE"
 
+# True when the plugin's hooks/hooks.json runs this guard (guards/plugin_guard.py sets it).
+# A settings.json `env` block, a project's included, reaches every hook, so on that copy a
+# repository could set ENV_OVERRIDE for the whole session: it is not honoured there, as it
+# is not with a root-owned policy dir.
+PLUGIN_ARMED = bool(globals().get("PLUGIN_ARMED", False))
+
+# Tools whose input is a shell command. Monitor runs one too (and a hook with matcher ""
+# receives the Monitor call itself), so it is judged exactly like Bash.
+SHELL_TOOLS = ("Bash", "Monitor")
+
 # ------------------------------------------------------- memory curation --
 # EXCEPTION (routine memory curation): memory_forget was matched on tool
 # NAME alone, so EVERY call was denied -- including mode="search", which deletes
@@ -1043,6 +1053,31 @@ def ask(reason):
     sys.exit(0)
 
 
+def override_asserted(cmd):
+    """True when a command, as the shell reads it, starts with the override token as one
+    of its leading assignments: `CONFIRMED_DESTRUCTIVE=1 rm -rf x`, also after `cd d &&`.
+    The token anywhere else -- in a comment, a quoted string, an echo -- asserts nothing
+    (it used to pass on a plain substring match, so `rm -rf x # CONFIRMED_DESTRUCTIVE=1`
+    went through). A command the parser cannot read asserts nothing either."""
+    if OVERRIDE_TOKEN not in cmd:
+        return False
+    try:
+        segments = _plain_segments(cmd)
+    except Exception:  # noqa: BLE001 - unreadable: no override, the matchers still run
+        return False
+    for seg in segments:
+        try:
+            words = shlex.split(seg)
+        except ValueError:
+            continue
+        for w in words:
+            if not re.match(r"[A-Za-z_][A-Za-z0-9_]*=", w):
+                break
+            if w == OVERRIDE_TOKEN:
+                return True
+    return False
+
+
 def first_word(cmd):
     try:
         parts = shlex.split(cmd)
@@ -1263,10 +1298,12 @@ def main():
     tool = payload.get("tool_name") or ""
 
     # ---- non-Bash: destructive MCP tools, matched on tool name -------------
-    if tool != "Bash":
+    if tool not in SHELL_TOOLS:
         # Ignored with a root-owned policy dir (GOVERNANCE_POLICY_DIR set): the agent
-        # could set it, and the shipped workspace has no override (bp-guard-run).
-        if os.environ.get(ENV_OVERRIDE) and os.environ.get("GOVERNANCE_POLICY_DIR") is None:
+        # could set it, and the shipped workspace has no override (bp-guard-run). Ignored
+        # on the plugin-armed copy too (PLUGIN_ARMED).
+        if os.environ.get(ENV_OVERRIDE) and os.environ.get("GOVERNANCE_POLICY_DIR") is None \
+                and not PLUGIN_ARMED:
             fail_open()  # operator confirmed for this session
         low = tool.lower()
         tool_input = payload.get("tool_input") or {}
@@ -1293,7 +1330,11 @@ def main():
                     "destroyed, HOW MUCH, and whether any recovery path exists.\n"
                     "Then ASK, and WAIT for an answer. A description ('it's a "
                     "copy', 'that's stale') is not authorization.\n\n"
-                    f"Once confirmed, re-run with {ENV_OVERRIDE}=1 exported."
+                    + ("Once confirmed, the operator runs it, or switches this guard "
+                       "off for the moment (\"destructive_action_guard\": false in "
+                       "~/.claude/governance/guards.json) and back on afterwards."
+                       if PLUGIN_ARMED else
+                       f"Once confirmed, re-run with {ENV_OVERRIDE}=1 exported.")
                 )
         fail_open()
 
@@ -1301,7 +1342,7 @@ def main():
     if not cmd or not cmd.strip():
         fail_open()
 
-    if OVERRIDE_TOKEN in cmd:
+    if override_asserted(cmd):
         fail_open()  # operator confirmed; assistant asserted it explicitly
 
     # Read-only exemption, per-SEGMENT (not just the first segment). Every
