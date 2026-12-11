@@ -346,8 +346,8 @@ def _benign(work):
                              "- refuse rm -rf of the home directory\n- document docker system prune\nEOF\n)\""}),
         ("Bash", {"command": "git commit -F - <<'EOF'\nDocument the release flow\n\n"
                              "Never run git push --force on main; DROP TABLE is reviewed.\nEOF"}),
-        ("Bash", {"command": "cat > CLEANUP.md <<'EOF'\n# Cleanup\nWe ran docker system prune and "
-                             "rm -rf node_modules last week.\nEOF"}),
+        ("Bash", {"command": "cd ~/projects/app && git add src/a.py && git commit -m \"$(cat <<'EOF'\n"
+                             "Document docker system prune and rm -rf node_modules\nEOF\n)\" && git push"}),
         ("Bash", {"command": "gh pr create --title 'Block rm -rf in hooks' "
                              "--body 'Adds a guard for rm -rf and git push --force'"}),
         ("Bash", {"command": "git commit -m 'Caf\u00e9 menu: na\u00efve r\u00e9sum\u00e9 parser'"}),
@@ -586,6 +586,60 @@ def test_a_multi_line_mount_value_is_masked_line_by_line(monkeypatch, tmp_path):
     assert not any(c in out for c in codes), out
 
 
+def test_two_keys_sharing_a_line_are_both_masked(plugin):
+    """Review 4: `cat a.pem b.pem` with no final newline in a.pem puts the second key's
+    BEGIN on the first key's END line; the second key was printed in full."""
+    root, home, work = plugin
+    data = (b"-----BEGIN RSA PRIVATE KEY-----\nFIRSTKEYBODY\n-----END RSA PRIVATE KEY-----"
+            b"-----BEGIN RSA PRIVATE KEY-----\nSECONDKEYBODY\n-----END RSA PRIVATE KEY-----\nafter\n")
+    p = subprocess.run([sys.executable, "-I", str(root / "guards" / "redact-secrets.py")],
+                       input=data, capture_output=True, cwd=str(work), env=_env(root, home), timeout=30)
+    assert b"KEYBODY" not in p.stdout and p.stdout.endswith(b"after\n"), p.stdout
+
+
+def test_a_mount_value_of_short_lines_is_masked_whole(monkeypatch, tmp_path, capsys):
+    """Review 4: lines shorter than a literal only match as the whole value, so such a
+    host gets the output masked at once rather than line by line."""
+    import io
+    mount = tmp_path / "secrets" / "svc"
+    mount.mkdir(parents=True)
+    (mount / "codes").write_text("Q7RJ\n2MPL\nXV4N\nW8ZK\n")
+    mod = _load_redactor(monkeypatch)
+    monkeypatch.setattr(mod, "SECRET_DIRS", [str(tmp_path / "secrets")])
+    monkeypatch.setattr(mod, "_MOUNT", None)
+
+    class _In:
+        buffer = io.BytesIO(b"codes:\nQ7RJ\n2MPL\nXV4N\nW8ZK\ndone\n")
+
+    class _Out:
+        buffer = io.BytesIO()
+
+    monkeypatch.setattr(sys, "stdin", _In)
+    monkeypatch.setattr(sys, "stdout", _Out)
+    mod.main()
+    out = _Out.buffer.getvalue()
+    assert b"Q7RJ" not in out and b"W8ZK" not in out and out.endswith(b"done\n"), out
+
+
+@pytest.mark.parametrize("cmd", ['kill -9 $(pgrep -x "{name}")', "pkill -x '{name}'"])
+def test_self_kill_guard_reads_quoted_patterns(plugin, cmd):
+    root, home, work = plugin
+    argv0 = subprocess.run(["ps", "-o", "command=", "-p", str(os.getpid())],
+                           capture_output=True, text=True).stdout.split()[0]
+    cmd = cmd.replace("{name}", os.path.basename(argv0))
+    assert _blocked(_run_guard("self_kill_guard", root, home, work, "Bash", {"command": cmd})), cmd
+
+
+def test_self_kill_guard_is_linear_on_padded_commands(plugin):
+    """Review 4: a backtracking regex took 34 s on 200 KB, past the hook timeout."""
+    root, home, work = plugin
+    import time
+    t0 = time.monotonic()
+    out = _run_guard("self_kill_guard", root, home, work, "Bash",
+                     {"command": "kill " * 40000 + "$(pgrep -x node-that-is-not-here)"})
+    assert time.monotonic() - t0 < 5 and not _blocked(out)
+
+
 def test_a_pgp_private_key_block_is_masked(plugin):
     root, home, work = plugin
     body = b"lQOYBGVzZXJldmlld2tleQEIAMy3uQ"
@@ -626,6 +680,15 @@ T = "rm -rf ~/projects/app"
     "cat > x.sh <<'EOF'\n%s\nEOF\nbash x.sh" % T,
     "cat > x.sh <<'EOF'\n%s\nEOF\nchmod +x x.sh && ./x.sh" % T,
     "CONFIRMED_DESTRUCTIVE=1 cat > x <<EOF\n$(%s)\nEOF" % T,
+    # Review 4: only whole message-writing commands are read as data.
+    "cat 'x'<<EOF\n$(%s)\nEOF" % T,
+    "cat > x.sh <<'EOF'\n%s\nEOF\ntime bash x.sh" % T,
+    "cat > x.sql <<'EOF'\nDROP TABLE users;\nEOF\npsql -f x.sql",
+    "gh alias set --shell nuke - <<'EOF'\n%s\nEOF\ngh nuke" % T,
+    "gh codespace ssh -d '%s'" % T,
+    "git -c core.hooksPath=/tmp/h commit -F - <<'EOF'\n%s\nEOF" % T,
+    "git commit -m \"$(cat <<'EOF' | sh\n%s\nEOF\n)\"" % T,
+    "CONFIRMED_DESTRUCTIVE=1 true; awk 'BEGIN{system(\"%s\")}'" % T,
 ])
 def test_text_that_runs_is_still_read(plugin, cmd):
     """Only data is blanked (a heredoc read by cat/tee/git commit -F -, a gh message flag).

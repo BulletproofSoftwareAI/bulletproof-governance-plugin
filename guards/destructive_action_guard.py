@@ -997,160 +997,126 @@ def _text_tool_executes(cmd):
     return False
 
 
-#: Text that is only ever DATA: the body of a heredoc read by `cat` or `tee` (or by
-#: `git commit|tag|notes -F -`, `gh ... --body-file -`), and the value
-#: of a message flag of `gh` / `glab`. A commit message or PR body that mentions
-#: `git push --force` or `rm -rf` is not that command, so these spans are blanked before
-#: the matchers run (they used to deny Claude Code's own `git commit -m "$(cat <<'EOF' ...`
-#: form whenever the message named a destructive command). Blanked only when every
-#: command the text flows into is a data consumer: `cat <<EOF | bash`, a `$( )` inside
-#: `bash -c "..."` or `ssh host "..."`, and any other consumer keep the body visible.
-_DATA_HEADS = {"cat", "tee"}
-_MSG_HEADS = {"gh", "glab"}
-_MSG_FLAGS = {"-m", "--message", "-b", "--body", "-t", "--title", "-n", "--notes",
-              "-d", "--description"}
-_OUTER_DATA_HEADS = {"echo", "printf", "gh", "glab"}
-#: A command that also runs one of these may run a file the heredoc just wrote
-#: (`cat > x.sh <<'EOF' ... EOF; bash x.sh`), so its heredoc bodies stay visible.
-_RUNNER_HEADS = {"sh", "bash", "zsh", "dash", "ksh", "fish", "source", ".", "eval", "exec",
-                 "node", "perl", "ruby", "php", "deno", "bun", "ssh", "xargs", "sudo", "doas",
-                 "env", "nohup", "timeout", "watch", "make", "crontab", "at", "osascript"}
-_OUTER_DATA_GIT = {"commit", "tag", "notes"}
+#: A commit or PR message is DATA: a command made only of message writers -- git commit,
+#: tag or notes, gh/glab pr|issue|release create/edit/comment/review, plus git add, git
+#: push, cd -- whose heredocs are `cat <<'EOF'` inside $( ) or the writer's own stdin, with
+#: a QUOTED delimiter (nothing in the body expands). In such a command the heredoc bodies
+#: and the gh/glab message-flag values are blanked before the matchers run, so Claude
+#: Code's own `git commit -m "$(cat <<'EOF' ... EOF)"` whose message mentions
+#: `git push --force` or `rm -rf` is not denied. Anything else in the command -- any other
+#: program, a pipe into one, an unquoted delimiter -- and nothing is blanked: the text is
+#: read as before. Deliberately an allowlist of whole command shapes, not a list of
+#: programs that run things (review 4: `time bash x.sh`, `psql -f`, a git hook, gh alias
+#: and codespace each ran a body a denylist had called data).
+_MSG_GIT_SUBS = {"commit", "tag", "notes", "add", "push"}
+_MSG_GH = {("pr", "create"), ("pr", "edit"), ("pr", "comment"), ("pr", "review"),
+           ("issue", "create"), ("issue", "edit"), ("issue", "comment"),
+           ("release", "create"), ("release", "edit")}
+_MSG_GLAB = {("mr", "create"), ("mr", "update"), ("mr", "note"), ("issue", "create"),
+             ("issue", "update"), ("issue", "note")}
+_MSG_FLAGS = {"-m", "--message", "-b", "--body", "-t", "--title", "-n", "--notes"}
+_INERT_MAX_LAYERS = 64
+_INERT_MAX_HEREDOCS = 16
 
 
 def _segments_of(layer):
-    """[(tokens, op_before, op_after)] for one parser layer; ops as their text."""
-    out, cur, before = [], [], ""
+    """[tokens] per segment of one parser layer (split at every operator)."""
+    out, cur = [], []
     for tok in layer:
         if tok[0] == "op":
-            out.append((cur, before, tok))
-            cur, before = [], tok
+            out.append(cur)
+            cur = []
         else:
             cur.append(tok)
-    out.append((cur, before, None))
-    return out
+    out.append(cur)
+    return [seg for seg in out if seg]
 
 
 def _inert_view(cmd):
-    """`cmd` with data-only spans (see _DATA_HEADS) replaced by `_`, newlines and quote
-    characters kept, so the shell structure the matchers read is unchanged. Returns `cmd`
-    itself when anything is unclear."""
+    """`cmd` with message text blanked (see _MSG_GIT_SUBS above) when, and only when, the
+    whole command is message writing. Blanked characters become `_`; newlines and quote
+    characters are kept, so the structure the matchers read is unchanged."""
     layers, rereads = _shell_parse(cmd)
-    # Ordinary commands have a few layers and heredocs; past these bounds nothing is
-    # blanked (the matchers read everything), so hostile nesting stays linear.
-    if len(layers) > 64 or sum(1 for r in rereads if r[2] == "<<") > 16:
+    bodies = [r for r in rereads if r[2] == "<<"]
+    if len(layers) > _INERT_MAX_LAYERS or len(bodies) > _INERT_MAX_HEREDOCS:
         return cmd
 
-    def text(tok):
-        return cmd[tok[1]:tok[2]]
+    def word(tok, cap=256):
+        return _unquote(cmd[tok[1]:min(tok[2], tok[1] + cap)])
 
-    def piped(seg):
-        _, before, after = seg
-        return any(o is not None and o != "" and text(o) == "|" for o in (before, after))
+    def heredoc_op(tok):
+        """True for a `<<'X'` / `<<"X"` / `<<\\X` word: a quoted delimiter, so the body is
+        not expanded. Anything glued before the << (`'x'<<EOF`) does not count."""
+        t = cmd[tok[1]:min(tok[2], tok[1] + 256)]
+        if not t.startswith("<<") or t.startswith("<<<"):
+            return False
+        d = t[2:].lstrip("-").lstrip()
+        return d[:1] in ("'", '"', "\\")
 
-    def head_of(tokens):
-        """(basename of the command word, index of the token after it), or ("", None).
-        Only a bounded prefix of each word is read: a word can hold a nested command that
-        runs to the end of the input, and every layer has one (linear, not quadratic)."""
-        for k, t in enumerate(tokens):
-            w = _unquote(cmd[t[1]:min(t[2], t[1] + 256)])
-            if not re.match(r"[A-Za-z_][A-Za-z0-9_]*=", w):
-                return os.path.basename(w), k + 1
-        return "", None
-
-    def is_outer_data(tokens):
-        head, k = head_of(tokens)
+    def is_writer(seg):
+        words = []
+        for t in seg[:64]:
+            if t[3]:
+                words.append(None)       # holds $( ): only as a message value, below
+            else:
+                words.append(word(t))
+        k = 0
+        while k < len(words) and words[k] and re.match(r"[A-Za-z_][A-Za-z0-9_]*=", words[k]):
+            k += 1
+        if k >= len(words) or not words[k]:
+            return False
+        head, rest = os.path.basename(words[k]), words[k + 1:]
+        plain = [w for w in rest if w is not None]
+        if head == "cd":
+            return len(seg) <= k + 2 and all(w is not None for w in rest)
         if head == "git":
-            sub, executes = _git_subcommand([_unquote(text(t)) for t in tokens[k:k + 64]])
-            return sub in _OUTER_DATA_GIT and not executes
-        return head in _OUTER_DATA_HEADS
+            sub, executes = _git_subcommand(plain)
+            ok = sub in _MSG_GIT_SUBS and not executes
+        elif head in ("gh", "glab"):
+            verbs = [w for w in plain if not w.startswith("-")][:2]
+            ok = tuple(verbs) in (_MSG_GH if head == "gh" else _MSG_GLAB)
+        else:
+            return False
+        if not ok:
+            return False
+        # A word holding $( ) must be the value of a message flag, or a heredoc operator.
+        for i in range(k + 1, len(seg[:64])):
+            if seg[i][3]:
+                prev = words[i - 1] or ""
+                flag = (words[i] or cmd[seg[i][1]:seg[i][1] + 32]).split("=", 1)[0]
+                if prev not in _MSG_FLAGS and flag not in _MSG_FLAGS:
+                    return False
+            elif (words[i] or "").startswith("<<") and not heredoc_op(seg[i]):
+                return False
+        return len(seg) <= 64
 
-    # Where each token sits: (layer, segment index) and the segments themselves.
-    seg_table = {}
-    where = {}
+    def is_cat_heredoc(seg):
+        return len(seg) == 2 and not seg[0][3] and word(seg[0]) == "cat" and heredoc_op(seg[1])
+
     for li, layer in enumerate(layers):
-        segs = _segments_of(layer)
-        seg_table[li] = segs
-        for si, (tokens, _, _) in enumerate(segs):
-            for t in tokens:
-                where[(t[1], t[2])] = (li, si)
-
-    def flows_only_into_data(li, pos):
-        """True when the command substitution holding `pos` (layer li) is an argument of
-        a data consumer, all the way out to the top level, and nothing on the way is piped."""
-        depth = 0
-        while li != 0:
-            depth += 1
-            if depth > 32:
-                return False
-            enclosing = [t for lj, layer in enumerate(layers) if lj != li for t in layer
-                         if t[0] == "w" and t[3] and t[1] < pos < t[2]]
-            if not enclosing:
-                return False
-            outer = min(enclosing, key=lambda t: t[2] - t[1])
-            oli, osi = where[(outer[1], outer[2])]
-            seg = seg_table[oli][osi]
-            if piped(seg) or not is_outer_data(seg[0]) \
-                    or any(text(t).startswith((">(", "<(")) for t in seg[0]):
-                return False
-            li, pos = oli, outer[1]
-        return True
-
-    blank = []
-    runs_something = False
-    for li, segs in seg_table.items():
-        for tokens, _, _ in segs:
-            head, _ = head_of(tokens)
-            first = _unquote(cmd[tokens[0][1]:min(tokens[0][2], tokens[0][1] + 256)]) if tokens else ""
-            if head in _RUNNER_HEADS or head.startswith("python") or first.startswith(("./", "~/")):
-                runs_something = True
-    # Heredoc bodies, matched to their << operators in order.
-    ops = sorted((t[1], li) for li, layer in enumerate(layers) for t in layer
-                 if t[0] == "w" and not t[3] and "<<" in text(t) and "<<<" not in text(t))
-    bodies = [r for r in rereads if r[2] == "<<"]
-    if len(ops) == len(bodies) and not runs_something:
-        for (pos, li), body in zip(ops, bodies):
-            tok = next(t for t in layers[li] if t[0] == "w" and t[1] == pos)
-            lj, si = where[(tok[1], tok[2])]
-            seg = seg_table[lj][si]
-            head, _ = head_of(seg[0])
-            # cat / tee, or what reads its message from stdin: git commit -F -, gh --body-file -.
-            owner_reads_data = head in _DATA_HEADS or (head not in ("echo", "printf")
-                                                       and is_outer_data(seg[0]))
-            # An unquoted delimiter expands the body: $( ), backticks, and a `$` or `\`
-            # that a line continuation joins to the next line (`$\<newline>(cmd)`) can all
-            # run a command, so any of $, ` or \ keeps it visible. `cat <<EOF > >(sh)`
-            # hands the body to a command: not data either.
-            delim_quoted = any(q in text(tok) for q in "'\"\\")
-            runs_substitutions = not delim_quoted and any(c in cmd[body[0]:body[1]] for c in "$`\\")
-            if not text(seg[0][0]).startswith("<<") and owner_reads_data \
-                    and not runs_substitutions and not any(t[3] for t in seg[0]) \
-                    and not piped(seg) and flows_only_into_data(lj, pos):
-                blank.append((body[0], body[1]))
-    # gh / glab message values, when they hold no command substitution.
+        for seg in _segments_of(layer):
+            if li == 0:
+                if not is_writer(seg):
+                    return cmd
+            elif not is_cat_heredoc(seg):
+                return cmd
+    # Every operator a body could hang off is a quoted-delimiter heredoc (checked above),
+    # so every body is plain text.
+    blank = [(a, b) for a, b, _ in bodies]
     quoted = sorted(r for r in rereads if r[2] in ("'", '"'))
-    quoted_starts = [r[0] for r in quoted]
-    for li, segs in seg_table.items():
-        for tokens, before, after in segs:
-            head, _ = head_of(tokens)
-            if head not in _MSG_HEADS or not flows_only_into_data(li, tokens[0][1] if tokens else 0):
+    starts = [r[0] for r in quoted]
+    for seg in _segments_of(layers[0]):
+        for i, t in enumerate(seg[:64]):
+            w = cmd[t[1]:min(t[2], t[1] + 64)]
+            if w.split("=", 1)[0] in _MSG_FLAGS and "=" in w:
+                span = (t[1] + len(w.split("=", 1)[0]) + 1, t[2])
+            elif i > 0 and cmd[seg[i - 1][1]:seg[i - 1][2]] in _MSG_FLAGS:
+                span = (t[1], t[2])
+            else:
                 continue
-            for k, t in enumerate(tokens):
-                word = text(t)
-                flag = word.split("=", 1)[0]
-                if flag in _MSG_FLAGS and "=" in word:
-                    span = (t[1] + len(flag) + 1, t[2])
-                elif k > 0 and text(tokens[k - 1]) in _MSG_FLAGS:
-                    span = (t[1], t[2])
-                else:
-                    continue
-                if t[3]:
-                    continue  # holds $( ) or backticks: its commands run
-                k0 = bisect.bisect_left(quoted_starts, span[0])
-                k1 = bisect.bisect_left(quoted_starts, span[1])
-                for a, b, kind in quoted[k0:k1]:
-                    if b <= span[1] and "`" not in cmd[a:b] and "$(" not in cmd[a:b]:
-                        blank.append((a, b))
+            for a, b, _ in quoted[bisect.bisect_left(starts, span[0]):bisect.bisect_left(starts, span[1])]:
+                if b <= span[1] and "`" not in cmd[a:b] and "$(" not in cmd[a:b]:
+                    blank.append((a, b))
     if not blank:
         return cmd
     chars = list(cmd)
@@ -1238,7 +1204,7 @@ def _segment_needs_confirming(seg):
     try:
         if INDISCRIMINATE_STAGING.search(_mask_quotes(seg)):
             return True
-        if _segment_is_read_only(seg):
+        if _segment_is_read_only(seg) and not _text_tool_executes(seg):
             return False
         pats = list(DESTRUCTIVE) + list(VENDOR_CLI_DESTRUCTIVE)
         if any(re.search(pat, seg, re.IGNORECASE) for pat, _ in pats):

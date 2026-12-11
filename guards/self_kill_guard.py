@@ -92,25 +92,45 @@ _WRAPPERS = {
 
 # A PID list produced by pgrep/pidof and handed to kill: `kill $(pgrep -x claude)`,
 # `pgrep claude | xargs kill`. The pgrep pattern is then the real target. Only these
-# calls count: a pgrep on its own (`pgrep -x claude; kill 123`) signals nothing.
-_PID_SOURCE_FED = re.compile(
-    r"\bkill\b[^;&|\n]*(?:\$\(|`)\s*(?:\S*/)?(?:pgrep|pidof)\s+([^)`;&|\n]*)"
-    r"|(?:^|[\s;&|(])(?:\S*/)?(?:pgrep|pidof)\s+([^;&|\n]*)\|\s*(?:\S*/)?xargs\b[^;&|\n]*\bkill\b")
+# calls count: a pgrep on its own (`pgrep -x claude; kill 123`) signals nothing. Read with
+# a linear scan, not a backtracking regex (a padded command must not outlast the hook's
+# timeout, which lets the call through).
 _PGREP_VALUE_OPTS = ("-u", "-U", "-g", "-G", "-P", "-s", "-t", "-F", "-o")
+_FEED_TOKEN = re.compile(r"\$\(|`|\)|\|\|?|[^\s$`)|]+|\$")
+
+
+def _unq(word):
+    return word.strip("'\"")
 
 
 def _fed_pgrep_patterns(cmd):
     pats = []
-    for m in _PID_SOURCE_FED.finditer(cmd):
-        rest = (m.group(1) if m.group(1) is not None else m.group(2) or "").split()
-        j = 0
-        while j < len(rest):
-            if rest[j] in _PGREP_VALUE_OPTS:
-                j += 2
+    for seg in re.split(r"[;&\n]", cmd):
+        if "kill" not in seg or ("pgrep" not in seg and "pidof" not in seg):
+            continue
+        toks = _FEED_TOKEN.findall(seg)
+        for i, t in enumerate(toks):
+            if os.path.basename(_unq(t)) not in ("pgrep", "pidof"):
                 continue
-            if not rest[j].startswith("-"):
-                pats.append(rest[j])
-            j += 1
+            j, words = i + 1, []
+            while j < len(toks) and toks[j] not in ("$(", "`", ")", "|", "||"):
+                words.append(toks[j])
+                j += 1
+            in_subst = i > 0 and toks[i - 1] in ("$(", "`") and \
+                any(os.path.basename(_unq(x)) == "kill" for x in toks[:i - 1])
+            to_xargs = j < len(toks) and toks[j] == "|" and \
+                any(os.path.basename(_unq(x)) == "xargs" for x in toks[j + 1:]) and \
+                any(os.path.basename(_unq(x)) == "kill" for x in toks[j + 1:])
+            if not (in_subst or to_xargs):
+                continue
+            k = 0
+            while k < len(words):
+                if words[k] in _PGREP_VALUE_OPTS:
+                    k += 2
+                    continue
+                if not words[k].startswith("-"):
+                    pats.append(_unq(words[k]))
+                k += 1
     return pats
 
 
@@ -208,7 +228,7 @@ def analyse(cmd, chain):
             if sig == "0":
                 continue
         else:
-            targets = [a for a in args if not a.startswith("-")]
+            targets = [a.strip("'\"") for a in args if not a.startswith("-")]
 
         if tool == "kill":
             for t in targets:

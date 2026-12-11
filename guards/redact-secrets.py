@@ -98,7 +98,7 @@ def harvest_literals():
     for pattern in SECRET_GLOBS:
         for path in glob.glob(pattern):
             try:
-                with open(path, "r", errors="ignore") as fh:
+                with open(path, "r", encoding="utf-8", errors="ignore") as fh:
                     for m in kv.finditer(fh.read()):
                         v = m.group(2).strip()
                         if len(v) >= MIN_LITERAL and not v.startswith("$"):
@@ -277,8 +277,6 @@ def main():
     except Exception:  # noqa: BLE001 - the shapes still mask
         literals = []
     out = sys.stdout.buffer
-    held = []
-    in_cut_key = False
 
     def write(text):
         # UTF-8 bytes, not the locale's encoding: under ISO-8859-1 a character it lacks made
@@ -289,38 +287,61 @@ def main():
     def emit(text):
         write(_masked(text, literals))
 
-    def emit_cut_block():
-        # No END marker: keep what came before BEGIN on its line, replace the rest.
-        first = held[0]
-        m = PEM_BEGIN.search(first)
-        write((_masked(first[:m.start()], literals) if m and m.start() else "") + KEY_PLACEHOLDER)
+    # A multi-line mount value with a line too short to be a literal of its own (four
+    # 4-character codes) only matches whole: such a host gets the whole output masked at
+    # once, as before streaming, instead of line by line.
+    if any("\n" in v and any(0 < len(ln.strip()) < MIN_LINE_LITERAL for ln in v.splitlines())
+           for v in literals):
+        emit(sys.stdin.buffer.read().decode("utf-8", errors="replace"))
+        return
+
+    state = {"block": None, "lines": 0, "cut": False}
+
+    def feed(text):
+        """One line, or what is left of it after a key block's END marker (two keys can
+        share a line when a file has no final newline: `cat a.pem b.pem`)."""
+        while text:
+            if state["cut"]:
+                m = PEM_END.search(text)
+                if m:
+                    state["cut"] = False
+                    text = text[m.end():]
+                    continue
+                if PEM_BODY.match(text) and not PEM_BEGIN.search(text):
+                    return
+                state["cut"] = False
+            if state["block"] is not None:
+                m = PEM_END.search(text)
+                if m:
+                    emit(state["block"] + text[:m.end()])
+                    state["block"] = None
+                    text = text[m.end():]
+                    continue
+                state["block"] += text
+                state["lines"] += 1
+                if state["lines"] >= PEM_MAX_LINES:
+                    write(KEY_PLACEHOLDER)
+                    state["block"], state["cut"] = None, True
+                return
+            m = PEM_BEGIN.search(text)
+            if not m:
+                emit(text)
+                return
+            if m.start():
+                emit(text[:m.start()])
+            state["block"], state["lines"] = "", 0
+            text = text[m.start():]
+            # The BEGIN marker itself is not an END marker, so the next pass looks for
+            # this block's END on the same line first.
 
     while True:
         raw = sys.stdin.buffer.readline()
         if not raw:
             break
-        line = raw.decode("utf-8", errors="replace")
-        if in_cut_key:
-            if PEM_END.search(line):
-                in_cut_key = False
-                continue
-            if PEM_BODY.match(line) and not PEM_BEGIN.search(line):
-                continue
-            in_cut_key = False
-        if held or PEM_BEGIN.search(line):
-            held.append(line)
-            if PEM_END.search(line):
-                emit("".join(held))
-                held = []
-            elif len(held) >= PEM_MAX_LINES:
-                emit_cut_block()
-                held = []
-                in_cut_key = True
-            continue
-        emit(line)
-    if held:
-        emit_cut_block()
-
+        feed(raw.decode("utf-8", errors="replace"))
+    if state["block"] is not None:
+        # No END marker: everything from BEGIN on is key material.
+        write(KEY_PLACEHOLDER)
 
 if __name__ == "__main__":
     main()

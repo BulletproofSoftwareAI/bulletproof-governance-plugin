@@ -337,13 +337,14 @@ What else differs on the plugin-armed copies:
   only as a leading assignment of a command (`CONFIRMED_DESTRUCTIVE=1 rm -rf build`), never
   inside a comment, a quoted string or an `echo`, and it confirms only the command it
   leads: in `rm -rf x; CONFIRMED_DESTRUCTIVE=1 true` the `rm` is still stopped.
-- **Text that is only data is not read as a command.** The body of a heredoc read by
-  `cat`, `tee`, `git commit|tag|notes -F -` or `gh ... --body-file -`, and the value of a
-  `gh`/`glab` message flag (`--body`, `--title`, ...), are skipped by the destructive
-  matchers, so `git commit -m "$(cat <<'EOF' ... EOF)"` whose message mentions
-  `git push --force` goes through. They are still read when anything could run them: a
-  pipe (`cat <<EOF | bash`), a substitution handed to `bash -c`, `ssh` or `eval`, an
-  unquoted delimiter whose body holds `$( )` or backticks, or a process substitution.
+- **A commit or PR message is not read as a command.** When the whole command only
+  writes messages (`git commit|tag|notes`, `gh`/`glab` `pr|issue|release`
+  `create|edit|comment|review`, plus `git add`, `git push`, `cd`), with its heredocs as
+  `cat <<'EOF'` inside `$( )` or on the writer's own stdin with a quoted delimiter, the
+  heredoc bodies and the message-flag values are skipped by the destructive matchers. So
+  `git commit -m "$(cat <<'EOF' ... EOF)"` whose message mentions `git push --force` goes
+  through. Anything else in the command (another program, a pipe, an unquoted delimiter, a
+  `git -c` that runs code) and the text is read as before.
 - **No auto-approval.** The guards never answer `allow`: a call they pass goes on through
   Claude Code's own permission flow. The secret-output guard's rewrite (the command piped
   through the redactor) is judged by your permission rules as the command that will run,
@@ -386,10 +387,11 @@ Claude Code's permission prompts, not a sandbox:
   directory, `/secrets` and `redact-globs.txt`; a `.env` in another directory
   (`cd api && cat .env`) is masked only by its key shapes. Add such files to
   `redact-globs.txt`.
-- A heredoc counts as data only when nothing in the same command can run a file
-  (`bash`, `sh`, `source`, `make`, `./script`, an interpreter...). When it can, the body
-  is read like any command text, so a commit message heredoc next to `./run.sh` may be
-  stopped.
+- Outside message writing (above), heredoc bodies are read as command text: a
+  `cat > notes.md <<'EOF'` whose text mentions `rm -rf` or `DROP TABLE` is stopped. Write
+  such files with the Write tool, or confirm.
+- Commands the read-only exemption trusts can still run other programs in rare forms
+  (`man -P`, `sort --compress-program`, `git fetch --upload-pack`), as in earlier releases.
 - The self-kill guard recognises `kill`, `pkill`, `killall`, and `pgrep`/`pidof` output fed
   to `kill`, behind the common wrappers (`sudo`, `env`, `exec`, `timeout`, `nice`,
   `nohup`, `xargs`); a PID computed any other way is not traced.

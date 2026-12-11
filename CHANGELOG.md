@@ -33,17 +33,16 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   let `rm -rf x # CONFIRMED_DESTRUCTIVE=1` and `echo CONFIRMED_DESTRUCTIVE=1; rm -rf x`
   through, and one token used to unlock every other part of the command
   (`rm -rf x; CONFIRMED_DESTRUCTIVE=1 true`).
-- **A message that mentions a destructive command is not stopped.** The destructive
-  matchers skip heredoc bodies read by `cat`, `tee`, `git commit|tag|notes -F -` or
-  `gh --body-file -`, and `gh`/`glab` message-flag values, when nothing can run them. Claude
+- **A commit or PR message that mentions a destructive command is not stopped.** Claude
   Code's own `git commit -m "$(cat <<'EOF' ... EOF)"` and `gh pr create --body "$(cat <<'EOF'`
   forms were denied whenever the text named `git push --force`, `rm -rf`, `DROP TABLE` or
-  `docker system prune`. A pipe into a shell, `bash -c`/`ssh`/`eval` around the
-  substitution, an unquoted delimiter with `$( )` or backticks in the body, or a process
-  substitution keeps the text read. So does an unquoted delimiter whose body holds any
-  `$`, backtick or `\` (a line continuation can join `$` to `(cmd)`), and any command that
-  also runs a file (`bash x.sh`, `./x.sh`, `make`...), since the heredoc may have written it.
-  The override token no longer covers a runnable heredoc body of the command it leads.
+  `docker system prune`. When the whole command only writes messages (git commit, tag or
+  notes; gh/glab pr, issue or release create/edit/comment/review; plus git add, git push
+  and cd) and its heredocs have quoted delimiters, the message text is skipped by the
+  destructive matchers. It is an allowlist of whole command shapes: any other program in
+  the command and the text is read as before (reviews 3 and 4 showed that a list of
+  programs that run things always misses one). The override token no longer covers a
+  runnable heredoc body of the command it leads, nor an `awk system()` / `sed e` segment.
 - **The redactor streams.** It masks and writes line by line (a private-key block is held
   until its END line), so a long-running command that touches secret material shows its
   output as it comes, instead of all at once when it exits.
@@ -78,13 +77,17 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   Everything from the BEGIN line on is now masked, and key-body lines after a block cut
   off at the line cap stay masked. Armored PGP private key blocks are masked too.
 - **A multi-line `/secrets` value printed in clear once output streamed.** Each line of
-  a multi-line mount value (down to 8 characters) is now a literal of its own.
+  a multi-line mount value (down to 8 characters) is now a literal of its own, and a host
+  whose mount holds a multi-line value with shorter lines gets the whole output masked at
+  once, as before streaming. Two keys sharing a line (`cat a.pem b.pem`, no final newline)
+  are both masked. Registered secret files are read as UTF-8 whatever the locale.
 - **The redactor found the home secret files through `$HOME` only**, which a project
   `env` block can move. It reads the account's passwd home as well.
 - **Self-kill guard:** a `pgrep` on its own no longer counts as feeding `kill`
   (`pgrep -x claude; kill $(pgrep -f vite)` was denied), `pkill python` no longer matches
-  the guard's own process, and `Monitor` commands (which a `Bash` matcher receives) are
-  read.
+  the guard's own process, `Monitor` commands (which a `Bash` matcher receives) are read,
+  quoted patterns (`pkill -f "claude"`) are read without their quotes, and the pgrep scan
+  is linear (a padded command took 34 s against a 15 s hook timeout).
 - **The credential-write and secret-output guards no longer approve calls on the user's
   behalf.** `credential_write_guard` answered `permissionDecision: "allow"` for every write
   it passed and `secret_output_guard` for every command it rewrote. Claude Code reads
