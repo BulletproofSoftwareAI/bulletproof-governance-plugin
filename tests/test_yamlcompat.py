@@ -35,6 +35,15 @@ AGREE = [
 ]
 
 REFUSE = [
+    # Where PyYAML would merge, reject or split differently, the subset refuses.
+    "a: 1\n<<: {b: 2}\n",
+    "a: x\t#c\n",
+    "a: [x,\ty]\n",
+    "a: =\n",
+    "a: x\x1cb: y\n",
+    "a: x b: y\n",
+    "a: x\rb: y\n",
+    "a: \x07\n",
     "a: &anchor 1\nb: *anchor\n",
     "a: !!str 1\n",
     "a: |\n  block\n",

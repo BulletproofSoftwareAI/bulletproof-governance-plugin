@@ -179,7 +179,9 @@ def load_all_static_manifests() -> list[dict]:
             if isinstance(manifest, dict):
                 manifest["manifest_hash"] = _hash_manifest(manifest)
                 result.append(manifest)
-        except Exception:
+        except Exception as e:
+            paths.config_problem("manifests/%s" % path.name, "does not parse (%s: %s)"
+                                 % (type(e).__name__, e), "skipped")
             continue
     return result
 

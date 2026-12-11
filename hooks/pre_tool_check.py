@@ -27,24 +27,38 @@ sys.path.insert(0, str(PLUGIN_ROOT))
 DELEGATION_TOOLS = ("Task", "Agent")
 
 
+# Seconds the decision/refusal record may take before the verdict is printed anyway.
+AUDIT_BUDGET_S = 2.0
+
+
 def _finish(output: dict, manifest, tool_name: str, action: str, reason: str = "") -> None:
     """Print the hook's answer, after recording it on the audit chain as a decision (the
     call goes through) or a refusal (it is blocked), keyed by the call's tool_use_id.
-    Recording never changes the answer; a failure to record is logged loudly."""
-    try:
-        if manifest is not None:
-            from governance.lib.audit_bus import EventType
-            from governance.lib.singletons import get_audit_bus
-            bus = get_audit_bus()
-            blocked = output.get("decision") == "block"
-            bus.emit(EventType.REFUSAL if blocked else EventType.DECISION, manifest,
-                     outcome="deny" if blocked else "allow", tool_name=tool_name,
-                     detail={"hook": "pre_tool_check", "action": action,
-                             "reason": reason[:1024]})
-            bus.flush()
-    except Exception as exc:  # noqa: BLE001 - recording must not change the decision
-        print("governance: pre_tool_check verdict not audited (%s: %s)"
-              % (type(exc).__name__, exc), file=sys.stderr)
+    Recording never changes the answer and is bounded by AUDIT_BUDGET_S (a busy or slow
+    store cannot push the verdict past the hook timeout); a failure is reported loudly."""
+    if manifest is not None:
+        import threading
+
+        def record() -> None:
+            try:
+                from governance.lib.audit_bus import EventType
+                from governance.lib.singletons import get_audit_bus
+                bus = get_audit_bus()
+                blocked = output.get("decision") == "block"
+                bus.emit(EventType.REFUSAL if blocked else EventType.DECISION, manifest,
+                         outcome="deny" if blocked else "allow", tool_name=tool_name,
+                         detail={"hook": "pre_tool_check", "action": action,
+                                 "reason": reason[:1024]})
+            except Exception as exc:  # noqa: BLE001 - recording must not change the decision
+                print("governance: pre_tool_check verdict not audited (%s: %s)"
+                      % (type(exc).__name__, exc), file=sys.stderr)
+
+        worker = threading.Thread(target=record, daemon=True, name="pre-tool-audit")
+        worker.start()
+        worker.join(AUDIT_BUDGET_S)
+        if worker.is_alive():
+            print("governance: pre_tool_check verdict not audited within %.0fs (audit store "
+                  "busy); answering anyway" % AUDIT_BUDGET_S, file=sys.stderr)
     print(json.dumps(output))
 
 

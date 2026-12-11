@@ -16,6 +16,7 @@ import secrets
 import shutil
 import sqlite3
 import stat
+import sys
 import threading
 import uuid
 from datetime import datetime, timezone
@@ -703,6 +704,16 @@ _FILTERABLE_COLUMNS = {
 }
 
 
+def _migrate_budget() -> float:
+    """Seconds one process may spend hashing an old audit DB on open
+    (GOVERNANCE_AUDIT_MIGRATE_BUDGET_S, default 2)."""
+    try:
+        v = float(os.environ.get("GOVERNANCE_AUDIT_MIGRATE_BUDGET_S", "2"))
+    except ValueError:
+        return 2.0
+    return v if v >= 0 else 2.0
+
+
 class AuditBus:
     QUEUE_MAX = 256
 
@@ -768,9 +779,16 @@ class AuditBus:
             conn.commit()
             # bp-chain v1: chain columns, payload/checkpoint tables, a one-time hash of
             # rows written before the chain existed, append-only triggers. Idempotent.
-            audit_chain.ensure_chain(conn)
+            # Hashing a large old DB is bounded per process (resumed by the next one), so
+            # a hook never runs past its timeout and loses its verdict.
+            report = audit_chain.ensure_chain(conn, budget_s=_migrate_budget())
         finally:
             conn.close()
+        if not report.get("complete", True):
+            sys.stderr.write(
+                "governance: migrating the audit trail to the hash chain: %d row(s) hashed, "
+                "%d to go; later calls continue (or run: governance-audit migrate)\n"
+                % (report.get("legacy_rows", 0), report.get("pending", 0)))
 
     def _migrate_schema(self, conn: sqlite3.Connection) -> None:
         """Forward-compatible column additions for pre-existing audit DBs.

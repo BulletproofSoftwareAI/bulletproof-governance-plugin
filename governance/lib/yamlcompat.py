@@ -84,6 +84,9 @@ _BAD_PLAIN_START = set("[]{},#&*!|>'\"%@`")
 
 
 def _resolve_plain(text: str, line_no: int) -> Any:
+    if text == "=":
+        # YAML 1.1's "value" key; PyYAML cannot construct it.
+        raise YamlSubsetError("line %d: a bare '=' is not a value" % line_no)
     if text in _NULL:
         return None
     if text in _BOOL_TRUE:
@@ -275,6 +278,8 @@ def _parse_value_inline(text: str, line_no: int) -> Any:
 
 def _key(raw: str, line_no: int) -> Any:
     raw = raw.strip()
+    if raw == "<<":
+        raise YamlSubsetError("line %d: merge keys (<<) are not supported" % line_no)
     if raw and raw[0] in "'\"":
         return _parse_scalar_token(raw, line_no)
     value = _resolve_plain(raw, line_no)
@@ -285,13 +290,24 @@ def _key(raw: str, line_no: int) -> Any:
     return value
 
 
+# Anything outside YAML's printable set, a tab anywhere, a lone CR or a Unicode line break.
+# PyYAML refuses some of these and reads others differently (as a line break, or as
+# separating white space), so the subset refuses them all rather than guess.
+_NOT_ALLOWED = re.compile(
+    "[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x84\x86-\x9f\ud800-\udfff\ufffe\uffff"
+    "\t\x85\u2028\u2029]|\r(?!\n)")
+
+
 class _Lines:
     def __init__(self, text: str):
         self.items: List[Tuple[int, int, str]] = []  # (line_no, indent, content)
         started = False
-        for no, raw in enumerate(text.splitlines(), start=1):
-            if "\t" in raw[: len(raw) - len(raw.lstrip(" \t"))]:
-                raise YamlSubsetError("line %d: tab indentation is not allowed in YAML" % no)
+        bad = _NOT_ALLOWED.search(text)
+        if bad:
+            no = text.count("\n", 0, bad.start()) + 1
+            raise YamlSubsetError("line %d: character %r is not supported (tabs, control "
+                                  "characters and Unicode line breaks)" % (no, bad.group()))
+        for no, raw in enumerate(text.replace("\r\n", "\n").split("\n"), start=1):
             stripped = raw.strip()
             if not stripped or stripped.startswith("#"):
                 continue

@@ -19,9 +19,10 @@ Claude Code plugin with pre/post-tool hooks.
 - **Identity manifests** — every agent has a declared manifest (kept in the data directory's `manifests/`)
   defining its capabilities and permissions.
 - **Trust broker** — validates agent identity and brokers cross-agent trust.
-- **Audit bus** — audit log of governance-relevant events and session steps (prompt, tool
-  call, tool result, decision, refusal, gate verdict), each with its session id, tool-use
-  id and timestamp. Every row is hash-chained (bp-chain v1) and checkpointed; append-only
+- **Audit bus** — audit log of governance-relevant events and session steps, each with its
+  session id, tool-use id and timestamp. The governance hooks record their decision,
+  refusal and gate verdict rows; the prompt, tool call, tool result and stop rows come from
+  `hooks/audit_step_run.sh` once it is registered in `hooks/hooks.json` (it is not yet). Every row is hash-chained (bp-chain v1) and checkpointed; append-only
   triggers refuse edits, and `scripts/governance-audit verify` names the first broken link.
   `governance-audit export --session <id> --format jsonl|md` exports one session. See
   [commands/governance-audit.md](commands/governance-audit.md).

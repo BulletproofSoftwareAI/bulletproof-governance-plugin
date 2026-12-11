@@ -129,6 +129,12 @@ def test_chain_ts_normalises_to_fixed_width_utc():
     assert ac.chain_ts("2026-12-11T06:34:00+00:00") == "2026-12-11T06:34:00.000000Z"
     assert ac.chain_ts("2026-12-11T08:34:00.5+02:00") == "2026-12-11T06:34:00.500000Z"
     assert ac.chain_ts("2026-12-11T06:34:00Z") == "2026-12-11T06:34:00.000000Z"
+    # Forms Python 3.9's fromisoformat refuses and 3.11's accepts: one answer under both.
+    assert ac.chain_ts("2026-12-11T06:34:00.1234+00:00") == "2026-12-11T06:34:00.123400Z"
+    assert ac.chain_ts("2026-12-11T06:34:00+0000") == "2026-12-11T06:34:00.000000Z"
+    assert ac.chain_ts("2026-12-11T06:34:00.1Z") == "2026-12-11T06:34:00.100000Z"
+    for kept in ("2026-12-11T06:34:00", "2026-02-30T00:00:00Z", "t"):
+        assert ac.chain_ts(kept) == kept
     assert ac.chain_ts("not a time") == "not a time"
 
 
@@ -411,7 +417,7 @@ def test_migration_in_place_is_idempotent(tmp_path):
     assert [r[0] for r in snap[0]] == ids and [r[1] for r in snap[0]] == [1, 2, 3, 4]
     for _ in range(3):
         again = ac.ensure_chain(c)
-        assert again == {"migrated": False, "legacy_rows": 0}
+        assert again == {"migrated": False, "complete": True, "legacy_rows": 0}
         assert _snapshot(db) == snap
     # The bus opening it, twice, changes nothing either, and the CLI says so.
     _bus(tmp_path)
@@ -423,6 +429,124 @@ def test_migration_in_place_is_idempotent(tmp_path):
     res = ac.verify(c)
     assert res["ok"] and res["legacy_rows"] == 4
     assert any("predate the chain" in w for w in res["warnings"])
+
+
+def _bulk_legacy_db(path: Path, n: int) -> None:
+    c = sqlite3.connect(str(path))
+    c.executescript(SCHEMA_041)
+    c.executemany(
+        "INSERT INTO audit_events (event_id, timestamp, audit_session_id, event_type, "
+        "agent_id, outcome) VALUES (?, ?, ?, 'policy_check', 'old', 'allow')",
+        (("legacy-%06d" % i, "2026-10-01T12:00:00+00:00", SID) for i in range(n)))
+    c.commit()
+    c.close()
+
+
+def test_large_migration_resumes_within_a_budget(tmp_path, monkeypatch):
+    """A big old DB is hashed in committed batches: a budget-bound open stops early and the
+    next one resumes; rows appended meanwhile are hashed after the older ones; nothing is
+    lost or reordered, and verify says the migration is unfinished until it is done."""
+    monkeypatch.setattr(ac, "MIGRATE_BATCH", 1000)
+    db = tmp_path / "audit.db"
+    _bulk_legacy_db(db, 3500)
+    c = sqlite3.connect(str(db))
+    rep = ac.ensure_chain(c, budget_s=0)
+    assert rep["migrated"] and not rep["complete"]
+    assert (rep["legacy_rows"], rep["pending"]) == (1000, 2500)
+    assert ac.migration_state(c)["in_progress"]
+    res = ac.verify(c)
+    assert not res["ok"] and "in progress: 1000 row(s) hashed, 2500 to go" in \
+        res["first_break"]["reason"]
+    with pytest.raises(ac.ChainError):
+        ac.write_checkpoint(c)
+    with ac.write_tx(c):  # an event written while the migration is unfinished
+        assert ac.append(c, {"event_id": "new-1", "timestamp": "2026-12-11T00:00:00Z",
+                             "audit_session_id": SID, "event_type": "prompt",
+                             "agent_id": "a"}, payload="hi") == 1
+    rounds = 1
+    while not rep["complete"]:
+        rep = ac.ensure_chain(c, budget_s=0)
+        rounds += 1
+    assert rounds == 4 and rep["legacy_rows"] == 3501
+    seqs = [r[0] for r in c.execute("SELECT chain_seq FROM audit_events ORDER BY rowid")]
+    assert seqs == list(range(1, 3502))
+    assert c.execute("SELECT event_id FROM audit_events WHERE chain_seq = 3501"
+                     ).fetchone()[0] == "new-1"
+    res = ac.verify(c)
+    assert res["ok"] and res["size"] == 3501 and not res["triggers_missing"]
+    assert ac.ensure_chain(c, budget_s=0) == {"migrated": False, "complete": True,
+                                              "legacy_rows": 0}
+
+
+def test_hook_on_a_large_old_db_still_answers(tmp_path):
+    """A 0.4.1 audit.db with many rows: the pre-tool hook spends at most its migrate budget
+    hashing, prints its verdict well inside the hook timeout, and says the migration is
+    under way; the CLI finishes it."""
+    import os
+    import time
+    data = tmp_path / "data"
+    data.mkdir()
+    _bulk_legacy_db(data / "audit.db", 120000)
+    env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(ROOT), GOVERNANCE_DATA_DIR=str(data),
+               GOVERNANCE_AUDIT_MIGRATE_BUDGET_S="0.5")
+    env.pop("GOVERNANCE_AUDIT_DB", None)
+    call = {"session_id": SID, "hook_event_name": "PreToolUse", "cwd": str(tmp_path),
+            "tool_name": "Bash", "tool_input": {"command": "ls"}, "tool_use_id": "toolu_L"}
+    t0 = time.monotonic()
+    r = subprocess.run([sys.executable, str(ROOT / "hooks" / "pre_tool_check.py")],
+                       input=json.dumps(call), capture_output=True, text=True, env=env,
+                       timeout=60)
+    elapsed = time.monotonic() - t0
+    assert r.returncode == 0 and json.loads(r.stdout) == {}, r.stderr[-2000:]
+    assert elapsed < 8, elapsed
+    assert "migrating the audit trail to the hash chain" in r.stderr
+    c = sqlite3.connect(str(data / "audit.db"))
+    st = ac.migration_state(c)
+    assert st["in_progress"] and 0 < st["hashed"] < 120000
+    out = subprocess.run(CLI + ["migrate", "--db", str(data / "audit.db")],
+                         capture_output=True, text=True, timeout=300)
+    assert out.returncode == 0, out.stderr
+    res = ac.verify(c)
+    assert res["ok"], res["first_break"]
+    # Every legacy row plus the hook's own rows, on one chain.
+    assert res["size"] == c.execute("SELECT COUNT(*) FROM audit_events").fetchone()[0] > 120000
+
+
+def test_removed_chain_metadata_is_not_rehashed(tmp_path):
+    """Removing audit_chain_meta must not let the next open re-hash (and so bless) edited
+    rows: the open refuses and verify names the cause."""
+    db = tmp_path / "audit.db"
+    _fill(_bus(tmp_path), 3)
+    c = sqlite3.connect(str(db))
+    c.execute("DROP TRIGGER audit_events_no_update")
+    c.execute("UPDATE audit_events SET agent_id = 'forged' WHERE chain_seq = 2")
+    c.execute("DROP TABLE audit_chain_meta")
+    c.commit()
+    with pytest.raises(ac.ChainError, match="metadata was removed"):
+        ac.ensure_chain(c)
+    res = ac.verify(c)
+    assert not res["ok"] and "metadata was removed" in res["first_break"]["reason"]
+    assert c.execute("SELECT agent_id FROM audit_events WHERE chain_seq = 2"
+                     ).fetchone()[0] == "forged"  # nothing was re-hashed
+
+
+def test_table_without_an_id_key_is_chained_by_rowid(tmp_path):
+    """CREATE TABLE AS copies the id column but not its primary key (ids can be NULL)."""
+    src = tmp_path / "src.db"
+    _legacy_db(src, 3)
+    db = tmp_path / "audit.db"
+    c = sqlite3.connect(str(db))
+    c.execute("ATTACH DATABASE ? AS src", (str(src),))
+    c.execute("CREATE TABLE audit_events AS SELECT NULL AS id, event_id, timestamp, "
+              "audit_session_id, event_type, agent_id, trust_level, detail, outcome "
+              "FROM src.audit_events")
+    c.commit()
+    c.execute("DETACH DATABASE src")
+    rep = ac.ensure_chain(c)
+    assert rep["complete"] and rep["legacy_rows"] == 3
+    assert [r[0] for r in c.execute("SELECT chain_seq FROM audit_events ORDER BY rowid")] \
+        == [1, 2, 3]
+    assert ac.verify(c)["ok"]
 
 
 def test_migration_by_cli_then_appends_continue_the_chain(tmp_path):

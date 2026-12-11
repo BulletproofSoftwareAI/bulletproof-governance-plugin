@@ -50,7 +50,8 @@ import os
 import re
 import secrets
 import sqlite3
-from datetime import datetime, timezone
+import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
 
@@ -63,6 +64,10 @@ MAX_SAFE_INT = 2 ** 53 - 1
 ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}\Z")
 TS_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"
 _TS_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z\Z")
+# An ISO 8601 time with a zone; a fraction of 1 to 6 digits. Anything else (no zone, more
+# digits, other layouts) is kept as written.
+_ISO_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?"
+                     r"([Zz]|[+-]\d{2}:?\d{2})\Z")
 _HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 
 # The columns audit_events had before the chain, in table order.
@@ -307,12 +312,22 @@ def chain_ts(value: Any) -> Any:
         return value
     if _TS_RE.match(value):
         return value
-    text = value[:-1] + "+00:00" if value.endswith(("Z", "z")) else value
-    try:
-        dt = datetime.fromisoformat(text)
-    except ValueError:
+    # Parsed by hand, not datetime.fromisoformat: what that accepts differs between Python
+    # 3.9 and 3.11, and the same row must hash the same under either.
+    m = _ISO_RE.match(value)
+    if not m:
         return value
-    if dt.tzinfo is None or dt.utcoffset() is None:
+    y, mo, d, h, mi, sec, frac, zone = m.groups()
+    if zone in ("Z", "z"):
+        offset = timedelta(0)
+    else:
+        sign = -1 if zone[0] == "-" else 1
+        digits = zone[1:].replace(":", "")
+        offset = sign * timedelta(hours=int(digits[:2]), minutes=int(digits[2:]))
+    try:
+        dt = datetime(int(y), int(mo), int(d), int(h), int(mi), int(sec),
+                      int((frac or "").ljust(6, "0")), tzinfo=timezone(offset))
+    except ValueError:
         return value
     return dt.astimezone(timezone.utc).strftime(TS_FORMAT)
 
@@ -508,51 +523,56 @@ def is_chained(conn: sqlite3.Connection) -> bool:
     return _meta(conn).get("chain_version") == CHAIN_VERSION
 
 
-def ensure_chain(conn: sqlite3.Connection) -> Dict[str, Any]:
-    """Bring an audit DB to bp-chain v1 in place. Idempotent; the caller must not hold a
-    transaction. Returns what it did.
+# Rows hashed per migration transaction. Each batch commits on its own, so a migration cut
+# short (a hook's time budget, a killed process) keeps its progress and the next open resumes.
+MIGRATE_BATCH = 5000
 
-    The first run adds the chain columns and tables, hashes every existing row in id
-    order (these "legacy" rows were hashed at migration time, so changes made to them
-    before that cannot be detected; the count and time are recorded in audit_chain_meta),
-    then installs the append-only triggers. Later runs only re-create anything missing.
-    A row without a hash that appears after the migration is never hashed here: it was
-    written around the chain and ``verify`` reports it.
+
+def migration_state(conn: sqlite3.Connection) -> Dict[str, Any]:
+    """{"chained": bool, "in_progress": bool, "hashed": n, "pending": n}."""
+    meta = _meta(conn)
+    chained = meta.get("chain_version") == CHAIN_VERSION
+    out = {"chained": chained, "in_progress": not chained and "migration_started" in meta,
+           "hashed": 0, "pending": 0}
+    if "chain_seq" in set(_columns(conn)):
+        out["hashed"] = head(conn)[0]
+        out["pending"] = conn.execute(
+            "SELECT COUNT(*) FROM audit_events WHERE chain_seq IS NULL").fetchone()[0]
+    return out
+
+
+def ensure_chain(conn: sqlite3.Connection, budget_s: Optional[float] = None) -> Dict[str, Any]:
+    """Bring an audit DB to bp-chain v1 in place. Idempotent; the caller must not hold a
+    transaction. Returns {"migrated", "complete", "legacy_rows", ...}.
+
+    The first run adds the chain columns and tables, then hashes every existing row in
+    rowid order from GENESIS, MIGRATE_BATCH rows per committed transaction. These "legacy"
+    rows are hashed at migration time, so changes made to them before that cannot be
+    detected; the count and time are recorded in audit_chain_meta. When every row is
+    hashed the append-only triggers go in.
+
+    budget_s bounds the time spent hashing (hooks pass a small one so a large old DB never
+    holds up a verdict). Past it, the call returns with complete=False and the next call
+    resumes; rows appended meanwhile are hashed after the older ones, in rowid order.
+    budget_s=None runs to the end (``governance-audit migrate``).
+
+    A chained DB is never re-hashed. Rows that carry hashes in a DB with no record of a
+    migration mean the chain's metadata was removed: that raises ChainError instead of
+    re-hashing (which would bless any edit) and verify reports it.
     """
-    report: Dict[str, Any] = {"migrated": False, "legacy_rows": 0}
+    report: Dict[str, Any] = {"migrated": False, "complete": True, "legacy_rows": 0}
     have = set(_columns(conn))
     if not have:
         raise ChainError("audit_events table does not exist")
     meta = _meta(conn)
-    if meta.get("chain_version") == CHAIN_VERSION \
-            and all(c in have for c, _ in CHAIN_COLUMNS) \
-            and set(TRIGGERS) <= _triggers(conn):
-        return report
     if meta.get("chain_version") not in (None, CHAIN_VERSION):
         raise ChainError("audit DB uses chain version %r; this governance knows %r"
                          % (meta.get("chain_version"), CHAIN_VERSION))
-    with write_tx(conn):
-        have = set(_columns(conn))
-        for col, decl in CHAIN_COLUMNS:
-            if col not in have:
-                conn.execute("ALTER TABLE audit_events ADD COLUMN %s %s" % (col, decl))
-        for stmt in _SCHEMA_SQL.split(";"):
-            if stmt.strip():
-                conn.execute(stmt)
-        meta = _meta(conn)
-        if meta.get("chain_version") != CHAIN_VERSION:
-            # First migration of this DB. A copied-in trigger must not stop the backfill.
-            for name in TRIGGERS:
-                conn.execute("DROP TRIGGER IF EXISTS %s" % name)
-            n = _backfill(conn)
-            now = utc_now()
-            conn.executemany(
-                "INSERT OR IGNORE INTO audit_chain_meta (key, value) VALUES (?, ?)",
-                [("chain_version", CHAIN_VERSION), ("migrated_at", now),
-                 ("legacy_rows", str(n)),
-                 ("origin", "governance-%s" % secrets.token_hex(8))])
-            report.update(migrated=True, legacy_rows=n, migrated_at=now)
-        else:
+    if meta.get("chain_version") == CHAIN_VERSION:
+        if all(c in have for c, _ in CHAIN_COLUMNS) and set(TRIGGERS) <= _triggers(conn):
+            return report
+        with write_tx(conn):
+            _ensure_structure(conn)
             missing = sorted(set(TRIGGERS) - _triggers(conn))
             if missing:
                 # Someone dropped append-only triggers. Put them back, and leave a lasting
@@ -561,32 +581,94 @@ def ensure_chain(conn: sqlite3.Connection) -> Dict[str, Any]:
                 conn.execute("INSERT OR IGNORE INTO audit_chain_meta (key, value) VALUES (?, ?)",
                              ("triggers_restored:%s" % now, ",".join(missing)))
                 report["triggers_restored"] = missing
-        for stmt in _INDEX_SQL.split(";"):
-            if stmt.strip():
-                conn.execute(stmt)
-        for sql in TRIGGERS.values():
-            conn.execute(sql)
-    return report
+            _install_guards(conn)
+        return report
+
+    # Not chained yet: start the migration, or resume one cut short.
+    deadline = None if budget_s is None else time.monotonic() + max(0.0, budget_s)
+    with write_tx(conn):
+        _ensure_structure(conn)
+        if "migration_started" not in _meta(conn):
+            if conn.execute("SELECT 1 FROM audit_events WHERE row_hash IS NOT NULL OR "
+                            "prev_hash IS NOT NULL OR chain_seq IS NOT NULL LIMIT 1").fetchone():
+                raise ChainError(
+                    "audit DB rows carry chain hashes but audit_chain_meta has no record of "
+                    "a migration: the chain metadata was removed. Not re-hashing (that would "
+                    "hide any edit). Keep this file as evidence and move it aside to start a "
+                    "new trail")
+            # A copied-in trigger must not stop the backfill.
+            for name in TRIGGERS:
+                conn.execute("DROP TRIGGER IF EXISTS %s" % name)
+            conn.execute("INSERT OR IGNORE INTO audit_chain_meta (key, value) VALUES (?, ?)",
+                          ("migration_started", utc_now()))
+    report["migrated"] = True
+    while True:
+        with write_tx(conn):
+            n = _backfill_batch(conn, MIGRATE_BATCH)
+            if n < MIGRATE_BATCH:  # a short batch reached the end: finish in this one
+                size, _ = head(conn)
+                left = conn.execute(
+                    "SELECT COUNT(*) FROM audit_events WHERE chain_seq IS NULL").fetchone()[0]
+                if left:
+                    raise ChainError("%d row(s) sit before the chain head without a hash; "
+                                     "not finishing the migration" % left)
+                now = utc_now()
+                conn.executemany(
+                    "INSERT OR IGNORE INTO audit_chain_meta (key, value) VALUES (?, ?)",
+                    [("chain_version", CHAIN_VERSION), ("migrated_at", now),
+                     ("legacy_rows", str(size)),
+                     ("origin", "governance-%s" % secrets.token_hex(8))])
+                _install_guards(conn)
+                report.update(legacy_rows=size, migrated_at=now)
+                return report
+        if deadline is not None and time.monotonic() >= deadline:
+            state = migration_state(conn)
+            report.update(complete=False, legacy_rows=state["hashed"],
+                          pending=state["pending"])
+            return report
 
 
-def _backfill(conn: sqlite3.Connection) -> int:
-    """Hash every row of a DB that has never been chained, in id order from GENESIS. Any
-    chain values already in such a DB were not written by a chained governance and are
-    not trusted, so they are recomputed."""
-    size, prev = 0, GENESIS
-    cur = conn.execute("SELECT * FROM audit_events ORDER BY id")
+def _ensure_structure(conn: sqlite3.Connection) -> None:
+    have = set(_columns(conn))
+    for col, decl in CHAIN_COLUMNS:
+        if col not in have:
+            conn.execute("ALTER TABLE audit_events ADD COLUMN %s %s" % (col, decl))
+    for stmt in _SCHEMA_SQL.split(";"):
+        if stmt.strip():
+            conn.execute(stmt)
+    for stmt in _INDEX_SQL.split(";"):
+        if stmt.strip():
+            conn.execute(stmt)
+
+
+def _install_guards(conn: sqlite3.Connection) -> None:
+    for sql in TRIGGERS.values():
+        conn.execute(sql)
+
+
+def _backfill_batch(conn: sqlite3.Connection, limit: int) -> int:
+    """Hash the next ``limit`` rows after the chain head, in rowid order. rowid, not id: a
+    table copied with CREATE TABLE AS keeps an id column but not its primary key."""
+    size, prev = head(conn)
+    after = 0
+    if size:
+        after = conn.execute("SELECT rowid FROM audit_events WHERE chain_seq = ?",
+                             (size,)).fetchone()[0]
+    cur = conn.execute("SELECT rowid AS _rowid, * FROM audit_events WHERE rowid > ? "
+                       "ORDER BY rowid LIMIT ?", (after, limit))
     names = [d[0] for d in cur.description]
-    pending = [dict(zip(names, r)) for r in cur.fetchall()]
-    # Clear first so the unique seq index can never see two rows with one position.
-    conn.execute("UPDATE audit_events SET chain_seq = NULL, prev_hash = NULL, row_hash = NULL")
-    for r in pending:
+    rows = [dict(zip(names, r)) for r in cur.fetchall()]
+    for r in rows:
+        if r.get("chain_seq") is not None:
+            raise ChainError("row %s already has chain position %s past the head"
+                             % (r["_rowid"], r["chain_seq"]))
         size += 1
-        rec = record_for(r, size, prev)
-        h = row_hash(rec)
+        rid = r.pop("_rowid")
+        h = row_hash(record_for(r, size, prev))
         conn.execute("UPDATE audit_events SET chain_seq = ?, prev_hash = ?, row_hash = ? "
-                     "WHERE id = ?", (size, prev, h, r["id"]))
+                     "WHERE rowid = ?", (size, prev, h, rid))
         prev = h
-    return len(pending)
+    return len(rows)
 
 
 def head(conn: sqlite3.Connection) -> Tuple[int, str]:
@@ -628,6 +710,13 @@ def append(conn: sqlite3.Connection, event: Dict[str, Any],
                      "VALUES (?, ?, ?, ?)", (digest, content, len(data), utc_now()))
         ev["payload_sha256"] = digest
     ev = normalize_event(ev)
+    if _meta(conn).get("chain_version") != CHAIN_VERSION:
+        # A migration is still hashing older rows (ensure_chain ran out of its budget).
+        # The row goes in now and the backfill hashes it in rowid order, after them.
+        cols = list(EVENT_COLUMNS)
+        conn.execute("INSERT INTO audit_events (%s) VALUES (%s)"
+                     % (", ".join(cols), ", ".join("?" * len(cols))), [ev[c] for c in cols])
+        return 1
     size, prev = head(conn)
     seq = size + 1
     h = row_hash(record_for(ev, seq, prev))
@@ -677,6 +766,9 @@ def write_checkpoint(conn: sqlite3.Connection) -> Dict[str, Any]:
     checkpoint line ``{"kind": "chain", "chain", "size", "note"}``. A checkpoint of the
     same size as the last one is not repeated."""
     with write_tx(conn):
+        if not is_chained(conn):
+            raise ChainError("the audit trail is still being migrated to the hash chain; "
+                             "no checkpoint until it is done (governance-audit migrate)")
         size, _ = head(conn)
         last = conn.execute(
             "SELECT size, note FROM audit_checkpoints ORDER BY id DESC LIMIT 1").fetchone()
@@ -746,9 +838,17 @@ def verify(conn: sqlite3.Connection,
     meta = _meta(conn)
     if meta.get("chain_version") != CHAIN_VERSION or \
             not all(c in cols for c, _ in CHAIN_COLUMNS):
-        result["first_break"] = {
-            "seq": None, "id": None, "event_id": None,
-            "reason": "this audit DB has no hash chain yet (run: governance-audit migrate)"}
+        if "chain_seq" in cols and "migration_started" in meta:
+            st = migration_state(conn)
+            reason = ("migration to the hash chain is in progress: %d row(s) hashed, %d to "
+                      "go (run: governance-audit migrate)" % (st["hashed"], st["pending"]))
+        elif "row_hash" in cols and conn.execute(
+                "SELECT 1 FROM audit_events WHERE row_hash IS NOT NULL LIMIT 1").fetchone():
+            reason = ("rows carry chain hashes but audit_chain_meta has no record of the "
+                      "chain: its metadata was removed")
+        else:
+            reason = "this audit DB has no hash chain yet (run: governance-audit migrate)"
+        result["first_break"] = {"seq": None, "id": None, "event_id": None, "reason": reason}
         return result
     result["legacy_rows"] = int(meta.get("legacy_rows", "0") or 0)
     result["migrated_at"] = meta.get("migrated_at")

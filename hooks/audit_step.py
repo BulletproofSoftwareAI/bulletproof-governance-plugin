@@ -21,8 +21,8 @@ same tool_use_id (hooks/pre_tool_check.py, hooks/approval_gate_hook.py).
 Free text (the prompt, the tool input, the tool output, the final message) never enters
 the chain. It is redacted with the built-in secret patterns, clipped to
 GOVERNANCE_AUDIT_PAYLOAD_MAX bytes (default 16384), stored in audit_payloads and
-referenced by its SHA-256; the row's detail records the SHA-256 and length of the full
-original. GOVERNANCE_AUDIT_CONTENT=hash stores no text at all, only those hashes and
+referenced by its SHA-256; the row's detail records the length of the full original and
+the SHA-256 of its redacted text. GOVERNANCE_AUDIT_CONTENT=hash stores no text at all, only those hashes and
 lengths (ignored with a root-owned policy dir, where the agent could set it).
 
 This hook observes only: it always prints {} and exits 0, so it can never block a tool
@@ -47,6 +47,7 @@ PLUGIN_ROOT = Path(_OWN_ROOT if os.environ.get("GOVERNANCE_POLICY_DIR") is not N
 sys.path.insert(0, str(PLUGIN_ROOT))
 
 DEFAULT_PAYLOAD_MAX = 16384
+REDACT_MARGIN = 4096  # bytes past the clip point redacted too, so no secret is cut in half
 CHECKPOINT_EVERY = timedelta(hours=1)
 REDACTED = "[REDACTED]"
 
@@ -78,9 +79,52 @@ def _payload_max() -> int:
     return max(256, min(v, 1 << 20))
 
 
+# Secret shapes redacted from stored content on top of the built-in restricted patterns
+# (governance/lib/memory_governor.py), which classify memory writes and only match a
+# keyword standing alone. Audit content is shell commands, env dumps, JSON tool input and
+# URLs, so a key name is matched inside a longer name (GITHUB_TOKEN, DB_PASSWORD), with
+# JSON quoting around it, and known token formats are matched on their own.
+# The lookbehind starts a key only at the start of a name, which keeps the scan linear on
+# long runs of name characters (a base64 blob).
+_SECRET_KEY = (r"(?<![A-Za-z0-9_.\-])[A-Za-z0-9_.\-]*(?:passw(?:or)?d|passphrase|secret|token(?!s)|api[_\-]?key|"
+               r"apikey|private[_\-]?key|access[_\-]?key|credential|session[_\-]?id|"
+               r"cookie|signature)[A-Za-z0-9_.\-]*")
+_AUDIT_SECRET_PATTERNS = [
+    # PEM private key blocks, whole (JSON-escaped newlines included).
+    (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
+                re.S), REDACTED),
+    # A private key block whose end was clipped away: everything from its start.
+    (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*", re.S), REDACTED),
+    # Credentials in a URL: scheme://user:password@host or scheme://token@host.
+    (re.compile(r"(?i)\b([a-z][a-z0-9+.\-]*://)[^/\s@\"'<>]+@"), r"\1" + REDACTED + "@"),
+    # Authorization schemes.
+    (re.compile(r"(?i)\b(bearer|basic|token)(\s+)[A-Za-z0-9\-._~+/]{8,}=*"),
+     r"\1\2" + REDACTED),
+    # Token formats with a fixed prefix.
+    (re.compile(r"\b(?:sk|rk|pk)-(?:[A-Za-z0-9]+-)*[A-Za-z0-9_\-]{16,}"), REDACTED),
+    (re.compile(r"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}"), REDACTED),
+    (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}"), REDACTED),
+    (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"), REDACTED),
+    (re.compile(r"\bglpat-[A-Za-z0-9_\-]{20,}"), REDACTED),
+    (re.compile(r"\bxox[abposr]-[A-Za-z0-9\-]{10,}"), REDACTED),
+    (re.compile(r"\b(?:npm|hf|pypi)_[A-Za-z0-9_\-]{20,}"), REDACTED),
+    (re.compile(r"\bAIza[0-9A-Za-z_\-]{35}"), REDACTED),
+    (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), REDACTED),
+    (re.compile(r"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}"), REDACTED),
+    # key = "quoted value" / "key": "value" (the value up to its closing quote).
+    (re.compile(r"(?i)(" + _SECRET_KEY + r"[\"']?\s*[:=]\s*)([\"'])((?:\\.|(?!\2).)*)\2"),
+     r"\1\2" + REDACTED + r"\2"),
+    # key=value / key: value, unquoted (to the next space, quote or separator).
+    (re.compile(r"(?i)(" + _SECRET_KEY + r"[\"']?\s*[:=]\s*)(?![\"'\s])[^\s\"',;&}\]]+"),
+     r"\1" + REDACTED),
+]
+
+
 def redact(text: str) -> str:
-    """Replace every match of the built-in restricted (secret) patterns."""
+    """Replace secrets: the audit patterns above, then the built-in restricted patterns."""
     from governance.lib.memory_governor import BUILTIN_RESTRICTED_PATTERNS
+    for rx, repl in _AUDIT_SECRET_PATTERNS:
+        text = rx.sub(repl, text)
     for pattern in BUILTIN_RESTRICTED_PATTERNS:
         text = re.sub(pattern, REDACTED, text, flags=re.IGNORECASE)
     return text
@@ -95,19 +139,30 @@ def _as_text(value) -> str:
 
 
 def content_fields(value):
-    """(payload to store or None, detail fields describing the full original)."""
+    """(payload to store or None, detail fields).
+
+    detail: content_bytes (length of the full original), truncated, and content_sha256,
+    the SHA-256 of the redacted, clipped text (what is stored; in hash mode, what would
+    have been). Never a hash of the original: on the append-only chain it could not be
+    erased and would let a guessed secret be confirmed.
+
+    Only the first limit + REDACT_MARGIN bytes are redacted and kept, so a large tool
+    output costs bounded time; a secret cut at that edge is still caught by the clipped
+    key-block rule or lies past what is stored.
+    """
     text = _as_text(value)
     raw = text.encode("utf-8", "replace")
-    detail = {"content_sha256": hashlib.sha256(raw).hexdigest(), "content_bytes": len(raw)}
-    if not text or _content_mode() == "hash":
-        detail["truncated"] = False
-        return None, detail
-    clean = redact(text)
-    data = clean.encode("utf-8", "replace")
     limit = _payload_max()
-    detail["truncated"] = len(data) > limit
-    if detail["truncated"]:
-        clean = data[:limit].decode("utf-8", "ignore") + " [... clipped]"
+    window = raw[:limit + REDACT_MARGIN].decode("utf-8", "ignore") \
+        if len(raw) > limit + REDACT_MARGIN else text
+    data = redact(window).encode("utf-8", "replace")
+    truncated = len(raw) > limit or len(data) > limit
+    clean = (data[:limit].decode("utf-8", "ignore") + " [... clipped]") if truncated \
+        else data.decode("utf-8", "replace")
+    detail = {"content_sha256": hashlib.sha256(clean.encode("utf-8", "replace")).hexdigest(),
+              "content_bytes": len(raw), "truncated": truncated}
+    if not text or _content_mode() == "hash":
+        return None, detail
     return clean, detail
 
 

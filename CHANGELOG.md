@@ -30,14 +30,22 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 - **`scripts/governance-audit`** (`verify`, `export --session|--build --format jsonl|md`,
   `checkpoint`, `migrate`; also the `governance-audit` console script). `verify` names the
   first broken link; `verify --export FILE` checks an export offline.
-- **Every step of a session is recorded.** New event types `prompt`, `tool_call`,
+- **Every step of a session can be recorded.** New event types `prompt`, `tool_call`,
   `tool_result`, `decision`, `refusal`, `gate_verdict` and `stop`; new columns `build_id`,
-  `tool_use_id` and `payload_sha256`. `hooks/audit_step_run.sh` records prompts, tool calls,
-  tool results, harness refusals and stops; the pre-tool check records its decision or
-  refusal and the approval gate its verdict, keyed by the call's `tool_use_id`. Prompts and
-  tool content are redacted with the built-in secret patterns and clipped
-  (`GOVERNANCE_AUDIT_PAYLOAD_MAX`, `GOVERNANCE_AUDIT_CONTENT=hash`). Events queued with
-  `emit_nowait` are flushed before a hook process exits.
+  `tool_use_id` and `payload_sha256`. The pre-tool check records its decision or refusal and
+  the approval gate its verdict, keyed by the call's `tool_use_id`, each bounded so a slow
+  store never holds up the verdict. `hooks/audit_step_run.sh` records prompts, tool calls,
+  tool results, harness refusals and stops; it is not registered in `hooks/hooks.json` yet.
+  Stored content is redacted (secret key/value pairs, including inside longer names and
+  JSON, URL credentials, authorization headers, private key blocks and common token
+  formats) and clipped (`GOVERNANCE_AUDIT_PAYLOAD_MAX`, `GOVERNANCE_AUDIT_CONTENT=hash`);
+  no hash of unredacted content is kept. Events queued with `emit_nowait` are flushed
+  before a hook process exits.
+- **Existing audit DBs are migrated in place**, in committed batches. A hook spends at
+  most `GOVERNANCE_AUDIT_MIGRATE_BUDGET_S` (default 2 s) hashing an old DB and the next
+  call resumes, so a large trail never pushes a verdict past the hook timeout;
+  `governance-audit migrate` finishes it in one go. A chained DB is never re-hashed: if
+  its chain metadata is removed, the open refuses and `verify` reports it.
 
 ## 0.4.1 — 2026-12-10
 

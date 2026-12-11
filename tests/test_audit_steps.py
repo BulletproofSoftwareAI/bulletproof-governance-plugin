@@ -2,6 +2,7 @@
 call, tool result, harness refusal, stop) and the PreToolUse governance hooks (decision,
 refusal, gate verdict), each keyed by session_id, tool_use_id and a timestamp."""
 
+import hashlib
 import importlib.util
 import io
 import json
@@ -191,3 +192,88 @@ def test_pre_tool_check_records_decision_and_refusal(tmp_path):
     # The policy engine's own rows for the call carry its tool_use_id too.
     assert ("toolu_no", "policy_deny") in by
     assert ac.verify(c)["ok"]
+
+
+def test_a_stuck_audit_store_does_not_hold_the_pre_tool_verdict(monkeypatch, capsys):
+    """The decision record is bounded: a store that never answers costs AUDIT_BUDGET_S, and
+    the verdict is printed unchanged with a note on stderr."""
+    import threading
+    import time
+    release = threading.Event()
+
+    class Stuck:
+        def emit(self, *a, **k):
+            release.wait(30)
+
+    monkeypatch.setattr(singletons, "_audit_bus", Stuck())
+    spec = importlib.util.spec_from_file_location("_ptc_audit", ROOT / "hooks" / "pre_tool_check.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    monkeypatch.setattr(mod, "AUDIT_BUDGET_S", 0.3)
+    t0 = time.monotonic()
+    try:
+        mod._finish({"decision": "block", "reason": "x"}, {"agent_id": "a"}, "Bash", "deny", "x")
+    finally:
+        release.set()
+    assert time.monotonic() - t0 < 2
+    out = capsys.readouterr()
+    assert json.loads(out.out) == {"decision": "block", "reason": "x"}
+    assert "not audited within" in out.err
+
+
+def _audit_step_module():
+    spec = importlib.util.spec_from_file_location("_audit_step_mod", HOOK)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+# Synthetic values, assembled so no literal token sits in the source.
+_V = "Zq9" + "x7Lm2" * 6
+_SECRET_CASES = [
+    "export OPENAI_API_KEY=" + "sk-" + "proj-" + _V,
+    "GITHUB_TOKEN=" + "gh" + "p_" + _V,
+    {"content": "DB_PASS" + "WORD=" + _V, "file_path": "/tmp/.env"},
+    {"api_key": "sk-" + _V},
+    {"headers": {"X-Api-Key": _V}},
+    "git clone https://" + "gh" + "p_" + _V + "@github.com/o/r.git",
+    "postgres://app:" + _V + "@db:5432/app",
+    "curl -H 'Authorization: Bearer " + _V + "' https://x",
+    "slack " + "xo" + "xb-" + _V,
+    "-----BEGIN OPENSSH PRIVATE KEY-----\n" + _V + "\n-----END OPENSSH PRIVATE KEY-----",
+    "client_secret: '" + _V + " with spaces'",
+    "eyJ" + _V[:12] + "." + _V[:12] + "." + _V[:12],
+]
+
+
+@pytest.mark.parametrize("value", _SECRET_CASES, ids=range(len(_SECRET_CASES)))
+def test_common_secret_shapes_are_redacted(value):
+    mod = _audit_step_module()
+    stored, detail = mod.content_fields(value)
+    assert _V not in stored and _V[:12] not in stored, stored
+    assert "[REDACTED]" in stored
+    assert detail["content_sha256"] == hashlib.sha256(stored.encode()).hexdigest()
+
+
+def test_redaction_keeps_ordinary_content():
+    mod = _audit_step_module()
+    text = 'max_tokens: 4096, author: someone, {"file_path": "/src/app.py", "limit": 20}'
+    assert mod.content_fields(text)[0] == text
+
+
+def test_a_secret_on_the_clip_edge_is_not_stored_in_part(monkeypatch):
+    mod = _audit_step_module()
+    monkeypatch.setenv("GOVERNANCE_AUDIT_PAYLOAD_MAX", "300")
+    key = "-----BEGIN RSA PRIVATE KEY-----\n" + _V * 400 + "\n-----END RSA PRIVATE KEY-----"
+    stored, detail = mod.content_fields("x" * 280 + key)
+    assert detail["truncated"] and _V[:12] not in stored
+
+
+def test_redaction_time_is_bounded_on_large_output():
+    import time
+    mod = _audit_step_module()
+    blob = "A" * 4_000_000  # one long run of name characters
+    t0 = time.monotonic()
+    stored, detail = mod.content_fields(blob)
+    assert time.monotonic() - t0 < 2
+    assert detail["truncated"] and detail["content_bytes"] == 4_000_000

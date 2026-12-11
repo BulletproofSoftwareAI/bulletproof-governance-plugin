@@ -9,8 +9,9 @@ user_invocable: true
 Search, verify and export the governance audit trail. Every row is hash-chained
 (bp-chain v1, `governance/lib/audit_chain.py`): it stores the previous row's hash, its own
 hash covers every column, and checkpoints commit to RFC 6962 Merkle roots. The steps of a
-session are recorded as `prompt`, `tool_call`, `tool_result`, `decision`, `refusal`,
-`gate_verdict` and `stop` rows, each with the session id, the build id, the tool-use id
+session are recorded as `decision`, `refusal` and `gate_verdict` rows by the governance
+hooks, and as `prompt`, `tool_call`, `tool_result` and `stop` rows by
+`hooks/audit_step_run.sh` where it is registered, each with the session id, the build id, the tool-use id
 (tool steps) and a timestamp. Free text (the prompt, tool input and output) is redacted,
 clipped and kept outside the chain in `audit_payloads`; the row carries its SHA-256.
 
