@@ -40,7 +40,10 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   notes; gh/glab pr, issue or release create/edit/comment/review; plus git add, git push
   and cd) and every heredoc has one quoted plain-word delimiter (`'EOF'`, `"EOF"`,
   `\EOF`), a terminator line that is present, and no body line that starts with the
-  delimiter (bash ends `$(cat <<'EOF' ... EOF)` at `EOF)`), the message text is skipped by the
+  delimiter (bash ends `$(cat <<'EOF' ... EOF)` at `EOF)`), the only substitution is
+  `$( )`, and a heredoc inside one has none of `( ) ' " \` $ \` in its body (macOS
+  /bin/bash 3.2 and /bin/sh end `$( )` at the first unbalanced `)` in the body and run
+  what follows), the message text is skipped by the
   destructive matchers. It is an allowlist of whole command shapes: any other program in
   the command and the text is read as before (reviews 3 and 4 showed that a list of
   programs that run things always misses one). The override token no longer covers a

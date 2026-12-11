@@ -718,6 +718,11 @@ def test_text_that_runs_is_still_read(plugin, cmd):
     # An operator glued to the word before it is still a heredoc; unquoted, it expands.
     "git commit -F-<<EOF\n$(%s)\nEOF" % T,
     "git commit -F-<<'EO T'\nmsg\nEO T\n%s" % T,
+    # Review 6: macOS /bin/bash 3.2 and /bin/sh end $( ) at the first unbalanced ) in the
+    # body and run the lines after it; bash before 5.3 runs what follows a `${ cmd }`.
+    "git commit --allow-empty -m \"$(cat <<'EOF'\nsubject (part one)\nfixes x)\"\n%s\n: \"\nEOF\n)\"" % T,
+    "git commit --allow-empty -m \"${ cat <<'EOF' }\"\n%s\nEOF" % T,
+    "git commit --allow-empty -m ${ cat <<'EOF' }\n%s\nEOF" % T,
 ])
 def test_a_heredoc_the_shell_ends_elsewhere_is_not_blanked(plugin, cmd):
     """Message bodies are blanked only when the shell and the guard agree where they end:
@@ -732,7 +737,10 @@ def test_a_heredoc_the_shell_ends_elsewhere_is_not_blanked(plugin, cmd):
     "git commit -m \"$(cat <<'EOF'\nNever git push --force main\nEOF\n)\"",
     "git commit -F - <<\"MSG\"\nDocument rm -rf ~/projects/app\nMSG",
     "git commit -F - <<\\END_MSG\nDocument git push --force\nEND_MSG\ngit push origin feat",
-    "gh pr create --title t --body \"$(cat <<'EOF'\nrefuse rm -rf ~ (see EOF notes)\nEOF\n)\"",
+    "gh pr create --title t --body \"$(cat <<'EOF'\nrefuse rm -rf ~ - see the EOF notes\nEOF\n)\"",
+    # Claude Code's own form, with the punctuation a commit message usually has.
+    "git commit -m \"$(cat <<'EOF'\nfix: refuse rm -rf of ~/projects/app, and git push --force\n\n"
+    "Co-Authored-By: A Dev <dev@example.com>\nEOF\n)\"",
 ])
 def test_plain_quoted_message_heredocs_are_still_data(plugin, cmd):
     root, home, work = plugin

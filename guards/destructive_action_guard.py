@@ -455,7 +455,7 @@ def _heredoc_word_end(s, j):
     return min(k, n)
 
 
-def _shell_parse(s, heredocs=None):
+def _shell_parse(s, heredocs=None, openers=None):
     """Read `s` as the shell does, in one pass and without recursion.
 
     Returns (layers, rereads). `layers` has one token list per COMMAND context (the top
@@ -473,7 +473,9 @@ def _shell_parse(s, heredocs=None):
     When `heredocs` is a list, one (body_start, body_end, delimiter, raw_word, found)
     entry is appended per heredoc body: `raw_word` is the delimiter as written (quotes
     kept) and `found` is False when no terminator line was found (the body runs to the
-    end)."""
+    end). When `openers` is a list, the text that opened each command context after the
+    top level is appended in order ("$(", "${", "(" or a backtick), so `openers[k]`
+    opened `layers[k + 1]`."""
     layers = [[]]
     rereads = []
     # A frame is [kind, layer, word_start, nested, start]. Command frames: kind "top",
@@ -503,6 +505,8 @@ def _shell_parse(s, heredocs=None):
         layers[cmd()[1]].append(("op", at, at + 1, False))
 
     def push_cmd(closer, at, width):
+        if openers is not None:
+            openers.append(s[at:at + width])
         word_here(at)
         cmd()[3] = True
         layers.append([])
@@ -1051,6 +1055,8 @@ _INERT_MAX_LAYERS = 64
 _INERT_MAX_HEREDOCS = 16
 #: The only heredoc delimiters whose body may be blanked: one quoted plain word.
 _INERT_DELIM = re.compile(r"""(?:'\w+'|"\w+"|\\\w+)\Z""")
+#: Characters bash 3.2's $( ) scanner acts on inside a heredoc body it does not recognise.
+_COMSUB_UNSAFE = re.compile(r"""[()'"`$\\]""")
 
 
 def _segments_of(layer):
@@ -1070,10 +1076,14 @@ def _inert_view(cmd):
     """`cmd` with message text blanked (see _MSG_GIT_SUBS above) when, and only when, the
     whole command is message writing. Blanked characters become `_`; newlines and quote
     characters are kept, so the structure the matchers read is unchanged."""
-    heredocs = []
-    layers, rereads = _shell_parse(cmd, heredocs)
+    heredocs, openers = [], []
+    layers, rereads = _shell_parse(cmd, heredocs, openers)
     bodies = [r for r in rereads if r[2] == "<<"]
     if len(layers) > _INERT_MAX_LAYERS or len(bodies) > _INERT_MAX_HEREDOCS:
+        return cmd
+    # Only $( ) may hold a message heredoc: `${ cat <<'EOF' }` is a "bad substitution" to
+    # bash before 5.3, which then runs the lines that follow (review 6).
+    if any(o != "$(" for o in openers):
         return cmd
     # Blanking decides what is NOT read, so every body must be one whose extent the shell
     # and this parser agree on (review 5): a plain quoted delimiter word, a terminator
@@ -1083,6 +1093,12 @@ def _inert_view(cmd):
         if not found or not _INERT_DELIM.match(raw):
             return cmd
         if any(line.lstrip(" \t").startswith(delim) for line in cmd[start:end].split("\n")):
+            return cmd
+        # bash 3.2 (macOS /bin/bash and /bin/sh) finds the end of $( ) by scanning its text
+        # for a matching ) without knowing heredocs, so a ( ) quote, backslash or $ in the
+        # body can end the substitution early and run the rest (review 6). With none of
+        # them, every shell ends it at the same ).
+        if openers and _COMSUB_UNSAFE.search(cmd, start, end):
             return cmd
 
     def word(tok, cap=256):
