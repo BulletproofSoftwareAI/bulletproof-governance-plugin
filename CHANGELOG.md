@@ -6,6 +6,8 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
 ## Unreleased
 
+## 0.4.2 — 2026-12-13
+
 ### Fixed
 - **The audit write path no longer needs PyYAML.** On a clean machine the library failed to
   import without PyYAML, so no hook evaluated anything, no audit DB was written and export
