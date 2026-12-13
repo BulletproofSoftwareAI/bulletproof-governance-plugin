@@ -141,7 +141,17 @@ def _policy_checks(home):
         return []
     c = sqlite3.connect(str(db))
     try:
-        return c.execute("SELECT tool_name, event_type FROM audit_events").fetchall()
+        return c.execute("SELECT tool_name, event_type FROM audit_events "
+                         "WHERE event_type = 'policy_check'").fetchall()
+    finally:
+        c.close()
+
+
+def _decisions(home):
+    c = sqlite3.connect(str(home / "pd" / "audit.db"))
+    try:
+        return c.execute("SELECT tool_name, outcome FROM audit_events "
+                         "WHERE event_type = 'decision'").fetchall()
     finally:
         c.close()
 
@@ -158,28 +168,27 @@ def test_pre_tool_check_uses_path_python3_without_governance_python(fresh_plugin
     assert not _blocked(out), out
     assert "Traceback" not in err, err[-2000:]
     assert _policy_checks(home) == [("Bash", "policy_check")], err[-2000:]
+    assert _decisions(home) == [("Bash", "allow")], err[-2000:]
 
 
 @pytest.mark.skipif(subprocess.run(["/usr/bin/python3", "-c", "import yaml"],
                                    capture_output=True).returncode == 0
                     if os.path.exists("/usr/bin/python3") else True,
                     reason="needs a /usr/bin/python3 without PyYAML (stock macOS)")
-def test_no_yaml_interpreter_is_said_once_not_a_traceback_per_call(fresh_plugin):
-    """No candidate interpreter can import yaml: the wrapper says so once per session
-    (the check is NOT evaluating) instead of a per-call traceback that reads like a
-    passing check."""
+def test_stock_python_without_pyyaml_evaluates_every_call(fresh_plugin):
+    """A stock /usr/bin/python3 with no PyYAML is enough. Up to 0.4.1 the wrapper refused
+    any interpreter that could not import yaml, so on a clean machine the check said it was
+    NOT evaluating and nothing reached the audit trail. Now every call is evaluated and
+    recorded, with no traceback and no note."""
     root, home = fresh_plugin
     env = _stock_host(root, home, "/usr/bin/python3")
-    errs = []
     for _ in range(3):
         out, err = _wrapper(root, home, env, _BASH_CALL)
         assert out == {}, out
         assert "Traceback" not in err, err[-2000:]
-        errs.append(err.count("pre-tool check is NOT evaluating"))
-    assert errs == [1, 0, 0], errs
-    assert _policy_checks(home) == []
-    log = (home / "pd" / "logs" / "hook-wrapper.log").read_text()
-    assert log.count("pre-tool check is NOT evaluating") == 1
+        assert "NOT evaluating" not in err, err[-2000:]
+    assert _policy_checks(home) == [("Bash", "policy_check")] * 3
+    assert _decisions(home) == [("Bash", "allow")] * 3
 
 
 def test_outbound_publish_still_fails_closed(fresh_plugin):

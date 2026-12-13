@@ -60,3 +60,10 @@ jobs:
           /usr/bin/python3 change_impact/tests/test_py39.py
         env:
           PYTHON39: ${{ steps.py39.outputs.python-path }}
+      # The hooks and the audit write path must run on a bare 3.9 (the macOS system Python)
+      # with no third-party package: record a session, verify, export, tamper, re-verify.
+      - run: |
+          "$PYTHON39" -I -c 'import yaml' 2>/dev/null && echo "note: PyYAML present" || echo "PyYAML absent"
+          "$PYTHON39" -I tests/audit_stdlib_smoke.py
+        env:
+          PYTHON39: ${{ steps.py39.outputs.python-path }}

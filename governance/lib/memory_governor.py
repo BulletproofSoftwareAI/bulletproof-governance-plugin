@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-import yaml
+from governance.lib import yamlcompat as yaml  # PyYAML when present, else the stdlib subset parser
 
 from governance.lib.audit_bus import AuditBus, EventType
 
@@ -167,10 +167,19 @@ def load_classification_patterns(path: Optional[Path] = None) -> dict:
         if r.text is None:
             # {} would classify everything as public (fail open), so the strict default
             # in policy mode sends every write down the confidential (review) path.
+            if not r.policy_mode:  # policy mode already reported the refusal
+                paths.config_problem("classification-patterns.yaml", r.refused or "missing",
+                                     "no classification patterns: memory writes are not "
+                                     "classified")
             return _strict_patterns() if r.strict else {}
         try:
             data = yaml.safe_load(r.text) or {}
-        except Exception:
+        except Exception as e:
+            paths.config_problem("classification-patterns.yaml", "does not parse (%s: %s)"
+                                 % (type(e).__name__, e),
+                                 "using strict defaults" if r.policy_mode
+                                 else "no classification patterns: memory writes are not "
+                                      "classified")
             data = None
         if not isinstance(data, dict):
             return _strict_patterns() if r.policy_mode else {}

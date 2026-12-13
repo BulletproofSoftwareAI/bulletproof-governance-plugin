@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-import yaml
+from governance.lib import yamlcompat as yaml  # PyYAML when present, else the stdlib subset parser
 
 from governance.lib.audit_bus import AuditBus, EventType
 
@@ -184,13 +184,21 @@ def load_tool_tiers(path: Optional[Path] = None) -> dict:
         # Through the policy reader: with GOVERNANCE_POLICY_DIR set a refused file gives
         # {} (strict: every tool is "elevated" and needs the manifest's permission).
         r = paths.read_policy("tool-tiers.yaml")
+        strict = "no tool tiers: every tool is elevated and needs the manifest's permission"
         if r.text is None:
+            if not r.policy_mode:  # policy mode already reported the refusal
+                paths.config_problem("tool-tiers.yaml", r.refused or "missing", strict)
             return {}
         try:
             data = yaml.safe_load(r.text) or {}
-        except Exception:
+        except Exception as e:
+            paths.config_problem("tool-tiers.yaml", "does not parse (%s: %s)"
+                                 % (type(e).__name__, e), strict)
             return {}
-        return data if isinstance(data, dict) else {}
+        if not isinstance(data, dict):
+            paths.config_problem("tool-tiers.yaml", "is not a mapping", strict)
+            return {}
+        return data
     try:
         with open(path) as f:
             return yaml.safe_load(f) or {}

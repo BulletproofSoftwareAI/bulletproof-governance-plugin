@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
-import yaml
+from governance.lib import yamlcompat as yaml  # PyYAML when present, else the stdlib subset parser
 
 logger = logging.getLogger("governance.security.security_config")
 

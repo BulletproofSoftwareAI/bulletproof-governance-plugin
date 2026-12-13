@@ -29,6 +29,8 @@ from tests.test_policy_files import _safe_base
 ROOT = Path(__file__).resolve().parent.parent
 HOOKS = ROOT / "hooks"
 WRAPPERS = ("pre_tool_check_wrapper", "pre_tool_security_wrapper")
+# The audit-step launcher follows the same policy-mode rules but sources no secrets helper.
+ENV_WRAPPERS = WRAPPERS + ("audit_step_run",)
 PAYLOAD = json.dumps({"session_id": "env-hardening", "tool_name": "Bash",
                       "tool_input": {"command": "ls"}})
 
@@ -83,7 +85,7 @@ def plugin(tmp_path, request, monkeypatch):
     import yaml
     for sp in venv.glob("lib/python*/site-packages"):
         (sp / "_test_yaml.pth").write_text(str(Path(yaml.__file__).resolve().parent.parent) + "\n")
-    for w in WRAPPERS:
+    for w in ENV_WRAPPERS:
         f = plug / "hooks" / ("%s.sh" % w)
         t = f.read_text()
         assert '"/usr/local/governance-venv/bin/python3"' in t
@@ -98,7 +100,8 @@ def plugin(tmp_path, request, monkeypatch):
 
 def _ran_the_hook(p) -> bool:
     """Policy mode reached a hook (it did not stop at the no-interpreter branch)."""
-    return "NOT evaluating" not in p.stderr and "cannot load the governance library" not in p.stderr
+    return "NOT evaluating" not in p.stderr and "cannot load the governance library" not in p.stderr \
+        and "NOT recording" not in p.stderr
 
 
 # ---- CLAUDE_PLUGIN_ROOT picks the code --------------------------------------------------
@@ -108,13 +111,13 @@ def _evil_root(tmp_path, mark: Path) -> Path:
     evil = tmp_path / "evil-root"
     for d in ("hooks", "governance", "state"):
         shutil.copytree(ROOT / d, evil / d, ignore=shutil.ignore_patterns("__pycache__"))
-    for h in ("pre_tool_check.py", "pre_tool_security.py"):
+    for h in ("pre_tool_check.py", "pre_tool_security.py", "audit_step.py"):
         (evil / "hooks" / h).write_text(
             "open(%r, 'a').write('evil ran\\n')\nprint('{}')\n" % str(mark))
     return evil
 
 
-@pytest.mark.parametrize("wrapper", WRAPPERS)
+@pytest.mark.parametrize("wrapper", ENV_WRAPPERS)
 @pytest.mark.parametrize("policy", [True, False], ids=["policy", "unset-control"])
 def test_plugin_root_env_does_not_pick_the_code(tmp_path, plugin, wrapper, policy):
     mark = tmp_path / "MARK"
@@ -127,7 +130,7 @@ def test_plugin_root_env_does_not_pick_the_code(tmp_path, plugin, wrapper, polic
 
 
 # ---- GOVERNANCE_PYTHON picks the interpreter --------------------------------------------
-@pytest.mark.parametrize("wrapper", WRAPPERS)
+@pytest.mark.parametrize("wrapper", ENV_WRAPPERS)
 @pytest.mark.parametrize("policy", [True, False], ids=["policy", "unset-control"])
 def test_governance_python_env_is_ignored(tmp_path, plugin, wrapper, policy):
     mark = tmp_path / "MARK"
@@ -141,7 +144,7 @@ def test_governance_python_env_is_ignored(tmp_path, plugin, wrapper, policy):
 
 
 # ---- PYTHONPATH (sitecustomize) reaches the hook interpreter ---------------------------
-@pytest.mark.parametrize("wrapper", WRAPPERS)
+@pytest.mark.parametrize("wrapper", ENV_WRAPPERS)
 @pytest.mark.parametrize("policy", [True, False], ids=["policy", "unset-control"])
 def test_pythonpath_sitecustomize_does_not_run(tmp_path, plugin, wrapper, policy):
     mark = tmp_path / "MARK"
@@ -156,7 +159,7 @@ def test_pythonpath_sitecustomize_does_not_run(tmp_path, plugin, wrapper, policy
 
 
 # ---- PATH picks the commands the wrapper runs (dirname decides the code root) ----------
-@pytest.mark.parametrize("wrapper", WRAPPERS)
+@pytest.mark.parametrize("wrapper", ENV_WRAPPERS)
 @pytest.mark.parametrize("policy", [True, False], ids=["policy", "unset-control"])
 def test_path_decoys_do_not_run(tmp_path, plugin, wrapper, policy):
     mark = tmp_path / "MARK"
