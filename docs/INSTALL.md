@@ -9,7 +9,8 @@ Python package, and configuring the environment.
 - **Python** >= 3.11 (the hooks import the `governance` package).
 - **Claude Code** with plugin support (the hooks self-register via
   `hooks/hooks.json`).
-- Core Python dependency: `pyyaml`.
+- Core Python dependency: none (standard library). `pyyaml` is optional: when installed it
+  parses the policy files, otherwise `governance/lib/yamlcompat.py` does.
 - Runtime-security modules additionally require: `httpx`, `numpy`,
   `qdrant-client`, and (for a reachable backend) a **Qdrant** instance. The
   optional dashboard API also needs `fastapi` and `PyJWT` >= 2.14.0
@@ -23,8 +24,8 @@ cd bulletproof-governance-plugin
 pip install -e .
 ```
 
-`pip install -e .` installs the core (`pyyaml`) dependency declared in
-`pyproject.toml`. To pull in the runtime-security dependencies as well:
+`pip install -e .` installs the plugin package (no third-party dependency;
+`pip install -e '.[yaml]'` adds PyYAML). To pull in the runtime-security dependencies as well:
 
 ```bash
 pip install -r requirements.txt
@@ -100,8 +101,8 @@ The hook commands and modules read the following environment variables:
 > or the gate exits with an error, outbound tool calls are denied and every other call
 > passes with a note on stderr. The pre-tool check wrapper tries
 > `GOVERNANCE_PYTHON`, `/usr/local/governance-venv/bin/python3`, the `python3` on your
-> `PATH` and `/usr/bin/python3`, in that order, and uses the first that can import
-> PyYAML; with none it says once per session that the check is not evaluating and lets
+> `PATH` and `/usr/bin/python3`, in that order, and uses the first that is a usable
+> Python 3.9+; with none it says once per session that the check is not evaluating and lets
 > tool calls through. To use a dedicated interpreter (e.g. a virtualenv), set
 > `GOVERNANCE_PYTHON` to its absolute path. It must be Python 3.11+ with the plugin's
 > requirements installed.

@@ -81,10 +81,11 @@ else
 fi
 
 # Interpreter: the first of GOVERNANCE_PYTHON, the governance venv, the python3 on PATH
-# and /usr/bin/python3 that can import yaml. The governance library imports PyYAML at
-# load time, so an interpreter without it cannot evaluate anything: before 0.3.4 the
-# fallback was /usr/bin/python3 straight away (no PyYAML on stock macOS), and every call
-# was an ImportError turned into an allow, with a traceback on every tool call.
+# and /usr/bin/python3 that is a usable Python 3.9+ (GOVERNANCE_PY_PROBE in
+# lib/data-dir.sh). After 0.4.1 the governance library needs only the standard library
+# (PyYAML is optional), so stock macOS and a clean Linux python3 evaluate and audit. Up to
+# 0.4.1 the probe required PyYAML, and on a machine without it this hook evaluated
+# nothing and wrote no audit row.
 PATH_PY="$(command -v python3 2>/dev/null || true)"
 PY_FLAGS=""
 if governance_policy_mode; then
@@ -99,12 +100,12 @@ else
 fi
 if [ "$PICKED" -eq 0 ]; then
     if [ -z "$PY_FLAGS" ] && [ -n "${GOVERNANCE_PYTHON:-}" ] && [ "$VENV_PY" != "$GOVERNANCE_PYTHON" ]; then
-        governance_note_once python-fallback "GOVERNANCE_PYTHON=$GOVERNANCE_PYTHON cannot import yaml — using $VENV_PY (shown once per session)"
+        governance_note_once python-fallback "GOVERNANCE_PYTHON=$GOVERNANCE_PYTHON is not a usable Python 3.9+ — using $VENV_PY (shown once per session)"
     fi
 else
     # Fail open, as every other degradation of this hook does, but say plainly that the
     # check is not running, once per session, instead of a traceback on every call.
-    governance_note_once no-yaml "pre-tool check is NOT evaluating: no interpreter with PyYAML found (tried GOVERNANCE_PYTHON, $DEFAULT_VENV_PY, python3 on PATH, /usr/bin/python3). Install requirements.txt into one of them or set GOVERNANCE_PYTHON. Tool calls pass unchecked (shown once per session)"
+    governance_note_once no-python "pre-tool check is NOT evaluating: no usable Python 3.9+ found (tried GOVERNANCE_PYTHON, $DEFAULT_VENV_PY, python3 on PATH, /usr/bin/python3). Install Python 3.9 or later or set GOVERNANCE_PYTHON. Tool calls pass unchecked (shown once per session)"
     printf '{}\n'
     exit 0
 fi
