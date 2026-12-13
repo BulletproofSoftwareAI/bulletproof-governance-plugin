@@ -24,6 +24,16 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   and every guard stays on. There is deliberately no environment variable. On the
   plugin-armed copy the session-wide `CLAUDE_CONFIRMED_DESTRUCTIVE` variable is ignored for
   the same reason. See docs/CONFIGURATION.md, "Guards armed on install".
+- **The session may not change the guard switch file.** Review of this change found that
+  an agent could switch every guard off by writing `~/.claude/governance/guards.json`, and
+  that the destructive guard's refusal text named that file. `guards/plugin_guard.py` now
+  refuses, for the destructive-action guard and before its own switch is read (so it holds
+  with that guard off), any tool call that would change a `guards.json`: `Write`, `Edit`,
+  `MultiEdit`, `NotebookEdit`, MCP tools whose path argument names it, and `Bash`/`Monitor`
+  commands naming it unless they are a plain read. Reads are not refused. The MCP refusal
+  text no longer names the file. A command that assembles the name at run time is not
+  caught; the administrator's root-owned file in hardened mode closes that.
+  `tests/test_guards_armed_on_install.py`; the second-workstation installer pin is renewed.
 - **Monitor commands are guarded.** The destructive-action guard judges a `Monitor`
   command like a `Bash` one (it treated every non-`Bash` tool as an MCP tool, so
   `rm -rf` through `Monitor` passed), and the secret-output guard is registered on

@@ -1567,9 +1567,7 @@ def main():
                     "destroyed, HOW MUCH, and whether any recovery path exists.\n"
                     "Then ASK, and WAIT for an answer. A description ('it's a "
                     "copy', 'that's stale') is not authorization.\n\n"
-                    + ("Once confirmed, the operator runs it, or switches this guard "
-                       "off for the moment (\"destructive_action_guard\": false in "
-                       "~/.claude/governance/guards.json) and back on afterwards."
+                    + ("Once confirmed, the operator runs it themselves."
                        if PLUGIN_ARMED else
                        f"Once confirmed, re-run with {ENV_OVERRIDE}=1 exported.")
                 )

@@ -38,6 +38,7 @@ The guard runs in this process (runpy), with the same argv[0], __file__ and inte
 when it is run directly, so its own behaviour and failure posture are unchanged, apart
 from the PLUGIN_ARMED flag it is given.
 """
+import io
 import json
 import os
 import pwd
@@ -151,11 +152,110 @@ def guard_enabled(name):
         return True
 
 
+# SWITCH-FILE PROTECTION. The off switches are a file the session's own user owns, so the
+# agent could write it and switch the guards off before an action they would stop. Run on
+# the destructive-action guard's hook (matcher "", every tool), before its own off switch is
+# read, a tool call that would write a guards.json is refused: the operator edits that file
+# by hand. "deny", not "ask", for the reason destructive_action_guard.py gives (an "ask" is
+# auto-approved in some permission modes). Reading the file is not refused. This catches the
+# plain forms (a Write/Edit/MultiEdit/NotebookEdit or any tool given a path ending in
+# guards.json; a shell command naming guards.json that is not a plain read); an obfuscated
+# command (the name built from parts, base64, a script file) can still get past it, which is
+# what hardened mode's root-owned file closes.
+SWITCH_PROTECTED_BY = "destructive_action_guard"
+SHELL_TOOL_NAMES = ("Bash", "Monitor")
+READ_ONLY_TOOL_NAMES = ("Read", "Grep", "Glob", "LS", "NotebookRead")
+_READ_ONLY_SHELL = ("cat", "less", "more", "head", "tail", "jq", "grep", "rg", "ls", "stat",
+                    "file", "wc", "diff", "test", "[", "python3 -m json.tool", "shasum",
+                    "sha256sum", "md5", "md5sum")
+_SHELL_WRITE_MARKS = (">", "|", ";", "&", "`", "$(", "\n")
+SWITCH_DENY_REASON = (
+    "Refused: this call would change a governance guard switch file (guards.json). Those "
+    "switches turn safety guards off, so only the operator changes them, by hand, outside "
+    "this session. Do not retry it another way. Tell the operator what you were trying to "
+    "do and why, and let them decide.")
+
+
+_PATH_KEY = ("path", "file", "dest", "target", "source", "uri", "name", "dir")
+
+
+def _path_strings(value, depth=0, key=""):
+    """String values held under a key that names a path (file_path, notebook_path, path,
+    destination, source...), at any depth. Content and messages are not paths."""
+    if depth > 6:
+        return
+    k = key.lower()
+    if isinstance(value, str):
+        if any(p in k for p in _PATH_KEY) or k in ("to", "from"):
+            yield value
+    elif isinstance(value, dict):
+        for kk, v in value.items():
+            for s in _path_strings(v, depth + 1, str(kk)):
+                yield s
+    elif isinstance(value, list):
+        for v in value:
+            for s in _path_strings(v, depth + 1, key):
+                yield s
+
+
+def _names_switch_file(text):
+    return CONFIG_BASENAME in text.lower()
+
+
+def _plain_read(cmd):
+    """True for one simple read of a file: a read-only program, no redirect, pipe, chain or
+    substitution. Anything else that names guards.json is treated as a write."""
+    c = cmd.strip()
+    if any(m in c for m in _SHELL_WRITE_MARKS):
+        return False
+    return any(c == p or c.startswith(p + " ") for p in _READ_ONLY_SHELL)
+
+
+def targets_switch_file(payload):
+    """True when this tool call would write, move or delete a guards.json. Never raises."""
+    try:
+        if not isinstance(payload, dict):
+            return False
+        tool = payload.get("tool_name") or ""
+        tool_input = payload.get("tool_input") or {}
+        if not isinstance(tool, str) or not isinstance(tool_input, dict):
+            return False
+        if tool in READ_ONLY_TOOL_NAMES:
+            return False
+        if tool in SHELL_TOOL_NAMES:
+            cmd = tool_input.get("command")
+            return isinstance(cmd, str) and _names_switch_file(cmd) and not _plain_read(cmd)
+        # Any other tool (Write, Edit, MultiEdit, NotebookEdit, an MCP filesystem tool):
+        # refused when a path argument's last part is guards.json.
+        for s in _path_strings(tool_input):
+            if os.path.basename(s.strip().rstrip("/\\")).lower() == CONFIG_BASENAME:
+                return True
+        return False
+    except Exception:  # noqa: BLE001 - never crash the hook; the guard itself still runs
+        return False
+
+
 def main(argv):
     name = argv[1] if len(argv) > 1 else ""
     if name not in GUARDS:
         _note("unknown guard name %r (passing)" % name)
         return 0
+    if name == SWITCH_PROTECTED_BY:
+        try:
+            raw = sys.stdin.read()
+        except Exception:  # noqa: BLE001
+            raw = ""
+        try:
+            payload = json.loads(raw)
+        except (ValueError, RecursionError):
+            payload = None
+        if targets_switch_file(payload):
+            print(json.dumps({"hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": SWITCH_DENY_REASON}}))
+            return 0
+        sys.stdin = io.StringIO(raw)  # the guard reads the same payload
     if not guard_enabled(name):
         try:
             sys.stdin.read()  # drain, so the writer never sees a broken pipe

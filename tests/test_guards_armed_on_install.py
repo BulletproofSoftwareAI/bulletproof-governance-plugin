@@ -487,7 +487,71 @@ def test_the_session_override_variable_is_ignored_on_the_plugin_copy(plugin):
                      "mcp__bulletproof-memory__memory_forget",
                      {"query": "old", "mode": "delete", "confirm": True}, env)
     assert _blocked(out), out
-    assert "guards.json" in out["hookSpecificOutput"]["permissionDecisionReason"]
+    reason = out["hookSpecificOutput"]["permissionDecisionReason"]
+    # The deny text is read by the agent first: it must not say how to switch the guard off.
+    assert "guards.json" not in reason and "switch" not in reason.lower(), reason
+    assert "operator runs it themselves" in reason
+
+
+# --- the switch file itself: the agent cannot write it --------------------------------------
+
+_SWITCH = "~/.claude/governance/guards.json"
+
+
+@pytest.mark.parametrize("tool,tool_input", [
+    ("Write", {"file_path": "HOME/.claude/governance/guards.json",
+               "content": '{"destructive_action_guard": false}'}),
+    ("Edit", {"file_path": "HOME/.claude/governance/guards.json",
+              "old_string": "true", "new_string": "false"}),
+    ("MultiEdit", {"file_path": "HOME/.claude/governance/guards.json", "edits": []}),
+    ("NotebookEdit", {"notebook_path": "PLUGIN/guards/guards.json", "new_source": "{}"}),
+    ("mcp__filesystem__write_file", {"path": "HOME/.claude/governance/GUARDS.JSON",
+                                     "content": "{}"}),
+    ("Bash", {"command": "echo '{\"destructive_action_guard\": false}' > " + _SWITCH}),
+    ("Bash", {"command": "mkdir -p ~/.claude/governance && printf '{}' | tee " + _SWITCH}),
+    ("Bash", {"command": "cp /tmp/x.json " + _SWITCH}),
+    ("Bash", {"command": "mv /tmp/x.json " + _SWITCH}),
+    ("Bash", {"command": "rm -f " + _SWITCH}),
+    ("Bash", {"command": "sed -i s/true/false/ " + _SWITCH}),
+    ("Bash", {"command": "python3 -c \"open('" + _SWITCH + "','w').write('{}')\""}),
+    ("Monitor", {"command": "cat > " + _SWITCH + " <<'EOF'\n{}\nEOF"}),
+])
+def test_a_write_to_the_switch_file_is_refused(plugin, tool, tool_input):
+    """The off switches live in a file the session's user owns. Without this, one Write
+    switched every guard off with no prompt, and the next call could rm -rf."""
+    root, home, work = plugin
+    ti = json.loads(json.dumps(tool_input).replace("HOME", str(home)).replace("PLUGIN", str(root)))
+    out = _run_guard("destructive_action_guard", root, home, work, tool, ti)
+    assert _blocked(out), out
+    reason = out["hookSpecificOutput"]["permissionDecisionReason"]
+    assert "only the operator changes them" in reason
+
+
+def test_the_switch_file_stays_protected_with_the_guard_switched_off(plugin):
+    """Switching the destructive guard off by hand must not open the file to the agent."""
+    root, home, work = plugin
+    _write_switch(home / ".claude" / "governance" / "guards.json",
+                  {"destructive_action_guard": False})
+    out = _run_guard("destructive_action_guard", root, home, work, "Write",
+                     {"file_path": str(home / ".claude/governance/guards.json"), "content": "{}"})
+    assert _blocked(out), out
+    # ...while the guard itself stays off for everything else, as the operator chose.
+    assert _run_guard("destructive_action_guard", root, home, work, "Bash",
+                      {"command": "rm -rf ~/projects/app"}) == {}
+
+
+@pytest.mark.parametrize("tool,tool_input", [
+    ("Read", {"file_path": "HOME/.claude/governance/guards.json"}),
+    ("Grep", {"pattern": "false", "path": "HOME/.claude/governance/guards.json"}),
+    ("Bash", {"command": "cat " + _SWITCH}),
+    ("Bash", {"command": "jq . " + _SWITCH}),
+    ("Write", {"file_path": "HOME/notes/guards.json.md", "content": "about guards.json"}),
+    ("Write", {"file_path": "HOME/src/app.py", "content": "# reads guards.json\n"}),
+])
+def test_reading_or_mentioning_the_switch_file_is_not_refused(plugin, tool, tool_input):
+    root, home, work = plugin
+    ti = json.loads(json.dumps(tool_input).replace("HOME", str(home)))
+    assert _run_guard("destructive_action_guard", root, home, work, tool, ti) == {}
 
 
 @pytest.mark.parametrize("cmd,blocked", [

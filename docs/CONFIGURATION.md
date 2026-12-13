@@ -323,6 +323,17 @@ any repository a session opens. **Limit of the user file:** a file you own is a 
 session can rewrite too, as with the approver's user-tier file above; the
 administrator's file (1.) closes that.
 
+**The session may not change the switch file.** The destructive-action guard refuses
+any tool call that would change a file named `guards.json`, before it reads its own
+switch, so the refusal holds with that guard switched off: `Write`, `Edit`, `MultiEdit`,
+`NotebookEdit`, an MCP tool whose path argument names the file, and a `Bash` or `Monitor`
+command that names it, unless the command is a plain read (`cat`, `jq`, `grep` and
+similar, with no redirection, pipe, chaining or substitution). `Read`, `Grep`, `Glob`
+and `LS` are not refused. Only you change the file, by hand, outside the session. The
+refusal does not name the file's switches. This is a guard against the obvious ways, not
+a sandbox: a command that builds the file name at run time can still reach it. The
+administrator's root-owned file (1.) in hardened mode is the real answer.
+
 The switches apply to the copies the plugin arms. A guard you register yourself in
 `settings.json` (guards/README.md) runs whatever this file says; remove that registration
 to stop it.
