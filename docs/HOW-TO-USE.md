@@ -137,7 +137,7 @@ the metadata to `approved`), **deny** (removes it from Qdrant), or **skip**.
 The default set is deliberately small. A release that armed all seven hooks at once
 blocked every tool call.
 
-**Armed by default** (`hooks/hooks.json`, all `PreToolUse`):
+**Armed by default** (`hooks/hooks.json`; all `PreToolUse` except the audit-step hook):
 
 - `approval_gate_hook.py`: the external-communication / data-classification approval gate.
 - `pre_tool_check_wrapper.sh`: the trust-broker pre-tool check. Its `human_gate`
@@ -151,6 +151,13 @@ blocked every tool call.
   ([CONFIGURATION.md](CONFIGURATION.md#guards-armed-on-install)).
   `tests/test_guards_armed_on_install.py` runs a set of more than 50 ordinary tool calls
   through every armed hook and requires that none is blocked.
+- `audit_step_run.sh` on `UserPromptSubmit`, `PreToolUse`, `PostToolUse`,
+  `PostToolUseFailure`, `PermissionDenied`, `Stop`, `SubagentStop` and `StopFailure`, every
+  tool: one hash-chained audit row per step (prompt, tool call, tool result, refusal, stop).
+  Observe-only: it always answers `{}` within about 6 s, so it never blocks or changes a
+  call. Prompt, tool input and tool output text is redacted, clipped and stored beside the
+  chain; `GOVERNANCE_AUDIT_CONTENT=hash` keeps only hashes and lengths. To stop it, delete
+  its objects from `hooks/hooks.json` and bump the plugin version.
 
 **Deliberately not registered.** Re-arm them one at a time, each with its own
 fresh-session probe, never as a batch:

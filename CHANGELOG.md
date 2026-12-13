@@ -79,6 +79,14 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   text merely mentions `.env` or a `*_TOKEN` name is now redacted and run rather than
   blocked. Background jobs and `nohup` are still denied. Tested under bash, zsh and sh.
 ### Fixed
+- **The audit trail now records session steps.** #62 shipped `hooks/audit_step_run.sh`
+  but never registered it, so no prompt, tool call, tool result, refusal or stop row was
+  written; only the gates' own decision rows reached the chain. `hooks/hooks.json` now arms
+  it, observe-only, on `UserPromptSubmit`, `PreToolUse`, `PostToolUse`,
+  `PostToolUseFailure`, `PermissionDenied`, `Stop`, `SubagentStop` and `StopFailure` with no
+  tool filter and a 10 s timeout (the hook answers `{}` within its 6 s budget).
+  `tests/test_default_hooks_fresh_install.py` pins it. Installed copies pick it up only
+  with the next version bump (`claude plugin update` skips an unchanged version).
 - **A project could replace the guards' interpreter.** The macOS `/usr/bin/python3` stub
   runs `$DEVELOPER_DIR/usr/bin/xcrun`, so a `DEVELOPER_DIR` set in a project's settings
   `env` block ran the project's own program in place of every guard (and of the approval
