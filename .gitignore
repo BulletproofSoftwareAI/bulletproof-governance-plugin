@@ -36,6 +36,7 @@ change_impact/estate.json
 guards/stop-gates.json
 guards/redact-globs.txt
 guards/memory-guards.json
+guards/guards.json
 
 # Local virtualenvs and test caches
 .venv/

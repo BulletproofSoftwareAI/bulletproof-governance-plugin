@@ -11,7 +11,7 @@ Search, verify and export the governance audit trail. Every row is hash-chained
 hash covers every column, and checkpoints commit to RFC 6962 Merkle roots. The steps of a
 session are recorded as `decision`, `refusal` and `gate_verdict` rows by the governance
 hooks, and as `prompt`, `tool_call`, `tool_result` and `stop` rows by
-`hooks/audit_step_run.sh` where it is registered, each with the session id, the build id, the tool-use id
+`hooks/audit_step_run.sh` (armed on install), each with the session id, the build id, the tool-use id
 (tool steps) and a timestamp. Free text (the prompt, tool input and output) is redacted,
 clipped and kept outside the chain in `audit_payloads`; the row carries its SHA-256.
 

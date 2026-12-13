@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "governance"
 # Keep in sync with .claude-plugin/plugin.json (the version source for plugin updates),
 # plugin.json and .claude-plugin/marketplace.json. tests/test_version_sync.py enforces it.
-version = "0.4.2"
+version = "0.5.0"
 description = "Claude Code agent governance framework"
 requires-python = ">=3.11"
 # No third-party dependency: the hooks and the audit write path run on a bare python3.

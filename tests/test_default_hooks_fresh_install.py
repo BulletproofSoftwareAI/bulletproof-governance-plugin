@@ -61,13 +61,41 @@ def _blocked(out):
     return out.get("decision") == "block" or hso.get("permissionDecision") == "deny"
 
 
-def test_default_set_is_the_conservative_two():
+AUDIT_EVENTS = {"UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure",
+                "PermissionDenied", "Stop", "SubagentStop", "StopFailure"}
+
+
+def test_default_set_is_the_two_gates_and_four_guards():
+    """Approval gate + pre_tool_check, the four guards armed on install (see
+    tests/test_guards_armed_on_install.py for their matchers and off switches), and the
+    observe-only audit-step hook."""
     cmds = _hooks_from_manifest()
-    assert len(cmds) == 2
+    assert len(cmds) == 7
+    assert sum("audit_step_run.sh" in c for c in cmds) == 1
     assert any("approval_gate_hook.py" in c for c in cmds)
     assert any("pre_tool_check_wrapper.sh" in c for c in cmds)
+    guards = sorted(c.rsplit(" ", 1)[1] for c in cmds if "guard_run.sh" in c)
+    assert guards == ["credential_write_guard", "destructive_action_guard",
+                      "secret_output_guard", "self_kill_guard"]
     cfg = json.loads((ROOT / "hooks" / "hooks.json").read_text())
-    assert set(cfg["hooks"]) == {"PreToolUse"}
+    assert set(cfg["hooks"]) == AUDIT_EVENTS
+
+
+def test_audit_step_is_armed_once_on_every_step_event_and_is_the_only_hook_there():
+    """#62 shipped hooks/audit_step_run.sh unregistered, so no prompt, tool call, tool
+    result, refusal or stop row was ever written. It is armed on each event its docstring
+    names, once, with no tool filter; outside PreToolUse it is the only hook."""
+    cfg = json.loads((ROOT / "hooks" / "hooks.json").read_text())
+    for event in AUDIT_EVENTS:
+        hooks = [(grp.get("matcher", ""), h) for grp in cfg["hooks"][event] for h in grp["hooks"]]
+        audit = [(m, h) for m, h in hooks if "audit_step_run.sh" in h["command"]]
+        assert len(audit) == 1, (event, hooks)
+        matcher, hook = audit[0]
+        assert matcher == "", (event, matcher)
+        assert hook["command"].startswith("/bin/bash -p "), hook
+        assert isinstance(hook["timeout"], int) and 7 <= hook["timeout"] <= 60, hook
+        if event != "PreToolUse":
+            assert len(hooks) == 1, (event, hooks)
 
 
 def test_hook_timeouts_are_seconds():
@@ -83,9 +111,16 @@ def test_hook_timeouts_are_seconds():
     tests/test_web_approver.py pins the relation), so it gets 600 s: the value Claude Code
     documents as the default for command hooks, and the largest this test accepts."""
     cfg = json.loads((ROOT / "hooks" / "hooks.json").read_text())
-    budgets = {("approval" if "approval_gate_hook.py" in h["command"] else "check"): h.get("timeout")
+    budgets = {("approval" if "approval_gate_hook.py" in h["command"] else
+                "check" if "pre_tool_check_wrapper.sh" in h["command"] else
+                "audit" if "audit_step_run.sh" in h["command"] else
+                h["command"].rsplit(" ", 1)[1]): h.get("timeout")
                for grp in cfg["hooks"]["PreToolUse"] for h in grp["hooks"]}
-    assert set(budgets) == {"approval", "check"}, budgets
+    assert set(budgets) == {"approval", "check", "destructive_action_guard", "secret_output_guard",
+                            "credential_write_guard", "self_kill_guard", "audit"}, budgets
+    for name, b in budgets.items():
+        if name != "approval":
+            assert isinstance(b, int) and 1 <= b <= 60, (name, budgets)
     assert isinstance(budgets["check"], int) and 1 <= budgets["check"] <= 60, budgets
     assert isinstance(budgets["approval"], int) and 130 <= budgets["approval"] <= 600, budgets
 

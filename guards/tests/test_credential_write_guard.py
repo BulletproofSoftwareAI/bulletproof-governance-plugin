@@ -41,9 +41,15 @@ def run_gate(tool_name, tool_input):
     TIMINGS.append(time.perf_counter() - t0)
     if proc.returncode != 0:
         raise AssertionError(f"gate exited {proc.returncode}: {proc.stderr}")
-    out = json.loads(proc.stdout or "{}")
+    if not proc.stdout.strip():
+        # A pass prints nothing: the call goes on through Claude Code's own permission
+        # flow. The guard must never answer "allow", which would skip the permission
+        # prompt for every write it passes.
+        return {"permissionDecision": "allow"}
+    out = json.loads(proc.stdout)
     hso = out.get("hookSpecificOutput", {})
     assert hso.get("hookEventName") == "PreToolUse", "hookEventName missing -- silent no-op!"
+    assert hso.get("permissionDecision") != "allow", "the guard auto-approved a write"
     return hso
 
 

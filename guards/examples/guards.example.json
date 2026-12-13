@@ -1,0 +1,6 @@
+{
+  "destructive_action_guard": true,
+  "secret_output_guard": true,
+  "credential_write_guard": true,
+  "self_kill_guard": true
+}
