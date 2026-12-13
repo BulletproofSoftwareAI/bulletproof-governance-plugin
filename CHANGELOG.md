@@ -6,6 +6,8 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
 ## Unreleased
 
+## 0.5.0 — 2026-12-13
+
 ### Changed
 - **Four guards are armed on install.** `hooks/hooks.json` now registers, besides the
   approval gate and the pre-tool check: `destructive_action_guard` (`PreToolUse`, every
