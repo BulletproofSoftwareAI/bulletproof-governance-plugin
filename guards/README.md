@@ -1,20 +1,32 @@
-# Opt-in guards
+# Guards
 
-Standalone Claude Code hook scripts that complement the plugin's own hooks. **None of
-them is armed by installing the plugin.** You register each one yourself, one at a
-time, in `~/.claude/settings.json` (or, in hardened mode, root-owned managed settings —
-see [docs/HARDENED-MODE.md](../docs/HARDENED-MODE.md)). Every guard but one is
+Claude Code hook scripts that complement the plugin's own hooks.
+
+**Armed by installing the plugin** (`hooks/hooks.json`, through `hooks/guard_run.sh` and
+`plugin_guard.py`): `destructive_action_guard.py`, `secret_output_guard.py`,
+`credential_write_guard.py` and `self_kill_guard.py`. Each has its own off switch, a key
+in `~/.claude/governance/guards.json` in your account's home (for example
+`{"self_kill_guard": false}`; `$HOME` and `$CLAUDE_CONFIG_DIR` are not consulted; see
+`examples/guards.example.json` and
+[docs/CONFIGURATION.md](../docs/CONFIGURATION.md#guards-armed-on-install)). A guard that
+cannot run (no Python 3.9+, a missing file) passes the call. None of them ever answers
+`allow`, so Claude Code's own permission prompts are unchanged.
+
+**Opt-in:** every other guard here. You register each one yourself, one at a time, in
+`~/.claude/settings.json` (or, in hardened mode, root-owned managed settings — see
+[docs/HARDENED-MODE.md](../docs/HARDENED-MODE.md)). Registering one of the four above
+yourself as well runs it twice; harmless, but remove one. Every guard but one is
 stdlib-only Python (3.9+), reads the hook JSON on stdin and prints a decision. The
 exception is `estate_constraint_gate.py`, which imports PyYAML and fails open without it:
 register it with an interpreter that has PyYAML (stock macOS `/usr/bin/python3` does not).
 
 | Guard | Event / matcher | What it does | Failure posture |
 |---|---|---|---|
-| `destructive_action_guard.py` | `PreToolUse` / `""` | Requires explicit operator confirmation before irreversible actions (recursive deletes, force pushes, `git add .`, dropping databases, VPS stop/firewall changes...). Override per call with `CONFIRMED_DESTRUCTIVE=1` after the operator confirms. Uses `text_masking.py`. | fail open |
-| `credential_write_guard.py` | `PreToolUse` / `Write\|Edit\|MultiEdit\|NotebookEdit` | Blocks a real-looking credential VALUE being written into a file; placeholders, `${VAR}` and `os.environ` lookups pass. | fail open |
-| `secret_output_guard.py` + `redact-secrets.py` | `PreToolUse` / `Bash` | Rewrites secret-touching commands (`cat .env`, `printenv TOKEN`, `docker inspect`...) so their output is piped through `redact-secrets.py`; denies shapes that cannot be wrapped (heredoc, background). The redactor masks known key shapes and the literal values of secret files (extend with `redact-globs.txt`). | **fails closed** when it cannot redact: a risky command is denied if the redactor is missing or the interpreter path is not absolute; on a redactor error it masks again without the mount pieces, and withholds the output if that fails too; fails open on the guard's own exceptions |
+| `destructive_action_guard.py` (**armed on install**) | `PreToolUse` / `""` | Requires explicit operator confirmation before irreversible actions (recursive deletes, force pushes, `git add .`, dropping databases, VPS stop/firewall changes...). Override per call with `CONFIRMED_DESTRUCTIVE=1` after the operator confirms. Uses `text_masking.py`. | fail open |
+| `credential_write_guard.py` (**armed on install**) | `PreToolUse` / `Write\|Edit\|MultiEdit\|NotebookEdit` (the plugin adds the memory server's `memory_store`) | Blocks a real-looking credential VALUE being written into a file; placeholders, `${VAR}` and `os.environ` lookups pass. | fail open |
+| `secret_output_guard.py` + `redact-secrets.py` (**armed on install**) | `PreToolUse` / `Bash` | Rewrites secret-touching commands (`cat .env`, `printenv TOKEN`, `docker inspect`, a heredoc...) so their output is piped through `redact-secrets.py`; denies shapes that cannot be wrapped (background, `nohup`). The rewrite carries no permission decision, so the command still goes through your permission rules. The redactor masks known key shapes and the literal values of secret files (extend with `redact-globs.txt`). | **fails closed** when it cannot redact: a risky command is denied if the redactor is missing or the interpreter path is not absolute; on a redactor error it masks again without the mount pieces, and withholds the output if that fails too; fails open on the guard's own exceptions |
 | `install_gate_guard.py` | `PreToolUse` / `Bash` | A command that mentions an install-capable tool passes on its own only when it is exactly `pip install --no-deps --only-binary=:all: NAME==VERSION ...` and every package exists in its registry, is at least 14 days old and is in the gate's lock or on its allow-list (a root-owned policy directory; see the file's docstring). Every other such command, and every command it cannot read plainly, is refused and sent to the `web` approver; once a person approves it, the identical command passes until the request expires. Logs each registry miss (with an approver configured, inside the approval request's line) and each approver outcome. | **fail closed**: no policy, no registry answer, no publication date, an unreadable command or no usable approver is a refusal |
-| `self_kill_guard.py` | `PreToolUse` / `Bash` | Refuses `kill`/`pkill` that would signal the Claude Code process itself or its ancestors. | fail open |
+| `self_kill_guard.py` (**armed on install**) | `PreToolUse` / `Bash` | Refuses `kill`/`pkill` that would signal the Claude Code process itself or its ancestors. | fail open |
 | `estate_constraint_gate.py` | `PreToolUse` / `Bash` and `Write\|Edit\|MultiEdit\|NotebookEdit` | Enforces a declarative estate model (`~/.claude/ontology/estate.yaml`): forbidden roles per host, required SSH port, placement of new services, expired credentials, rate limits, preconditions with cached probes, forbidden paths. See `examples/estate.example.yaml`; `--coverage` prints the rule map. | fail open |
 | `dead_end_gate.py` | `Stop` / `""` (timeout 30) | Blocks a turn that ends with work remaining and no selectable next step. Wording from `stop-gates.json`. Continuation turns are shadow-logged unless `DEAD_END_GATE_CONTINUATION_MODE=live`. | fail open, never loops |
 | `open_ended_question_gate.py` | `Stop` / `""` (timeout 30) | Blocks a turn that ends with an open-ended question instead of a choice list / `AskUserQuestion`. Wording from `stop-gates.json`. | fail open, never loops |
@@ -61,6 +73,7 @@ Arm one guard, open a fresh session, exercise ordinary tools, then arm the next.
 |---|---|---|
 | `stop-gates.json` | the two Stop gates (or `STOP_GATES_CONFIG=<path>`) | `examples/stop-gates.example.json` |
 | `redact-globs.txt` | `redact-secrets.py` | `examples/redact-globs.example.txt` |
+| `guards.json` (administrator's), or `~/.claude/governance/guards.json` (yours) | `plugin_guard.py` — off switches for the four guards armed on install | `examples/guards.example.json` |
 | `~/.claude/ontology/estate.yaml` | `estate_constraint_gate.py` | `examples/estate.example.yaml` |
 
 These are your private data and are gitignored. When the guards are installed

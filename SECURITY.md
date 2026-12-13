@@ -231,7 +231,7 @@ What the default tier does guarantee since the 2026-11-10 review fixes:
   say "approved" for a call that was then denied, and an observed-only call (git push,
   WebFetch) stalls. (h) LOW (`governance/lib/approval_gates.py`): a payload file above
   64 MiB is always unreadable, so it cannot be approved (documented in the changelog).
-- The secret-output guard (`guards/secret_output_guard.py`, opt-in) rewrites a command for
+- The secret-output guard (`guards/secret_output_guard.py`, armed on install) rewrites a command for
   the shells Claude Code's Bash tool runs it in: **bash and zsh are supported; a POSIX sh
   such as dash or busybox ash is not.** Claude Code's documented shell detection takes
   `SHELL` only when it is bash or zsh, and otherwise looks for zsh, then bash. So

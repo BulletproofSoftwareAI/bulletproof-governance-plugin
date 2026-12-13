@@ -1,5 +1,5 @@
 {
-  "description": "Governance enforcement hooks. Conservative default: ONLY the external-communication / data-classification approval gate and the trust-broker pre-tool check are armed. The hooks left out, why, and how to arm them one at a time: docs/HOW-TO-USE.md (Arming more hooks).",
+  "description": "Governance enforcement hooks. Armed on install: the external-communication / data-classification approval gate, the trust-broker pre-tool check, and four guards (destructive actions, secrets in command output, credentials written to files or memory, a session signalling itself). Each guard has its own off switch in ~/.claude/governance/guards.json (docs/CONFIGURATION.md). The hooks left out, why, and how to arm them: docs/HOW-TO-USE.md (Arming more hooks).",
   "hooks": {
     "PreToolUse": [
       {
@@ -13,6 +13,41 @@
           {
             "type": "command",
             "command": "/bin/bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/pre_tool_check_wrapper.sh\"",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "/bin/bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/guard_run.sh\" destructive_action_guard",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|Monitor",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/bin/bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/guard_run.sh\" secret_output_guard",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/bin/bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/guard_run.sh\" self_kill_guard",
+            "timeout": 15
+          }
+        ]
+      },
+      {
+        "matcher": "^(Write|Edit|MultiEdit|NotebookEdit|mcp__.+__memory_store)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/bin/bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/guard_run.sh\" credential_write_guard",
             "timeout": 10
           }
         ]

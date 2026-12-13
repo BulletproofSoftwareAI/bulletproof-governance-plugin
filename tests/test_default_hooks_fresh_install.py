@@ -61,11 +61,16 @@ def _blocked(out):
     return out.get("decision") == "block" or hso.get("permissionDecision") == "deny"
 
 
-def test_default_set_is_the_conservative_two():
+def test_default_set_is_the_two_gates_and_four_guards():
+    """Approval gate + pre_tool_check, and the four guards armed on install (see
+    tests/test_guards_armed_on_install.py for their matchers and off switches)."""
     cmds = _hooks_from_manifest()
-    assert len(cmds) == 2
+    assert len(cmds) == 6
     assert any("approval_gate_hook.py" in c for c in cmds)
     assert any("pre_tool_check_wrapper.sh" in c for c in cmds)
+    guards = sorted(c.rsplit(" ", 1)[1] for c in cmds if "guard_run.sh" in c)
+    assert guards == ["credential_write_guard", "destructive_action_guard",
+                      "secret_output_guard", "self_kill_guard"]
     cfg = json.loads((ROOT / "hooks" / "hooks.json").read_text())
     assert set(cfg["hooks"]) == {"PreToolUse"}
 
@@ -83,9 +88,15 @@ def test_hook_timeouts_are_seconds():
     tests/test_web_approver.py pins the relation), so it gets 600 s: the value Claude Code
     documents as the default for command hooks, and the largest this test accepts."""
     cfg = json.loads((ROOT / "hooks" / "hooks.json").read_text())
-    budgets = {("approval" if "approval_gate_hook.py" in h["command"] else "check"): h.get("timeout")
+    budgets = {("approval" if "approval_gate_hook.py" in h["command"] else
+                "check" if "pre_tool_check_wrapper.sh" in h["command"] else
+                h["command"].rsplit(" ", 1)[1]): h.get("timeout")
                for grp in cfg["hooks"]["PreToolUse"] for h in grp["hooks"]}
-    assert set(budgets) == {"approval", "check"}, budgets
+    assert set(budgets) == {"approval", "check", "destructive_action_guard", "secret_output_guard",
+                            "credential_write_guard", "self_kill_guard"}, budgets
+    for name, b in budgets.items():
+        if name != "approval":
+            assert isinstance(b, int) and 1 <= b <= 60, (name, budgets)
     assert isinstance(budgets["check"], int) and 1 <= budgets["check"] <= 60, budgets
     assert isinstance(budgets["approval"], int) and 130 <= budgets["approval"] <= 600, budgets
 

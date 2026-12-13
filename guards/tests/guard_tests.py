@@ -30,7 +30,9 @@ CASES = [
     ("python prints a token",    'python3 -c "print(open(\'/root/.env\').read())"',        "WRAP"),
     ("curl with a token",        "curl -H \"Authorization: Bearer $API_KEY\" https://x",   "WRAP"),
 
-    ("heredoc cannot wrap",      "cat <<EOF > /root/.env\nBOT_TOKEN=x\nEOF",              "DENY"),
+    # A heredoc is wrapped like any other command (eval reads its body and terminator).
+    ("heredoc is wrapped",       "cat <<EOF > /root/.env\nBOT_TOKEN=x\nEOF",              "WRAP"),
+    ("notes heredoc is wrapped", "cat > notes.md <<'EOF'\nput API_KEY in .env\nEOF",     "WRAP"),
     ("background cannot wrap",   "cat /root/.env &",                                       "DENY"),
 
     # --- newly ALLOWED: mentions secret material, cannot emit content ---
