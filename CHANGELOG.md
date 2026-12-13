@@ -4,6 +4,19 @@ All notable changes to this plugin. Versions follow semver; the version source i
 `.claude-plugin/plugin.json` (mirrored in `plugin.json`, `.claude-plugin/marketplace.json`
 and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
+## Unreleased
+
+### Added
+- **Memory tool names are tested against bulletproof-memory's published manifest.** The
+  guards match memory tools by name (`destructive_action_guard` gates `memory_forget` and
+  `memory_prune`, `credential_write_guard` scans `memory_store`), so a tool renamed upstream
+  would have left a guard matching nothing. `contracts/bulletproof-memory/` vendors memory's
+  `mcp-tools-v1.json`, pinned by sha256 and source commit in `pin.json`, and
+  `tests/test_memory_mcp_contract.py` fails on any `mcp__bulletproof-memory__` or
+  `mcp__claude-memory__` reference the manifest does not list (73 today, all resolve). It
+  also pins the input-schema hashes of `memory_forget` and `memory_store`, whose arguments
+  the guards read: a changed schema fails with the arguments and files to re-check.
+
 ## 0.4.1 — 2026-12-10
 
 ### Added
