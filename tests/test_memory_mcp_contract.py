@@ -62,7 +62,8 @@ ARGUMENT_DEPENDENCIES = {
         "input_schema_sha256": "81888445667a08666359e0997488a60efa751fb12912872cb704c93bbc5dd4af",
         "arguments": ("content", "project", "type", "provenance_status", "source",
                       "can_use_as_instruction"),
-        "read_by": ("guards/credential_write_guard.py", "hooks/memory_integrity_hook.py"),
+        "read_by": ("guards/credential_write_guard.py", "hooks/memory_integrity_hook.py",
+                    "guards/memory_markup_guard.py"),
     },
 }
 # Names a guard matches on; they must be found by the scan, or the scan has gone blind.
