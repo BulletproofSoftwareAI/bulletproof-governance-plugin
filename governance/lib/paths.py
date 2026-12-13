@@ -441,6 +441,24 @@ def _report(line: str, applies: str = "using strict defaults") -> None:
         pass
 
 
+_config_reported = set()
+
+
+def config_problem(name: str, why: str, applies: str) -> None:
+    """Say loudly that a policy file could not be used: once per process on stderr (so the
+    session shows it) and in <data>/logs/policy-errors.log. Never raises. Used for a file
+    that is missing or does not parse when GOVERNANCE_POLICY_DIR is unset, where the old
+    behaviour was to fall back without a word."""
+    line = "%s: %s" % (name, why)
+    if line not in _config_reported:
+        _config_reported.add(line)
+        try:
+            sys.stderr.write("governance: policy file %s; %s\n" % (line, applies))
+        except Exception:
+            pass
+    _report(line, applies)
+
+
 def read_policy(name: str) -> PolicyRead:
     """Read one of POLICY_FILES under the rules above. Never raises."""
     if not _policy_name_ok(name):
@@ -739,7 +757,24 @@ def _merge_events(src: Path, dst: Path) -> int:
             if not new_cols:
                 t.execute("CREATE TABLE main.audit_events AS SELECT * FROM old.audit_events WHERE 0")
                 new_cols = old_cols
-            cols = [c for c in old_cols if c in new_cols and c != "id"]
+            from governance.lib import audit_chain
+            if audit_chain.is_chained(t):
+                # The live trail is hash-chained and its triggers refuse a raw INSERT, so
+                # each legacy event is appended through the chain (new seq, new hashes;
+                # the source's own chain values, if any, stay in its archived copy).
+                before = _count(t)
+                cur = t.execute('SELECT * FROM old.audit_events ORDER BY id')
+                names = [d[0] for d in cur.description]
+                rows = [dict(zip(names, r)) for r in cur.fetchall()]
+                with audit_chain.write_tx(t):
+                    for r in rows:
+                        if r.get("event_id"):
+                            audit_chain.append(t, {k: r.get(k) for k in
+                                                   audit_chain.EVENT_COLUMNS
+                                                   if k != "payload_sha256"})
+                return _count(t) - before
+            chain_cols = {c for c, _ in audit_chain.CHAIN_COLUMNS}
+            cols = [c for c in old_cols if c in new_cols and c != "id" and c not in chain_cols]
             before = _count(t)
             # Column names come from the legacy DB; double any embedded quote so a name
             # cannot close the identifier and change the statement.

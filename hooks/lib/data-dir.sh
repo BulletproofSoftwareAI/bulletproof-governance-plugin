@@ -61,10 +61,16 @@ governance_note_once() {
     return 0
 }
 
+# GOVERNANCE_PY_PROBE: what an interpreter must pass to run the governance library. After
+# 0.4.1 the library needs only the standard library (PyYAML is used when present, else
+# governance/lib/yamlcompat.py parses the policy files), so any Python 3.9+ with sqlite3
+# will do. Up to 0.4.1 the probe was `import yaml`, and on a machine without PyYAML no
+# hook evaluated anything and no audit row was written.
+GOVERNANCE_PY_PROBE='import sys, sqlite3, hashlib, json; sys.exit(0 if sys.version_info >= (3, 9) else 1)'
+
 # governance_pick_python CANDIDATE...: print the first candidate that is executable and
-# can `import yaml` (the governance library needs PyYAML), and return 0. Return 1 when
-# none can. Empty candidates are skipped. One short probe per call; the first candidate
-# that works ends the search.
+# passes GOVERNANCE_PY_PROBE, and return 0. Return 1 when none can. Empty candidates are
+# skipped. One short probe per call; the first candidate that works ends the search.
 # Root-owned policy mode (GOVERNANCE_POLICY_DIR set, even empty): the environment picks
 # neither the code, the interpreter nor the secrets helper. Each is used only when root
 # owns it, checked by hooks/lib/trust_check.py under the system /usr/bin/python3 -I.
@@ -82,13 +88,13 @@ governance_trust_check() {
 }
 
 # $1 plugin root, $2 the governance venv python. Prints the interpreter a hook may run
-# under in policy mode: the venv only when root owns it (and it can import yaml, checked
-# with -I), else /usr/bin/python3. A refused venv is noted once per session.
+# under in policy mode: the venv only when root owns it (and it passes GOVERNANCE_PY_PROBE,
+# checked with -I), else /usr/bin/python3. A refused venv is noted once per session.
 governance_policy_python() {
     local why=""
     if [ -x "$2" ]; then
         if why="$(governance_trust_check "$1" interpreter "$2")"; then
-            if "$2" -I -c 'import yaml' >/dev/null 2>&1; then
+            if "$2" -I -c "$GOVERNANCE_PY_PROBE" >/dev/null 2>&1; then
                 printf '%s\n' "$2"
                 return 0
             fi
@@ -96,7 +102,7 @@ governance_policy_python() {
             governance_note_once venv-refused "governance venv not used: ${why:-$2 refused} (shown once per session)"
         fi
     fi
-    if [ -x /usr/bin/python3 ] && /usr/bin/python3 -I -c 'import yaml' >/dev/null 2>&1; then
+    if [ -x /usr/bin/python3 ] && /usr/bin/python3 -I -c "$GOVERNANCE_PY_PROBE" >/dev/null 2>&1; then
         printf '%s\n' /usr/bin/python3
         return 0
     fi
@@ -119,7 +125,7 @@ governance_pick_python() {
     local c
     for c in "$@"; do
         [ -n "$c" ] && [ -x "$c" ] || continue
-        if "$c" -c 'import yaml' >/dev/null 2>&1; then
+        if "$c" -c "$GOVERNANCE_PY_PROBE" >/dev/null 2>&1; then
             printf '%s\n' "$c"
             return 0
         fi

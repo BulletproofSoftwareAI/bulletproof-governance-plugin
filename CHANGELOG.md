@@ -131,6 +131,65 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   a lone `pgrep`, `Monitor` for the self-kill guard, a multi-line mount value, a PGP key,
   and the passwd home are each covered.
 
+### Fixed (audit trail)
+- **The audit write path no longer needs PyYAML.** On a clean machine the library failed to
+  import without PyYAML, so no hook evaluated anything, no audit DB was written and export
+  died with `ModuleNotFoundError`. The policy files are now read with PyYAML when it is
+  installed and otherwise with `governance/lib/yamlcompat.py`, a standard-library parser for
+  the YAML subset the files use; anything outside the subset is an error naming the line,
+  never a silently different policy. `pyyaml` moved to the optional `yaml` extra. The hook
+  wrappers accept any Python 3.9+ (they used to require one that could import yaml). A
+  policy file that is missing or does not parse is now reported on stderr and in
+  `logs/policy-errors.log` instead of falling back without a word.
+
+### Added
+- **Tamper-evident audit trail (bp-chain v1).** Every `audit_events` row stores the previous
+  row's hash and its own SHA-256 over canonical JSON of every column (the format of the
+  per-build audit view design, shared with the compliance ledger; the design's test vectors
+  are in `tests/test_audit_chain.py`). Appends take the write lock before reading the chain
+  head; triggers refuse UPDATE, DELETE and un-chained INSERTs; checkpoints commit to RFC 6962
+  Merkle roots in C2SP checkpoint notes (unsigned). Existing audit DBs are migrated in place
+  on first open (rows that predate the chain are hashed then, and `verify` says so); the
+  migration is idempotent. Free text is kept outside the chain in `audit_payloads`, so it can
+  be erased without breaking the chain.
+- **`scripts/governance-audit`** (`verify`, `export --session|--build --format jsonl|md`,
+  `checkpoint`, `migrate`; also the `governance-audit` console script). `verify` names the
+  first broken link; `verify --export FILE` checks an export offline.
+- **Every step of a session can be recorded.** New event types `prompt`, `tool_call`,
+  `tool_result`, `decision`, `refusal`, `gate_verdict` and `stop`; new columns `build_id`,
+  `tool_use_id` and `payload_sha256`. The pre-tool check records its decision or refusal and
+  the approval gate its verdict, keyed by the call's `tool_use_id`, each bounded so a slow
+  store never holds up the verdict. `hooks/audit_step_run.sh` records prompts, tool calls,
+  tool results, harness refusals and stops; it is not registered in `hooks/hooks.json` yet.
+  Stored content is redacted leaf by leaf on the decoded tool input (secret key/value
+  pairs, including inside longer names, quoted or not; secret flags such as `--password`,
+  `--client-secret`, `curl -u` and `mysql -p`; URL credentials and webhook URLs; `.netrc`
+  entries; authorization headers; private key blocks; common token formats) with
+  linear-time patterns, and clipped (`GOVERNANCE_AUDIT_PAYLOAD_MAX`,
+  `GOVERNANCE_AUDIT_CONTENT=hash`); no hash of unredacted content is kept. The step hook
+  answers within 6 s even when the store is locked. Events queued with `emit_nowait` are
+  flushed before a hook process exits.
+- **The audit store can never decide a verdict.** A chain that cannot be opened (its
+  metadata removed, a row that cannot be hashed) is reported on stderr and its events are
+  buffered; it no longer raises into the policy engine, whose caller fails open. Buffer
+  replay writes one event per transaction, so one bad event cannot hold back the rest; it
+  is skipped while the chain refuses writes and bounded to 1 s per process. The approval
+  gate's reason (which can name the outbound content's SHA-256) is kept off the chain.
+- **Existing audit DBs are migrated in place**, in committed batches. A hook spends at
+  most `GOVERNANCE_AUDIT_MIGRATE_BUDGET_S` (default 2 s) hashing an old DB and the next
+  call resumes, so a large trail never pushes a verdict past the hook timeout;
+  `governance-audit migrate` finishes it in one go. A chained DB is never re-hashed: if
+  its chain metadata is removed, the open refuses and `verify` reports it.
+- **Memory tool names are tested against bulletproof-memory's published manifest.** The
+  guards match memory tools by name (`destructive_action_guard` gates `memory_forget` and
+  `memory_prune`, `credential_write_guard` scans `memory_store`), so a tool renamed upstream
+  would have left a guard matching nothing. `contracts/bulletproof-memory/` vendors memory's
+  `mcp-tools-v1.json`, pinned by sha256 and source commit in `pin.json`, and
+  `tests/test_memory_mcp_contract.py` fails on any `mcp__bulletproof-memory__` or
+  `mcp__claude-memory__` reference the manifest does not list (73 today, all resolve). It
+  also pins the input-schema hashes of `memory_forget` and `memory_store`, whose arguments
+  the guards read: a changed schema fails with the arguments and files to re-check.
+
 ## 0.4.1 — 2026-12-10
 
 ### Added

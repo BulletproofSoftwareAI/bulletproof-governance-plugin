@@ -1,0 +1,9 @@
+{
+  "file": "mcp-tools-v1.json",
+  "sha256": "5a5b5f8bca1ff07cafe2741086740f854a77649fb2e82510c8a62572f697fc32",
+  "source": {
+    "repo": "BulletproofSoftwareAI/bulletproof-memory",
+    "path": "contracts/mcp-tools-v1.json",
+    "commit": "c739f1728ed4db94037378abc1375074cd1232bb"
+  }
+}

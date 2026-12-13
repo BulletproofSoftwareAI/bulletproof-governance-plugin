@@ -65,6 +65,13 @@ NEW_9 = {
     "SECURITY_RUNTIME_EVENT": "security.runtime_event",
 }
 
+# The session steps the audit chain records (prompt to stop).
+STEP_7 = {
+    "PROMPT": "prompt", "TOOL_CALL": "tool_call", "TOOL_RESULT": "tool_result",
+    "DECISION": "decision", "REFUSAL": "refusal", "GATE_VERDICT": "gate_verdict",
+    "STOP": "stop",
+}
+
 NULL_FORCED = (
     "manifest_id", "manifest_version", "manifest_hash", "trust_level",
     "data_classification", "autonomy_depth_remaining", "context_hash",
@@ -125,10 +132,10 @@ def pinned_now(monkeypatch):
 def test_ab01_enum_additions_and_originals_unchanged():
     for name, value in ORIGINAL_28.items():
         assert EventType[name].value == value
-    for name, value in NEW_9.items():
+    for name, value in {**NEW_9, **STEP_7}.items():
         assert EventType[name].value == value
         assert value in ab.DETAIL_SCHEMAS
-    assert len(EventType) == 37
+    assert len(EventType) == 44
     assert ab.DETAIL_SCHEMAS["economics.budget_breach"][-2:] == [
         "downgraded_from", "downgraded_to"]
     assert ab.DETAIL_SCHEMAS["security.runtime_event"] == [
