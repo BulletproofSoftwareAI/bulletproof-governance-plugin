@@ -163,7 +163,8 @@ def _dangerous(name, work):
 
 
 # ------------------------------------------------------------- hooks.json --
-VALID_EVENTS = {"PreToolUse", "PostToolUse", "SessionStart", "Stop", "UserPromptSubmit"}
+VALID_EVENTS = {"PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionDenied", "SessionStart",
+                "Stop", "SubagentStop", "StopFailure", "UserPromptSubmit"}
 
 
 def test_hooks_json_is_valid_and_names_existing_files():

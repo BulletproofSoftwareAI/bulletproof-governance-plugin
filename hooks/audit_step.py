@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Governance audit-step hook: one hash-chained audit row per step of a session.
 
-Meant to be registered (through hooks/audit_step_run.sh; not yet in hooks/hooks.json) on UserPromptSubmit, PreToolUse,
+Registered in hooks/hooks.json (through hooks/audit_step_run.sh) on UserPromptSubmit, PreToolUse,
 PostToolUse, PostToolUseFailure, PermissionDenied, Stop, SubagentStop and StopFailure.
 Each call appends one row to the governance audit trail (governance/lib/audit_bus.py,
 chained by governance/lib/audit_chain.py) keyed by session_id, build_id and, for tool
