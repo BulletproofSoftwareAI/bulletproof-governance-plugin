@@ -78,7 +78,6 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   like any other text, so `cat > notes.md <<'EOF'` or a `python3 - <<'PY'` script whose
   text merely mentions `.env` or a `*_TOKEN` name is now redacted and run rather than
   blocked. Background jobs and `nohup` are still denied. Tested under bash, zsh and sh.
-
 ### Fixed
 - **A project could replace the guards' interpreter.** The macOS `/usr/bin/python3` stub
   runs `$DEVELOPER_DIR/usr/bin/xcrun`, so a `DEVELOPER_DIR` set in a project's settings
@@ -141,7 +140,10 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   a lone `pgrep`, `Monitor` for the self-kill guard, a multi-line mount value, a PGP key,
   and the passwd home are each covered.
 
-### Fixed (audit trail)
+
+## 0.4.2 — 2026-12-13
+
+### Fixed
 - **The audit write path no longer needs PyYAML.** On a clean machine the library failed to
   import without PyYAML, so no hook evaluated anything, no audit DB was written and export
   died with `ModuleNotFoundError`. The policy files are now read with PyYAML when it is
