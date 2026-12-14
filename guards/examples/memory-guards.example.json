@@ -1,0 +1,19 @@
+{
+  "_comment": "Copy to guards/memory-guards.json (beside memory_first_gate.py / memory_markup_guard.py / decision_nudge.py), or point MEMORY_GUARDS_CONFIG at it. Every key is optional; a missing key keeps the guard's default. Tool names must match how your memory server is registered (mcp__<server-name>__<tool>).",
+  "recall_tools": [
+    "mcp__bulletproof-memory__memory_recall",
+    "mcp__claude-memory__memory_recall"
+  ],
+  "store_tools": [
+    "mcp__bulletproof-memory__memory_store",
+    "mcp__claude-memory__memory_store"
+  ],
+  "extra_infra_patterns": [
+    {"pattern": "\\bkubectl\\s+(apply|delete|rollout|scale|drain)\\b", "label": "Kubernetes change"},
+    {"pattern": "\\bterraform\\s+(apply|destroy)\\b", "label": "Terraform apply"}
+  ],
+  "recall_hint": "Known traps recorded in memory: the staging firewall drops ICMP by design; the queue service must be drained before a restart.",
+  "search_mode": "advise",
+  "operator_name": "Dana",
+  "decision_record_hint": "memory_store with type=decision"
+}

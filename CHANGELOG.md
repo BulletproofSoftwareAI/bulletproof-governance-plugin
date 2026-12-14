@@ -6,6 +6,20 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
 ## Unreleased
 
+### Added
+- **Five more opt-in guards** (none registered in `hooks/hooks.json`; see `guards/README.md`):
+  `session_collision_guard.py` (a write to a file that changed since this session read it,
+  or that another session wrote recently; shadow by default), `leftover_cleanup_gate.py`
+  (Stop: background shells, agents or throwaway containers this session started are still
+  running and unnamed), `decision_nudge.py` (advisory: record the answer to an
+  AskUserQuestion as a decision), `memory_first_gate.py` (recall memory before
+  infrastructure commands; advisory note before broad searches) and
+  `memory_markup_guard.py` (deny a memory write whose content ends in leaked tool-call
+  markup). Environment-specific values (tool names, infrastructure patterns, wording) come
+  from `guards/memory-guards.json` (example in `guards/examples/`) or environment variables;
+  memory tool names default to bulletproof-memory's `memory_recall` / `memory_store`. Each
+  has a script suite under `guards/tests/` with positive and negative controls.
+
 ## 0.5.0 — 2026-12-13
 
 ### Changed

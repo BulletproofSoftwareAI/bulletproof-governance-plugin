@@ -33,6 +33,11 @@ register it with an interpreter that has PyYAML (stock macOS `/usr/bin/python3` 
 | `telegram_approval.py` | (library + CLI) | The bundled out-of-band approver for the plugin's approval gate. Off until configured (`GOVERNANCE_BOT_TOKEN`, `GOVERNANCE_APPROVER_ID`; see [docs/CONFIGURATION.md](../docs/CONFIGURATION.md)). | unconfigured = gate stays closed |
 | `web_approval.py` | (library) | The `web` approver backend for the approval gate: a request file, and a decision file that only another account can have written. Off until a config file selects it (`GOVERNANCE_APPROVER=web`; see [docs/CONFIGURATION.md](../docs/CONFIGURATION.md)). | no valid decision before the request expires = deny |
 | `outbound_surface.py` | (library) | The one definition of which tools are outbound and which tier is enforced, imported by the approval gate. | — |
+| `session_collision_guard.py` | `PostToolUse` / `Read` and `PreToolUse` / `Write\|Edit\|MultiEdit\|NotebookEdit` | Catches a write to a file that changed since this session read it (stale read) or that another session wrote within the window (concurrent writer). Shadow-logs by default; `SESSION_COLLISION_ENFORCE=1` denies; `--report` prints the fire rate. State dir and window via `SESSION_COLLISION_STATE` / `SESSION_COLLISION_WINDOW_S`. | fail open |
+| `leftover_cleanup_gate.py` | `Stop` / `""` (timeout 30) | Blocks a turn that ends while background shells, background agents or throwaway containers this session started are still running and the last 3 turns do not name them. Liveness via `lsof` / `docker inspect` (`LEFTOVER_CLEANUP_LSOF` / `LEFTOVER_CLEANUP_DOCKER`); wording from `stop-gates.json`. Uses `_vendor/stop_chain.py`. | fail open, never loops |
+| `decision_nudge.py` | `PostToolUse` / `AskUserQuestion` | Advisory note after the user answers: record the ruling as a decision. Never echoes question or answer text; skips subagents. Wording from `memory-guards.json`; `DECISION_NUDGE_DISABLED=1` turns it off. | fail open, never blocks |
+| `memory_first_gate.py` | `PostToolUse` / the recall tool, `PreToolUse` / `Bash` and `Grep\|Glob` | Denies infrastructure commands (ssh, firewalls, service managers, container lifecycle, remote copies) until the session has recalled memory; a broad (non-code) Grep/Glob before a recall gets an advisory note (`search_mode` `advise`/`deny`/`off`). Tool names, patterns and hint text from `memory-guards.json`. | fail open |
+| `memory_markup_guard.py` | `PreToolUse` / the memory store tool | Denies a memory write whose `content` ends in leaked tool-call markup (`</content>`, `<parameter name=...>`); quoted or fenced mentions and prose about the markers pass. Store tool names from `memory-guards.json` (default: bulletproof-memory's `memory_store`). | fail open |
 
 Shared modules: `text_masking.py` (quote/markdown masking) and `_vendor/stop_chain.py`
 (the "did *this* gate already block in this chain?" walk the Stop gates use to avoid
@@ -75,6 +80,7 @@ Arm one guard, open a fresh session, exercise ordinary tools, then arm the next.
 | `redact-globs.txt` | `redact-secrets.py` | `examples/redact-globs.example.txt` |
 | `guards.json` (administrator's), or `~/.claude/governance/guards.json` (yours) | `plugin_guard.py` — off switches for the four guards armed on install | `examples/guards.example.json` |
 | `~/.claude/ontology/estate.yaml` | `estate_constraint_gate.py` | `examples/estate.example.yaml` |
+| `memory-guards.json` | `memory_first_gate.py`, `memory_markup_guard.py`, `decision_nudge.py` (or `MEMORY_GUARDS_CONFIG=<path>`) | `examples/memory-guards.example.json` |
 
 These are your private data and are gitignored. When the guards are installed
 root-owned, install these files root-owned too, so a session cannot edit them.
