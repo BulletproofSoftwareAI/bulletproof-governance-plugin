@@ -7,10 +7,45 @@ on:
 permissions:
   contents: read
 jobs:
+  # Docs-only fast path. Lists a pull request's files and outputs code=false only when every
+  # file is docs or media (docs/, media/, *.md, .gitignore, LICENSE). Any other event, an API
+  # error or an empty list gives code=true, so the jobs below run as before. Never fails.
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+      contents: read
+    outputs:
+      code: ${{ steps.f.outputs.code }}
+    steps:
+      - id: f
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          EVENT: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set +e
+          code=true
+          if [ "$EVENT" = "pull_request" ]; then
+            # A rename counts both its old and its new path.
+            files=$(gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[] | .filename, (.previous_filename // empty)')
+            rc=$?
+            printf '%s\n' "$files"
+            if [ "$rc" -eq 0 ] && [ -n "$files" ]; then
+              printf '%s\n' "$files" | grep -Ev '^(docs/|media/)|\.md$|^\.gitignore$|^LICENSE$' > /dev/null
+              [ "$?" -eq 1 ] && code=false
+            fi
+          fi
+          echo "code=$code"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          exit 0
   test:
     # Self-hosted when the repository variable BP_RUNNER_LINUX is set (value: the runner
     # label, bp-gha-linux-arm64); GitHub-hosted when it is not. Delete the variable to go back.
     runs-on: ${{ vars.BP_RUNNER_LINUX || 'ubuntu-latest' }}
+    needs: changes
+    if: needs.changes.outputs.code != 'false'
     permissions:
       contents: read
     steps:
@@ -45,6 +80,8 @@ jobs:
   # an image that still has a real 3.9.
   py39:
     runs-on: ${{ vars.BP_RUNNER_LINUX || 'ubuntu-24.04' }}
+    needs: changes
+    if: needs.changes.outputs.code != 'false'
     permissions:
       contents: read
     steps:
