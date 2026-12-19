@@ -53,16 +53,18 @@ def main():
     if not hooks:
         fail("no hook entry points under " + str(HOOKS))
     sys.path[:0] = [str(HOOKS), str(ROOT)]
-    for path in hooks:
-        try:
-            spec = importlib.util.spec_from_file_location("hook_" + path.stem, path)
-            spec.loader.exec_module(importlib.util.module_from_spec(spec))
-        except Exception as exc:
-            fail("import hook %s: %s: %s" % (path.name, type(exc).__name__, exc))
-        print("hook imports", path.name)
-
     with tempfile.TemporaryDirectory() as home:
-        env = dict(os.environ, HOME=home)
+        # Imports and probes both see a throwaway HOME, never the caller's ~/.claude.
+        os.environ["HOME"] = home
+        for path in hooks:
+            try:
+                spec = importlib.util.spec_from_file_location("hook_" + path.stem, path)
+                spec.loader.exec_module(importlib.util.module_from_spec(spec))
+            except Exception as exc:
+                fail("import hook %s: %s: %s" % (path.name, type(exc).__name__, exc))
+            print("hook imports", path.name)
+
+        env = dict(os.environ)
         for name in PROBED_HOOKS:
             proc = subprocess.run(
                 [sys.executable, str(HOOKS / (name + ".py"))],
