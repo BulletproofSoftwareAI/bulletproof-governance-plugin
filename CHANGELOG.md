@@ -19,6 +19,24 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   from `guards/memory-guards.json` (example in `guards/examples/`) or environment variables;
   memory tool names default to bulletproof-memory's `memory_recall` / `memory_store`. Each
   has a script suite under `guards/tests/` with positive and negative controls.
+- **CI installs the Python 3.9 hook-venv set.** The `py39` job now installs
+  `scripts/governance-venv-requirements.txt` into a fresh 3.9 venv exactly as
+  `scripts/build-governance-venv.sh` does, then runs `tests/hook_venv_smoke.py` (imports the
+  dependency set and every hook entry point, and probes `pre_tool_security` and
+  `pre_tool_check` with a benign payload). A pin that needs a newer Python now fails CI.
+
+### Fixed
+- **The Python 3.9 hook venv could not be built.** Dependabot bumps had pinned three packages
+  in `scripts/governance-venv-requirements.txt` that need Python 3.10+: grpcio 1.86.0,
+  portalocker 4.4.2 and hpack 4.2.0, so `pip install --require-hashes` stopped on
+  `/usr/bin/python3` (3.9.6) with "No matching distribution found for grpcio==1.86.0".
+  Re-locked for 3.9.6 with a 14-day cutoff: grpcio **1.80.1**, portalocker **3.2.0**,
+  hpack **4.1.0**; every other pin is unchanged.
+
+### Changed
+- httpx 0.28.1 → **0.29.0** in `requirements.in`, `requirements.txt` and
+  `scripts/governance-venv-requirements-py312.txt` (Dependabot #72). It needs Python 3.10+,
+  so the 3.9 set stays on 0.28.1.
 
 ## 0.5.0 — 2026-12-13
 
