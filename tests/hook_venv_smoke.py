@@ -1,15 +1,20 @@
 """Check a hook venv built from scripts/governance-venv-requirements*.txt: the dependency set
 imports, every hook entry point imports, and the two PreToolUse hooks that
-scripts/build-governance-venv.sh wires up answer a benign payload.
+scripts/build-governance-venv.sh wires up answer a benign payload on their healthy path
+(a hook that fails open still prints {}, so a DEGRADED line in its error log fails the run).
 
 A plain script (no pytest), run with the venv's own interpreter:
 
     VENV/bin/python -I tests/hook_venv_smoke.py
 
+Everything runs under a throwaway HOME with the governance path overrides removed, so it
+never writes to the caller's ~/.claude, audit database or data directory.
+
 The CI py39 job installs scripts/governance-venv-requirements.txt into a fresh Python 3.9
-venv (the macOS system Python the root-owned hook venv is built from) and runs this, so a
-pin that needs a newer Python fails CI instead of the sudo build. Exit 0 when every check
-passes; otherwise the first failure is printed and the exit code is 1.
+venv (Linux CPython 3.9; the root-owned hook venv is built from the macOS system Python
+3.9) and runs this, so a pin that needs a newer Python fails CI instead of the sudo build.
+Exit 0 when every check passes; otherwise the first failure is printed and the exit code
+is 1.
 """
 
 import importlib
@@ -27,6 +32,12 @@ HOOKS = ROOT / "hooks"
 # pins have needed a newer Python than 3.9 (portalocker, grpc via qdrant-client).
 DEPENDENCIES = ("qdrant_client", "httpx", "yaml", "numpy", "urllib3", "portalocker", "grpc")
 PROBED_HOOKS = ("pre_tool_security", "pre_tool_check")
+# governance/lib/paths.py reads these ahead of HOME; any of them would point the hooks at
+# real state (a Claude Code session sets some of them).
+PATH_OVERRIDES = (
+    "CLAUDE_CONFIG_DIR", "GOVERNANCE_DATA_DIR", "CLAUDE_PLUGIN_DATA", "GOVERNANCE_AUDIT_DB",
+    "GOVERNANCE_MANIFESTS_DIR", "GOVERNANCE_LEGACY_ROOTS", "GOVERNANCE_POLICY_DIR",
+)
 PAYLOAD = json.dumps({
     "session_id": "hook-venv-smoke",
     "tool_name": "Bash",
@@ -55,6 +66,8 @@ def main():
     sys.path[:0] = [str(HOOKS), str(ROOT)]
     with tempfile.TemporaryDirectory() as home:
         # Imports and probes both see a throwaway HOME, never the caller's ~/.claude.
+        for name in PATH_OVERRIDES:
+            os.environ.pop(name, None)
         os.environ["HOME"] = home
         for path in hooks:
             try:
@@ -77,6 +90,13 @@ def main():
             except ValueError:
                 fail("%s did not print JSON: %r" % (name, proc.stdout[-500:]))
             print("hook answers", name, proc.stdout.strip())
+
+        # Both hooks fail open on a missing dependency or an infrastructure error and still
+        # print {}; the only trace is a DEGRADED line in their error log under HOME.
+        for path in sorted(Path(home).rglob("*")):
+            if path.is_file() and "DEGRADED" in path.read_text(errors="replace"):
+                fail("a hook took its fail-open path; %s:\n%s"
+                     % (path.relative_to(home), path.read_text(errors="replace")[-800:]))
     print("OK: hook venv smoke passed")
 
 
