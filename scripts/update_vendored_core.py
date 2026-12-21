@@ -25,6 +25,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -69,30 +70,45 @@ def git(core, *args):
 
 def _mount_points():
     """Mount points the kernel lists (Linux /proc/self/mountinfo, which includes bind
-    mounts of the same file system); empty where there is no such list."""
+    mounts of the same file system); [] where the platform keeps no such list, None on
+    Linux when it cannot be read (then nothing is removed)."""
     try:
-        with open("/proc/self/mountinfo", encoding="utf-8", errors="replace") as fh:
-            points = [line.split()[4] for line in fh if len(line.split()) > 4]
+        with open("/proc/self/mountinfo", "rb") as fh:
+            raw = fh.read()
     except OSError:
-        return []
-    return [p.replace("\\040", " ").replace("\\011", "\t").replace("\\134", "\\")
-            for p in points]
+        return None if sys.platform.startswith("linux") else []
+    points = []
+    for line in raw.splitlines():
+        fields = line.split()
+        if len(fields) > 4:   # field 5; spaces, tabs, newlines and \\ are octal-escaped
+            points.append(re.sub(rb"\\([0-7]{3})", lambda m: bytes([int(m.group(1), 8)]),
+                                 fields[4]).decode("utf-8", "surrogateescape"))
+    return points
 
 
 def remove_tree(path):
     """Remove the old copy unless anything under it is a mount (another file system, or a
     bind mount the kernel lists): that is left in place and reported, never descended."""
     real = os.path.realpath(path)
-    inside = [p for p in _mount_points() if p == real or p.startswith(real + os.sep)]
-    dev = os.lstat(path).st_dev
-    for current, dirs, files in os.walk(path):
-        if inside:
-            break
-        for name in dirs + files:
-            full = os.path.join(current, name)
-            if os.lstat(full).st_dev != dev or (name in dirs and os.path.ismount(full)):
-                inside = [full]
+    points = _mount_points()
+    if points is None:
+        print("note: mount points unreadable; %s left in place, remove it by hand" % path,
+              file=sys.stderr)
+        return
+    inside = [p for p in points if p == real or p.startswith(real + os.sep)]
+    try:
+        dev = os.lstat(path).st_dev
+        for current, dirs, files in os.walk(path):
+            if inside:
                 break
+            for name in dirs + files:
+                full = os.path.join(current, name)
+                if os.lstat(full).st_dev != dev or (name in dirs and os.path.ismount(full)):
+                    inside = [full]
+                    break
+    except OSError as exc:
+        print("note: could not inspect %s (%s); left in place" % (path, exc), file=sys.stderr)
+        return
     if inside:
         print("note: %s holds a mount (%s); left in place, remove it by hand"
               % (path, inside[0]), file=sys.stderr)
