@@ -319,6 +319,8 @@ def test_the_compiled_code_cache_is_reused(guards):
     assert "CACHED-CODE-MARK." in out
 
 
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0,
+                    reason="root writes through a 0555 directory")
 def test_an_unwritable_cache_directory_still_decides(guards):
     guards_dir, work = guards
     pycache = guards_dir / "_vendor" / "bulletproof_core" / "policies" / "__pycache__"
@@ -492,12 +494,17 @@ def test_a_vendored_path_that_resolves_outside_is_never_run(guards, tmp_path):
 
 
 # ------------------------------------------------------------------ updater --
+def _git_env(home):
+    """No system or user git configuration (excludes files, hooks): only the scratch repo."""
+    return {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(home),
+            "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+
+
 def _git(cwd, *args):
-    env = {"PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", "HOME": str(cwd),
-           "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
-           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
     return subprocess.run(["git", "-C", str(cwd)] + list(args), capture_output=True, text=True,
-                          check=True, env=env).stdout.strip()
+                          check=True, env=_git_env(cwd.parent)).stdout.strip()
 
 
 @pytest.fixture()
@@ -524,7 +531,8 @@ def updater(tmp_path):
 
 def _update(plugin, core):
     return subprocess.run([sys.executable, str(plugin / "scripts" / "update_vendored_core.py"),
-                           "--core", str(core)], capture_output=True, text=True, timeout=60)
+                           "--core", str(core)], capture_output=True, text=True, timeout=60,
+                          env=_git_env(core.parent))
 
 
 def test_the_updater_copies_the_commit_and_pins_it(updater):
@@ -534,7 +542,14 @@ def test_the_updater_copies_the_commit_and_pins_it(updater):
     record = json.loads((plugin / "guards" / "_vendor" / "VENDORED.json").read_text())
     assert record["commit"] == _git(core, "rev-parse", "HEAD")
     assert record["files"] == _record()["files"]
-    assert not [n for n in os.listdir(str(plugin / "guards" / "_vendor")) if n.startswith(".")]
+    vendor = plugin / "guards" / "_vendor"
+    installed = {str(p.relative_to(vendor)): _sha256(p)
+                 for p in (vendor / "bulletproof_core").rglob("*") if p.is_file()}
+    assert installed == record["files"]
+    assert not [n for n in os.listdir(str(vendor)) if n.startswith(".")]
+    # A second refresh replaces the first in place.
+    p = _update(plugin, core)
+    assert p.returncode == 0 and "note:" not in p.stderr, p.stderr
 
 
 @pytest.mark.parametrize("change", ["modified", "untracked"])

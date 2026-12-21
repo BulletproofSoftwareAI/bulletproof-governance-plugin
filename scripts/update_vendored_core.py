@@ -67,17 +67,40 @@ def git(core, *args):
                           check=True, env=_git_env()).stdout.strip()
 
 
+def _mount_points():
+    """Mount points the kernel lists (Linux /proc/self/mountinfo, which includes bind
+    mounts of the same file system); empty where there is no such list."""
+    try:
+        with open("/proc/self/mountinfo", encoding="utf-8", errors="replace") as fh:
+            points = [line.split()[4] for line in fh if len(line.split()) > 4]
+    except OSError:
+        return []
+    return [p.replace("\\040", " ").replace("\\011", "\t").replace("\\134", "\\")
+            for p in points]
+
+
 def remove_tree(path):
-    """Remove the old copy, refusing when anything under it is another file system (a
-    mount carried along by the rename): that is left in place and reported."""
+    """Remove the old copy unless anything under it is a mount (another file system, or a
+    bind mount the kernel lists): that is left in place and reported, never descended."""
+    real = os.path.realpath(path)
+    inside = [p for p in _mount_points() if p == real or p.startswith(real + os.sep)]
     dev = os.lstat(path).st_dev
     for current, dirs, files in os.walk(path):
+        if inside:
+            break
         for name in dirs + files:
-            if os.lstat(os.path.join(current, name)).st_dev != dev:
-                print("note: %s holds another file system; left in place" % path,
-                      file=sys.stderr)
-                return
-    shutil.rmtree(path)
+            full = os.path.join(current, name)
+            if os.lstat(full).st_dev != dev or (name in dirs and os.path.ismount(full)):
+                inside = [full]
+                break
+    if inside:
+        print("note: %s holds a mount (%s); left in place, remove it by hand"
+              % (path, inside[0]), file=sys.stderr)
+        return
+    try:
+        shutil.rmtree(path)
+    except OSError as exc:   # the new copy and its record are already in place
+        print("note: could not remove %s (%s)" % (path, exc), file=sys.stderr)
 
 
 def refuse(msg):
