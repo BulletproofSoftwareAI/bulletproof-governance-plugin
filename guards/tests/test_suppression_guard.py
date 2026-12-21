@@ -394,6 +394,35 @@ def test_review_round_3_codex():
            diff_of("mypy.ini", removed=["disallow_untyped_defs = False"]))
 
 
+def test_review_round_4():
+    refused("warn_unused_ignores True -> False is refused",
+            diff_of("mypy.ini", removed=["warn_unused_ignores = True"], added=["warn_unused_ignores = False"]),
+            "strictness")
+    passed("warn_unused_ignores False -> True passes",
+           diff_of("mypy.ini", removed=["warn_unused_ignores = False"], added=["warn_unused_ignores = True"]))
+    refused("check_untyped_defs = False is refused", diff_of("mypy.ini", added=["check_untyped_defs = False"]),
+            "strictness")
+    refused("@unittest.expectedFailure is refused", diff_of("tests/test_a.py", added=["@unittest.expectedFailure"]),
+            "skips a test")
+    refused("Jasmine fit( focuses a test", diff_of("web/a.spec.js", added=["fit('logs in', () => {"]), "skips a test")
+    passed("a comment line in a workflow is not a loosening",
+           diff_of(".github/workflows/ci.yml", added=["      # we skip nothing here, see docs"]))
+
+
+def test_review_round_4_codex():
+    d = "diff --git a/pytest.ini b/pytest.ini\ndeleted file mode 100644\nindex e69de29..0000000\n"
+    refused("deleting an empty pytest.ini is refused", d, "deletes a check config file")
+    refused("--max-warnings 0 -> -1 (unlimited) is refused",
+            diff_of(".github/workflows/ci.yml", removed=["      - run: npx eslint . --max-warnings 0"],
+                    added=["      - run: npx eslint . --max-warnings -1"]), "warnings limit")
+    passed("--max-warnings -1 -> 0 passes",
+           diff_of(".github/workflows/ci.yml", removed=["      - run: npx eslint . --max-warnings -1"],
+                   added=["      - run: npx eslint . --max-warnings 0"]))
+    d = "diff --git a/.gitlab-ci.yml b/archive/.gitlab-ci.yml\nsimilarity index 100%\nrename from .gitlab-ci.yml\n" \
+        "rename to archive/.gitlab-ci.yml\n"
+    refused("moving the root .gitlab-ci.yml into a folder is refused", d, "no longer applies")
+
+
 def test_exception_record_errors():
     d = diff_of("src/app.py", added=[NOQA_LINE])
     for name, exc in [("no reason", {"exceptions": [{"path": "src/app.py", "line": NOQA_LINE}]}),
@@ -478,7 +507,8 @@ if __name__ == "__main__":
     for fn in [test_plan_done_check, test_markers, test_skips, test_config, test_negative_controls,
                test_exception_record_errors, test_git_modes, test_review_round_1, test_review_round_1_agy,
                test_review_round_2, test_review_round_2_codex,
-               test_review_round_3, test_review_round_3_codex]:
+               test_review_round_3, test_review_round_3_codex,
+               test_review_round_4, test_review_round_4_codex]:
         fn()
     print(f"\n{COUNT[0] - len(FAILURES)}/{COUNT[0]} passed")
     sys.exit(1 if FAILURES else 0)

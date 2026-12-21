@@ -48,14 +48,16 @@ EXCEPTION RECORD. `.bulletproof/suppression-exceptions.json`:
     ]}
 
 An entry allows every finding in file `path` whose line, without surrounding white space,
-is exactly `line` (a deleted or renamed file's line is "(file deleted)" or "(file renamed
-to NEW)"). `reason` must be at least 8 characters. It is read from the side being checked:
+is exactly `line` (file-level findings use "(file deleted)", "(file renamed to NEW)" under
+the old path, or "(file renamed from OLD)" under the new path for a document renamed into
+code). `reason` must be at least 8 characters. It is read from the side being checked:
 the --head commit with --head, the working tree otherwise, or --exceptions FILE (which
 must exist). A malformed record is an error, never an empty list. A change can add its
 own exception record, so protect `.bulletproof/` with CODEOWNERS: the record is how a
 person, not the change's author, accepts a suppression.
 
-LIMITS. A setting moved to another table of the same file under the same key counts as
+LIMITS. A key nested under an ordinary mapping (an `ignore` list inside codecov's
+`coverage:`) is attributed to the outer key. A setting moved to another table of the same file under the same key counts as
 unchanged. A removed CI command counts as restored when an added line of the same file names
 the same tool, whatever that line does with it. A non-numeric setting that comes back weaker under the same key (select = ["ALL"]
 to select = ["E"], filterwarnings error to default) is not judged, unless the new line
@@ -70,7 +72,7 @@ refusing.
 Output: one line per finding (at most 120 characters of the line, control characters
 escaped), then a verdict line that starts REFUSED or PASSED; a check that could not run
 also prints a REFUSED line, so read the exit code to tell a refusal from an error. Exit codes: 0 passed, 1 refused, 2 could not check (bad
-arguments, git failure, an unreadable or truncated diff, an unreadable file, a malformed
+arguments, which print usage only, git failure, an unreadable or truncated diff, an unreadable file, a malformed
 exception record, any internal error). It fails CLOSED.
 
 Standard library only; Python 3.9+.
@@ -121,11 +123,11 @@ SUPPRESSION_MARKERS = [
 SKIP_MARKERS = [
     ("pytest.mark.skip", re.compile(r"\b(?:pytest\s*\.\s*)?mark\s*\.\s*(?:skip|skipif|xfail)\b")),
     ("pytest.skip()", re.compile(r"\bpytest\.(?:skip|xfail|importorskip)\s*\(")),
-    ("unittest.skip", re.compile(r"\bunittest\.skip(?:If|Unless)?\b")),
+    ("unittest.skip", re.compile(r"\bunittest\.(?:skip(?:If|Unless)?|expectedFailure)\b|@expectedFailure\b")),
     ("skipTest()", re.compile(r"\.skipTest\s*\(")),
     ("raise SkipTest", re.compile(r"\braise\s+(?:unittest\.)?SkipTest\b")),
     ("it/test/describe.skip()", re.compile(r"\b(?:it|test|describe|context|suite)\.(?:skip|only)\b")),
-    ("xit/xtest/xdescribe()", re.compile(r"\bx(?:it|test|describe)\s*\(")),
+    ("xit/xtest/xdescribe()", re.compile(r"\bx(?:it|test|describe)\s*\(|\bf(?:it|describe)\s*\(|\btest\.fixme\b")),
     ("t.Skip()", re.compile(r"\b[tb]\.Skip(?:f|Now)?\s*\(")),
     ("@Disabled", re.compile(r"@Disabled\b")),
     ("@Ignore", re.compile(r"@Ignore\b")),
@@ -149,7 +151,7 @@ IGNORE_FILES = {".gitleaksignore", ".semgrepignore", ".trivyignore", ".eslintign
 
 LOOSEN_WORDS = re.compile(r"ignore|exclude|omit|disable|skip|allowlist|whitelist|baseline", re.I)
 LOOSEN_ADDED = [
-    ("adds an ignore", re.compile(r"ignore", re.I)),
+    ("adds an ignore", re.compile(r"(?<!warn_unused_)ignore", re.I)),
     ("adds an exclusion", re.compile(r"\b(?:extend-exclude|exclude|omit)\b", re.I)),
     ("disables a rule", re.compile(r"disable|[\"']off[\"']", re.I)),
     ("skips a check", re.compile(r"\bskip|SKIP=", re.I)),
@@ -164,16 +166,21 @@ LOOSEN_ADDED = [
     ("exit-code: 0", re.compile(r"\bexit-code:\s*[\"']?0\b", re.I)),
     ("deselects tests", re.compile(r"--deselect\b|\s-k\s+[\"']?not\b")),
     ("turns strictness off", re.compile(
-        r"[\"']?(?:strict\w*|noImplicit\w*|noUnused\w*|disallow_\w+|warn_\w+)[\"']?\s*[:=]\s*false\b", re.I)),
+        r"[\"']?(?:strict\w*|noImplicit\w*|noUnused\w*|disallow_\w+|warn_\w+|check_untyped_defs)[\"']?\s*[:=]\s*"
+        r"false\b", re.I)),
     ("skips library checks", re.compile(r"[\"']?skipLibCheck[\"']?\s*[:=]\s*true\b", re.I)),
 ]
 # Words that look like a loosening but are not one; removed from a line before it is matched.
 BENIGN = re.compile(r"--disable-pip-version-check|exclude-newer\b", re.I)
 # `ignore_missing_imports = false`, `"skipLibCheck": false`: turning an ignore OFF enables checking.
-ENABLING = re.compile(r"""^\s*["']?[\w.-]*(?:ignore|skip|disable|exclude)[\w.-]*["']?\s*[:=]\s*["']?false["']?\s*,?\s*$""",
-                      re.I)
+# A strictness key that merely contains one of those words (warn_unused_ignores) is not an ignore.
+ENABLING = re.compile(r"""^\s*["']?(?!warn_|disallow_|strict|noImplicit|noUnused|check_)[\w.-]*"""
+                      r"""(?:ignore|skip|disable|exclude)[\w.-]*["']?\s*[:=]\s*["']?false["']?\s*,?\s*$""", re.I)
 ESLINT_OFF = re.compile(r"""[:=]\s*["']?(?:off|0)["']?\s*,?\s*$""", re.I)
 CI_NAMES = {".gitlab-ci.yml", "Jenkinsfile", "azure-pipelines.yml", ".travis.yml", "Makefile", "tox.ini", "noxfile.py"}
+ROOT_SCOPED = {".gitlab-ci.yml", ".travis.yml", "azure-pipelines.yml", "Jenkinsfile", ".pre-commit-config.yaml",
+               "pyproject.toml", "setup.cfg", "tox.ini", "pytest.ini", ".flake8", "mypy.ini", ".coveragerc",
+               "ruff.toml", ".ruff.toml", ".eslintrc", "tsconfig.json"}
 FLAG_RULES = {"continue-on-error: true", "allow_failure: true", "|| true", "set +e", "if: false", "--exit-zero",
               "--no-verify", "fail_ci_if_error: false", "exit-code: 0", "deselects tests"}
 # A removed setting that made a check stricter, its key, and which way is looser for a number.
@@ -345,6 +352,10 @@ def parse_diff(text: str) -> tuple[list[Section], list[Line]]:
             if raw.startswith("--- "):
                 cur["old"] = _side_path(raw[4:], "a/")
                 cur["minus_header"] = True
+            else:  # a section with no ---/+++ lines (an empty file deleted or added) is named by this line
+                gm = re.match(r"diff --git a/(\S+) b/(\S+)$", raw)
+                if gm:
+                    cur["rename_from"], cur["rename_to"] = gm.group(1), gm.group(2)
         elif raw.startswith("--- "):
             recognised = True
             if cur["plus_seen"]:
@@ -510,6 +521,10 @@ def classify(sections: list[Section], lines: Iterable[Line], exceptions_path: st
         if s.deleted and _is_config(s.old_path):
             findings.append(Finding(s.old_path, 0, "loosened config", "deletes a check config file",
                                     "(file deleted)"))
+        elif s.renamed and s.old_path and PurePosixPath(s.old_path).name in ROOT_SCOPED and \
+                PurePosixPath(s.old_path).parent != PurePosixPath(s.new_path or "").parent:
+            findings.append(Finding(s.old_path, 0, "loosened config", "moves a check config file where it no "
+                                    "longer applies", f"(file renamed to {s.new_path})"))
         elif s.renamed and _is_config(s.old_path) and (
                 not _is_config(s.new_path) or _gh_workflow(s.old_path) != _gh_workflow(s.new_path)
                 or _is_workflow(s.old_path) and not _is_workflow(s.new_path)):
@@ -553,7 +568,7 @@ def classify(sections: list[Section], lines: Iterable[Line], exceptions_path: st
                     if rx.search(ln.text):
                         findings.append(Finding(path, ln.number, "skipped test", f"skips a test ({label})", stripped))
                         break
-            if config and i not in same_file:
+            if config and i not in same_file and not stripped.startswith("#"):
                 body = ln.text if "||" in ln.text or _is_workflow(path) and "#" in ln.text else _comment_free(ln.text)
                 body = BENIGN.sub("", body)
                 # word rules read the line without its comment; flag rules (|| true, --exit-zero, set +e...) read
@@ -588,6 +603,9 @@ def classify(sections: list[Section], lines: Iterable[Line], exceptions_path: st
                     back = readded_settings.get((ln.section, setting), [])
                     if back and looser:
                         old, new = _number(body, setting), [_number(b, setting) for b in back]
+                        if looser == "higher":  # --max-warnings -1 means no limit
+                            old = float("inf") if old is not None and old < 0 else old
+                            new = [float("inf") if n is not None and n < 0 else n for n in new]
                         if old is not None and all(n is not None and (n >= old if looser == "lower" else n <= old)
                                                    for n in new):
                             continue  # the same threshold came back at least as strict
@@ -696,6 +714,8 @@ def diff_from_git(repo: str, base: str, head: Optional[str]) -> str:
 
 def _record_at(repo: str, ref: Optional[str]) -> Optional[str]:
     if ref is None:
+        if os.path.islink(os.path.join(repo, EXCEPTIONS_FILE)) or os.path.islink(os.path.join(repo, ".bulletproof")):
+            raise GuardError(f"{EXCEPTIONS_FILE} is a symbolic link; the record must be a regular file")
         try:
             with open(os.path.join(repo, EXCEPTIONS_FILE), encoding="utf-8") as fh:
                 return fh.read()
@@ -703,9 +723,11 @@ def _record_at(repo: str, ref: Optional[str]) -> Optional[str]:
             return None
         except OSError as exc:
             raise GuardError(f"cannot read {EXCEPTIONS_FILE}: {exc}") from None
-    listed = _git(repo, "ls-tree", "--name-only", _check_ref(ref), "--", EXCEPTIONS_FILE)
+    listed = _git(repo, "ls-tree", _check_ref(ref), "--", EXCEPTIONS_FILE)
     if not (listed or "").strip():
         return None  # the ref has no record (a bad ref already failed above)
+    if not listed.startswith("100"):
+        raise GuardError(f"{ref}:{EXCEPTIONS_FILE} is not a regular file")
     return _git(repo, "show", f"{ref}:{EXCEPTIONS_FILE}")
 
 
