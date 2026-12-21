@@ -6,6 +6,19 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
 ## Unreleased
 
+### Changed
+- **Three armed guards decide with bulletproof-core.** `secret_output_guard`,
+  `credential_write_guard` and `self_kill_guard` run as the bulletproof-core policies of the
+  same name, vendored and pinned under `guards/_vendor/bulletproof_core/`
+  (`guards/_vendor/VENDORED.json`; update with `scripts/update_vendored_core.py`).
+  bulletproof-core's golden corpus (the guards' recorded decisions) replays through
+  `guards/plugin_guard.py` with zero unlisted differences. Outside it the policies are
+  stricter in places, never looser, as each policy's docstring says: some inputs the guards
+  passed are now refused, and the scans are linear where the guards' had quadratic inputs.
+  The launcher checks every vendored file against its pin before running any; if the core
+  cannot be loaded that way, the guard's own file runs, as before. The guard files and
+  `hooks/hooks.json` are unchanged.
+
 ### Added
 - **Suppression guard (W2-7)**, `guards/suppression_guard.py`: a deterministic diff check that refuses an added suppression marker, a newly skipped or focused test, or loosened lint, test, scan or CI configuration unless an exception record (`.bulletproof/suppression-exceptions.json`, read from the side being checked) names the file, the line and the reason; in `--base` mode the entries a change adds to the record are printed. Runs on `--base REF [--head REF]` (the working tree, untracked files included, or a pull request's merge-base diff) or on a saved diff (`--diff`). Exit 0 passed, 1 refused, 2 could not check (fails closed, also on a truncated or non-diff input). Standard library only, Python 3.9+. Not a hook: run it in CI or as a pre-commit step. `guards/tests/test_suppression_guard.py` (216 checks) pairs refusals with passing twins (exception record, a line re-added in the same hunk, prose in a doc file, a raised threshold).
 - **Five more opt-in guards** (none registered in `hooks/hooks.json`; see `guards/README.md`):

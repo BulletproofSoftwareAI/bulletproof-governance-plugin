@@ -45,6 +45,27 @@ Shared modules: `text_masking.py` (quote/markdown masking) and `_vendor/stop_cha
 loops). `stop_chain.py` is **vendored** from the validation-gate project, which owns it;
 update it from there, not here.
 
+**bulletproof-core.** `secret_output_guard`, `credential_write_guard` and `self_kill_guard`
+are ported to [bulletproof-core](https://github.com/BulletproofSoftwareAI/bulletproof-core),
+the framework-agnostic policy library, and the plugin decides them with it: `plugin_guard.py`
+runs the core policy of the same name from `_vendor/bulletproof_core/`, a pinned subset
+(`_vendor/VENDORED.json` holds the source commit and each file's sha256;
+`tests/test_vendored_core.py` checks them). The launcher reads each vendored file once,
+checks it against its pin and runs it (its compiled code is cached in the package's own
+`__pycache__`, keyed by that pin); if a file is missing or differs, `_vendor/`
+is a symlink, or a path resolves outside it, the launcher runs the guard's own file as
+before and says so on stderr. On the core's golden corpus (the guards' recorded decisions)
+the output is the guard's, byte for byte, apart from two listed self-kill cases
+(malformed payloads: the guard exited 1, the core exits 0; both print nothing).
+Outside it the policies are stricter in places, never looser: each policy's module
+docstring under `_vendor/bulletproof_core/policies/` says where (for example, the
+credential policy also scans the text-editor tool's `file_text` and `new_str`, and the
+self-kill policy matches a `pkill` pattern by its literal text without running the regex,
+erring toward denying). The guard files stay as they are, so
+manual registrations and the hardened installers' pinned copies are unchanged. Update the
+vendored copy with `python3 scripts/update_vendored_core.py --core <bulletproof-core checkout>`,
+never by hand.
+
 The change-impact gate (ledger-backed review of risky changes) lives in
 [`change_impact/`](../change_impact/) with its own spec in `change_impact/docs/spec.md`.
 
