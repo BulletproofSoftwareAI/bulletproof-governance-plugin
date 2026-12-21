@@ -9,6 +9,17 @@ GOVERNANCE_HUMAN_GATE_MODE=audit to record it and allow instead). An exception i
 this hook fails OPEN and is logged: that is this hook's documented stance
 (docs/ADMINISTRATOR.md), because a bug here would otherwise stop every tool call. The
 approval gate is the fail-closed hook.
+
+BULLETPROOF-CORE. The policy engine step is decided by the vendored bulletproof-core
+policy ``policy_engine`` (guards/_vendor, loaded pinned by guards/plugin_guard.py): the
+tool tier, the manifest checks, the conductor tier, which audit rows to write and in what
+order, and how a human gate is answered. Everything else stays here, as before: the engine
+is built (its audit bus, then the tool tiers through the policy reader), the conductor
+state file is read, the manifest is resolved, the trust broker runs, every audit row and
+the pending-gate record are written through governance's audit bus, and the answer is
+printed in this hook's format. Its golden corpus replays this hook's recorded stdout,
+stderr, audit rows and side files with no difference. When the core cannot be loaded,
+governance/lib/policy_engine.py decides, as before, with a note on stderr.
 """
 
 import json
@@ -61,6 +72,70 @@ def _finish(output: dict, manifest, tool_name: str, action: str, reason: str = "
             print("governance: pre_tool_check verdict not audited within %.0fs (audit store "
                   "busy); answering anyway" % AUDIT_BUDGET_S, file=sys.stderr)
     print(json.dumps(output))
+
+
+def _core_policy_engine():
+    """The vendored core's policy_engine module, or None (with a note on stderr) when it
+    cannot be loaded; governance's own engine then decides."""
+    try:
+        import importlib.util
+        path = PLUGIN_ROOT / "guards" / "plugin_guard.py"
+        spec = importlib.util.spec_from_file_location("_governance_plugin_guard", str(path))
+        pg = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(pg)
+        return pg.load_core(["bulletproof_core.policies.policy_engine"])[0]
+    except BaseException as exc:  # noqa: BLE001 - a missing, broken or foreign core
+        print("governance pre_tool_check: the vendored bulletproof-core could not be loaded "
+              "(%s); governance's policy engine decides" % type(exc).__name__, file=sys.stderr)
+        return None
+
+
+def _read_conductor_state():
+    """load_conductor_tier's I/O half: the parsed conductor-state.json
+    (CONDUCTOR_STATE_PATH), or None when it is missing or cannot be read or parsed. The
+    core's conductor_tier_from_state is the other half."""
+    state_path = Path(os.environ.get("CONDUCTOR_STATE_PATH", "conductor-state.json"))
+    try:
+        if not state_path.exists():
+            return None
+        with open(state_path) as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
+def _core_answer(core, engine, manifest, tool_name, conductor_state):
+    """bulletproof-core's answer for this call; each audit step it makes is written
+    through governance's own audit bus as it is made, as the engine wrote it."""
+    from governance.lib.audit_bus import EventType
+    from governance.lib.policy_engine import _emit_human_gate
+
+    bus = engine.audit_bus
+
+    def record(step):
+        if step.call == core.EMIT_NOWAIT:
+            bus.emit_nowait(EventType(step.event_type), manifest,
+                            tool_name=tool_name, outcome=step.outcome)
+        elif step.call == core.EMIT:
+            kwargs = {"tool_name": tool_name, "outcome": step.outcome}
+            if step.detail is not None:
+                kwargs["detail"] = step.detail
+            bus.emit(EventType(step.event_type), manifest, **kwargs)
+        elif step.call == core.HUMAN_GATE:
+            _emit_human_gate(bus, manifest, tool_name, gate_reason=step.gate_reason,
+                             gate_kind=step.gate_kind, extra_detail=step.detail)
+        else:
+            raise ValueError("unknown audit step %r" % (step.call,))
+
+    # The decision and the answer are the core's PolicyEngine.answer() in two steps, so
+    # the gate variables are read where the engine's caller read them: after the
+    # decision, and only for a human gate.
+    decision = core.decide(manifest, tool_name, engine.tool_tiers,
+                           core.conductor_tier_from_state(conductor_state), record)
+    if decision.action != core.ACTION_HUMAN_GATE:
+        return core.answer(decision)
+    return core.answer(decision, os.environ.get("GOVERNANCE_HUMAN_GATE_MODE", ""),
+                       os.environ.get("GOVERNANCE_POLICY_DIR") is not None)
 
 
 def main():
@@ -163,8 +238,25 @@ def main():
                 }, manifest, tool_name, "trust_escalate", str(trust_decision.reason))
                 return
 
-        # Policy engine for all tools
+        # Policy engine for all tools. Governance builds the engine (its audit bus, then
+        # the tool tiers through its policy reader) and reads the conductor state file, in
+        # the engine's order; the vendored bulletproof-core decides, and governance writes
+        # each audit step it is handed and prints the answer.
         engine = get_policy_engine()
+        core = _core_policy_engine()
+        if core is not None:
+            conductor_state = _read_conductor_state()
+            answer = _core_answer(core, engine, manifest, tool_name, conductor_state)
+            if answer.verdict.decision.value == "allow":
+                _finish({}, manifest, tool_name, answer.action, answer.audit_reason)
+            else:
+                _finish({
+                    "decision": "block",
+                    "reason": answer.verdict.reason,
+                }, manifest, tool_name, answer.action, answer.audit_reason)
+            return
+
+        # The core could not be loaded: governance's own engine decides, as before.
         decision = engine.evaluate(
             manifest, tool_name, tool_input, load_conductor_tier())
 

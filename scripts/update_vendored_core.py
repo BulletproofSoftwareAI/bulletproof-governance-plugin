@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Refresh guards/_vendor/bulletproof_core from a bulletproof-core checkout.
 
-Three of the guards the plugin arms on install (self_kill_guard, secret_output_guard,
-credential_write_guard) decide through bulletproof-core's policies of the same names,
-vendored: the guards run on Claude Code's own python3 with nothing installed, so the
-plugin ships the core modules they need next to them instead of depending on pip. This
-copies exactly those modules (FILES) and the core's LICENSE into guards/_vendor/, and
+The guards and hooks ported to bulletproof-core decide through its policies, vendored:
+the four guards armed on install (destructive_action_guard, secret_output_guard,
+credential_write_guard, self_kill_guard), the opt-in session_collision_guard and
+install_gate_guard, the approval gate (hooks/approval_gate_hook.py, with the outbound
+surface it classifies with) and the policy engine step of hooks/pre_tool_check.py. They
+run on Claude Code's own python3 with nothing installed, so the plugin ships the core
+modules they need next to them instead of depending on pip. This copies exactly those
+modules (FILES) and the core's LICENSE into guards/_vendor/, and
 writes guards/_vendor/VENDORED.json with the source commit and each file's sha256.
 tests/test_vendored_core.py fails if a vendored file differs from that record, and
 guards/plugin_guard.py checks every file against it before running any (and runs the
@@ -35,7 +38,8 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VENDOR = os.path.join(REPO, "guards", "_vendor")
 RECORD = os.path.join(VENDOR, "VENDORED.json")
 SOURCE = "https://github.com/BulletproofSoftwareAI/bulletproof-core"
-# What the Claude Code hook entry and the three policies import, and nothing else.
+# What the Claude Code hook entry and the ported policies import, and nothing else
+# (measured: the bulletproof_core modules a hook call for each policy loads).
 FILES = (
     "bulletproof_core/__init__.py",
     "bulletproof_core/events.py",
@@ -45,6 +49,14 @@ FILES = (
     "bulletproof_core/policies/credential_write_guard.py",
     "bulletproof_core/policies/secret_output_guard.py",
     "bulletproof_core/policies/self_kill_guard.py",
+    "bulletproof_core/policies/destructive_action_guard.py",
+    "bulletproof_core/policies/session_collision_guard.py",
+    "bulletproof_core/policies/install_gate_guard.py",
+    "bulletproof_core/policies/install_gate_host.py",
+    "bulletproof_core/policies/approval_gate.py",
+    "bulletproof_core/policies/approval_gate_lib.py",
+    "bulletproof_core/policies/outbound_surface.py",
+    "bulletproof_core/policies/policy_engine.py",
     "bulletproof_core/adapters/__init__.py",
     "bulletproof_core/adapters/claude_code.py",
     "bulletproof_core/adapters/claude_code_hook.py",

@@ -21,6 +21,14 @@
 #   passes, exactly as the hook itself behaves when its library cannot be imported: a broken
 #   gate must not turn into a total tool outage, and must not turn into an open door either.
 #
+# EXIT 2 IS A BLOCK, PASSED ON AS ONE
+#   The hook decides with the vendored bulletproof-core. Where the core cannot write its
+#   answer on stdout, it blocks the call the other way Claude Code reads a PreToolUse hook:
+#   exit 2, with the reason on stderr. That is a decision, not a crash, so it is passed on
+#   as it is (stderr already reached Claude Code; nothing is printed on stdout). Re-deciding
+#   it by the tool's name would pass a blocked call whose name does not look outbound, such
+#   as a Write to the approval store.
+#
 # LIMITS, STATED PLAINLY
 #   /usr/local/bin and /opt/homebrew/bin are user-writable on many macOS hosts; they are only
 #   tried after /usr/bin/python3. Hook commands themselves live in user-editable settings
@@ -66,6 +74,9 @@ fi
 
 OUT="$(printf '%s' "$INPUT" | "$PY" -I "$HOOK")"
 RC=$?
+if [ "$RC" -eq 2 ]; then
+    exit 2
+fi
 if [ "$RC" -ne 0 ]; then
     _deny_if_outbound "The approval hook exited with status $RC before reaching a decision."
 fi

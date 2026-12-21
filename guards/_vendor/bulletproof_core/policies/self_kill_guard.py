@@ -71,7 +71,6 @@ and the agent is ``os.getpid()``.
 
 from __future__ import annotations
 
-import bisect
 import os
 import re
 import sys
@@ -125,6 +124,8 @@ def _reads_self(cmd: str) -> bool:
     tokens = [m.start() for m in _SELF_PID_TOKEN.finditer(cmd)]
     if not tokens:
         return False
+    import bisect   # here, not at the top: only a command with a substitution gets here
+
     closes = [m.start() for m in re.finditer(r'[)`]', cmd)]
     for m in re.finditer(r'\$\(|`', cmd):
         start = m.end()

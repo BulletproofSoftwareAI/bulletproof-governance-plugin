@@ -36,22 +36,29 @@ guards, root-owned; when it exists, yours is not read.
 
 The guard runs in this process (runpy), with the same argv[0], __file__ and interpreter as
 when it is run directly, so its own behaviour and failure posture are unchanged, apart
-from the PLUGIN_ARMED flag it is given. (The three guards below that bulletproof-core
-decides run as the core's hook entry instead; their own file is the fallback.)
+from the PLUGIN_ARMED flag it is given. (The four guards bulletproof-core decides run as
+the core's hook entry instead; their own file is the fallback.)
 
-BULLETPROOF-CORE. secret_output_guard, credential_write_guard and self_kill_guard are
-ported to bulletproof-core, whose policies of the same names decide here instead: the core
-is vendored under _vendor/bulletproof_core (_vendor/VENDORED.json pins the source commit
-and each file's sha256; scripts/update_vendored_core.py refreshes it), and its Claude
-Code hook entry runs in this process. Its golden corpus replays each guard's recorded
-decisions through the policy with zero unlisted differences (each policy's docstring says
-where it is stricter). Each vendored file is read once, checked against its pin, and
-executed from those bytes (never searched for on sys.path); _vendor/
-must not be a symlink and no file in it may resolve outside it (the compiled code is
-cached in __pycache__, keyed by the source's pin). When the core cannot be
-loaded that way, or the policy cannot be imported, the guard's own file runs, as before,
-with a note on stderr. The guards' own files stay: they are
-what the second-workstation installer copies, and what a guard falls back to.
+BULLETPROOF-CORE. All four guards are ported to bulletproof-core, whose policies of the
+same names decide here instead: the core is vendored under _vendor/bulletproof_core
+(_vendor/VENDORED.json pins the source commit and each file's sha256;
+scripts/update_vendored_core.py refreshes it), and its Claude Code hook entry runs in this
+process. Its golden corpus replays each guard's recorded decisions through the policy with
+zero unlisted differences (each policy's docstring says where it is stricter). Each
+vendored file is read once, checked against its pin, and executed from those bytes (never
+searched for on sys.path); _vendor/ must not be a symlink and no file in it may resolve
+outside it (the compiled code is cached in __pycache__, keyed by the source's pin). When
+the core cannot be loaded that way, or the policy cannot be imported, the guard's own file
+runs, as before, with a note on stderr. The guards' own files stay: they are what the
+second-workstation installer copies, and what a guard falls back to. For the
+destructive-action guard this launcher keeps two things the policy leaves to its host:
+the switch-file refusal below, and the guard's review record of an unattended child's
+memory deletion (_record_child_curation).
+
+The opt-in session_collision_guard and install_gate_guard, the approval gate
+(hooks/approval_gate_hook.py) and the policy engine step of hooks/pre_tool_check.py decide
+with the same vendored core, loaded through load_core() below; each keeps its own file as
+the fallback in the same way.
 """
 import importlib
 import importlib.util
@@ -72,6 +79,7 @@ GUARDS = (
 )
 # Decided by the vendored bulletproof-core policy of the same name (see BULLETPROOF-CORE).
 CORE_POLICIES = (
+    "destructive_action_guard",
     "secret_output_guard",
     "credential_write_guard",
     "self_kill_guard",
@@ -414,7 +422,7 @@ def _pinned_code(path, data, digest):
         except (OSError, ValueError, EOFError, TypeError):
             pass
     code = compile(data, path, "exec", dont_inherit=True)
-    if cache and not sys.dont_write_bytecode:
+    if cache and _may_write_cache():
         try:
             import tempfile   # only when writing: keeps the cached path's start-up short
             fd, tmp = tempfile.mkstemp(dir=cache_dir, suffix=".tmp")
@@ -430,29 +438,110 @@ def _pinned_code(path, data, digest):
     return code
 
 
-def load_core_hook(name):
-    """The vendored core's Claude Code hook module, with policy ``name`` imported, served
-    from the pinned bytes of _vendor/bulletproof_core only. Raises ImportError (or whatever
-    the import raised) when that is not possible; the caller then runs the guard's file."""
+# Apple's Python 3 (Command Line Tools and Xcode, CPython 3.9) writes bytecode only under
+# a per-user prefix it derives from $HOME (~/Library/Caches/com.apple.python). When the
+# environment is ignored (-I or -E, which every hook here runs with) or there is no HOME it
+# has no prefix, and it sets sys.dont_write_bytecode itself: an interpreter default, not a
+# request. These are the interpreters whose base prefix lies under:
+_APPLE_PYTHON_PREFIXES = ("/Library/Developer/CommandLineTools/", "/Applications/")
+
+
+def _apple_python():
+    try:
+        prefix = os.path.realpath(sys.base_prefix) + "/"
+    except Exception:  # noqa: BLE001
+        return False
+    return sys.platform == "darwin" and prefix.startswith(_APPLE_PYTHON_PREFIXES) and (
+        prefix.startswith(_APPLE_PYTHON_PREFIXES[0])
+        or "/Contents/Developer/Library/Frameworks/Python3.framework/" in prefix)
+
+
+def _may_write_cache():
+    """False when bytecode writing was switched off on purpose: -B, or PYTHONDONTWRITEBYTECODE
+    set to a non-empty value (read from os.environ, so it counts under -I too). True when
+    the flag is not set, and when it is only Apple's own default described above (Apple's
+    Python under -I or -E, or without HOME, with no pycache prefix). What cannot be told
+    apart: -B given together with -I or -E on Apple's Python, which looks exactly like that
+    default on 3.9 (no sys.orig_argv); no hook here passes -B."""
+    if os.environ.get("PYTHONDONTWRITEBYTECODE"):
+        return False
+    if not sys.dont_write_bytecode:
+        return True
+    return (getattr(sys, "pycache_prefix", None) is None
+            and (bool(sys.flags.ignore_environment) or not os.environ.get("HOME"))
+            and _apple_python())
+
+
+def load_core(modules):
+    """Import each module in ``modules`` (``bulletproof_core...`` names) from the pinned
+    bytes of _vendor/bulletproof_core only, and return them in the same order. The pinned
+    finder stays on sys.meta_path, so a module the core imports later (lazily) is served
+    the same way, and nothing else of that name can be. Raises ImportError (or whatever
+    the import raised) when that is not possible, leaving no bulletproof_core module and
+    no finder behind; the caller then runs its own file."""
     if any(m == "bulletproof_core" or m.startswith("bulletproof_core.") for m in sys.modules):
         raise ImportError("a bulletproof_core module was already loaded")
     finder = _PinnedCore(_read_pinned(_vendor_dir()))
     sys.meta_path.insert(0, finder)
     try:
-        hook = importlib.import_module("bulletproof_core.adapters.claude_code_hook")
-        importlib.import_module("bulletproof_core.policies." + name)
+        return [importlib.import_module(m) for m in modules]
     except BaseException:
         sys.meta_path.remove(finder)   # leave nothing behind for the fallback run
         for m in [m for m in sys.modules
                   if m == "bulletproof_core" or m.startswith("bulletproof_core.")]:
             del sys.modules[m]
         raise
-    return hook
 
 
-def run_core(name):
+def load_core_hook(name):
+    """The vendored core's Claude Code hook module, with policy ``name`` imported (see
+    load_core)."""
+    return load_core(["bulletproof_core.adapters.claude_code_hook",
+                      "bulletproof_core.policies." + name])[0]
+
+
+# The destructive-action guard's review record of a memory deletion made by the unattended
+# session-remember child (destructive_action_guard.py, record_child_curation): its carve-out
+# allows such a memory_forget and relies on this after-the-fact record. The core policy
+# decides the same and writes nothing; its curation_audit_record names exactly the calls the
+# guard records, and this writes the guard's record for them, to the guard's file.
+CURATION_CHILD_ENV = "CLAUDE_REMEMBER_CHILD"
+
+
+def _record_child_curation(policy, payload):
+    """Best effort, like the guard's: never raises, never changes the decision."""
+    try:
+        if not os.environ.get(CURATION_CHILD_ENV) or not isinstance(payload, dict):
+            return
+        tool = payload.get("tool_name") or ""
+        if tool in SHELL_TOOL_NAMES:
+            return
+        record = policy.curation_audit_record(tool, payload.get("tool_input") or {})
+        if record is None:
+            return
+        from datetime import datetime, timezone
+        from pathlib import Path
+        log = Path.home() / ".claude" / "state" / "memory-forget-review.jsonl"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        entry = {
+            "ts": datetime.now(timezone.utc).isoformat(),
+            "tool": record["tool"],
+            "memory_ids": record["memory_ids"],
+            "query": record["query"],
+            "session_id": (os.environ.get("CLAUDE_REMEMBER_PARENT_SESSION")
+                           or os.environ.get("CLAUDE_SESSION_ID")),
+        }
+        fd = os.open(str(log), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry) + "\n")
+    except Exception:  # noqa: BLE001 - an audit write must never block a tool call
+        pass
+
+
+def run_core(name, payload=None):
     """Decide with the vendored core policy ``name``; None when the core cannot be loaded
-    (the caller then runs the guard's own file)."""
+    (the caller then runs the guard's own file). ``payload`` is the parsed hook input when
+    the caller has read it (the destructive-action guard's)."""
     try:
         hook = load_core_hook(name)
     except BaseException as exc:  # noqa: BLE001 - a missing, broken or foreign core
@@ -462,6 +551,8 @@ def run_core(name):
     args = [name]
     if name == "secret_output_guard":
         args += ["--redactor", os.path.join(HERE, "redact-secrets.py")]
+    if name == SWITCH_PROTECTED_BY:
+        _record_child_curation(sys.modules["bulletproof_core.policies." + name], payload)
     try:
         hook.main(args)
     except BaseException as exc:  # noqa: BLE001 - the hook fails open on its own; so does this
@@ -469,11 +560,26 @@ def run_core(name):
     return 0
 
 
+def _replayable_stdin(raw):
+    """A text stdin that gives ``raw`` back, in the encoding and error mode of the one it
+    was read from, with the bytes underneath (``.buffer``): the core hook reads bytes, a
+    guard file reads text."""
+    enc = getattr(sys.stdin, "encoding", None) or "utf-8"
+    errors = getattr(sys.stdin, "errors", None) or "strict"
+    try:
+        data = raw.encode(enc, errors)
+    except (UnicodeError, LookupError):
+        enc, errors = "utf-8", "surrogateescape"
+        data = raw.encode(enc, errors)
+    return io.TextIOWrapper(io.BytesIO(data), encoding=enc, errors=errors)
+
+
 def main(argv):
     name = argv[1] if len(argv) > 1 else ""
     if name not in GUARDS:
         _note("unknown guard name %r (passing)" % name)
         return 0
+    payload = None
     if name == SWITCH_PROTECTED_BY:
         try:
             raw = sys.stdin.read()
@@ -489,14 +595,14 @@ def main(argv):
                 "permissionDecision": "deny",
                 "permissionDecisionReason": SWITCH_DENY_REASON}}))
             return 0
-        sys.stdin = io.StringIO(raw)  # the guard reads the same payload
+        sys.stdin = _replayable_stdin(raw)  # the core (or the guard) reads the same payload
     if not guard_enabled(name):
         try:
             sys.stdin.read()  # drain, so the writer never sees a broken pipe
         except Exception:
             pass
         return 0
-    if name in CORE_POLICIES and run_core(name) is not None:
+    if name in CORE_POLICIES and run_core(name, payload) is not None:
         return 0
     path = os.path.join(HERE, name + ".py")
     if not os.path.isfile(path):

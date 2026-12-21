@@ -39,7 +39,6 @@ from __future__ import annotations
 
 import os
 import re
-import shlex
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
@@ -47,8 +46,14 @@ if TYPE_CHECKING:
 
 from ..events import EventKind, ToolCategory
 from ..verdict import ALLOW, Decision, Verdict
+from .base import LazyPattern
 
 __all__ = ["POLICY", "SecretOutputGuard", "all_emitting_segments_safe", "wrap"]
+
+# Start-up: every public pattern and list is compiled at import. A private pattern only
+# some commands reach (the segment split, a long piece's head and tail) is a LazyPattern,
+# compiled by the first command that needs it, and shlex is imported only by a command
+# that is rewritten or refused.
 
 # Transparent redaction: the command, its stdout and stderr through the redactor, and the
 # command's own exit code kept. Every piece is chosen for the shells Claude Code's Bash tool
@@ -86,6 +91,8 @@ WRAP_TEMPLATE = ('{ eval %s\n} 2>&1 | %s -I %s ; '
 
 def wrap(cmd, python, redactor):
     """The command as it runs: output through the redactor, the exit code kept."""
+    import shlex   # here, not at the top: only a command that is rewritten gets here
+
     return WRAP_TEMPLATE % (shlex.quote(cmd), shlex.quote(python), shlex.quote(redactor))
 
 # A secrets mount: the folder /secrets itself or anything under it, at the start of a path
@@ -116,8 +123,8 @@ class _PerChunk:
     def __init__(self, head: str, tail: str) -> None:
         self.pattern = head + r"[^|;]*" + tail
         self._full = re.compile(self.pattern)
-        self._head = re.compile(head)
-        self._tail = re.compile(tail)
+        self._head = LazyPattern(head)   # only a piece over EXACT_LIMIT needs these
+        self._tail = LazyPattern(tail)
 
     def search(self, text: str) -> bool:
         for piece in self._SPLIT.split(text):
@@ -284,8 +291,8 @@ NEVER use grep -A/-B/-C near secret material: context lines pull in adjacent sec
 
 # `;`, `&&`, `||`, `&` and newlines separate independent commands; a pipe does not (the
 # last stage decides what a pipeline prints, so `cat .env | wc -l` is one segment).
-_SEGMENT_SPLIT = re.compile(r"\|\||&&|[;\n]|(?<![&|>])&(?![&>])")
-_TRAILING_COMMENT = re.compile(r"(?:^|\s)#.*$")
+_SEGMENT_SPLIT = LazyPattern(r"\|\||&&|[;\n]|(?<![&|>])&(?![&>])")
+_TRAILING_COMMENT = LazyPattern(r"(?:^|\s)#.*$")
 
 
 def all_emitting_segments_safe(cmd: str) -> bool:
@@ -360,6 +367,8 @@ class SecretOutputGuard:
         # Cannot be wrapped safely (background, nohup): deny with instructions. This needs
         # no interpreter, so it is decided before the interpreter check.
         if any(p.search(cmd) for p in UNSAFE_TO_WRAP):
+            import shlex   # here, not at the top: only a refused command gets here
+
             return self._deny(DENY_TEMPLATE.format(
                 pattern=hit.pattern[:90],
                 python=shlex.quote(python) if python else "python3",

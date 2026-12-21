@@ -37,6 +37,13 @@ Configuration (environment):
 
 Output contract (PreToolUse): a deny decision when enforcing and a collision is found;
 otherwise no output (the normal permission flow is left untouched).
+
+BULLETPROOF-CORE. Run as a hook, this file hands the call to the vendored bulletproof-core
+policy of the same name (guards/_vendor, loaded pinned by guards/plugin_guard.py), which
+makes the same detections, writes the same state files and prints the same answers (its
+golden corpus replays this guard's recorded calls with no difference). main() below is
+the fallback: it runs, as before, when the core cannot be loaded (with a note on stderr),
+for --report, and for any input that is not a PreToolUse or PostToolUse payload.
 """
 import json
 import os
@@ -282,5 +289,59 @@ def main():
     return 0
 
 
+def _plugin_guard():
+    """guards/plugin_guard.py from this file's own directory (never from sys.path)."""
+    import importlib.util  # noqa: PLC0415
+    path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "plugin_guard.py")
+    spec = importlib.util.spec_from_file_location("_governance_plugin_guard", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _stdin_from(raw):
+    """A text stdin that gives ``raw`` back, as the one it was read from would have."""
+    import io  # noqa: PLC0415
+    enc = getattr(sys.stdin, "encoding", None) or "utf-8"
+    return io.TextIOWrapper(io.BytesIO(raw), encoding=enc,
+                            errors=getattr(sys.stdin, "errors", None) or "strict")
+
+
+def decide_with_core():
+    """Run the vendored bulletproof-core policy on this hook call: its exit code, or None
+    when main() is to run instead (stdin is then put back as it was). The core hook takes
+    the event from its argument, this guard from the payload, so the payload's
+    hook_event_name is passed on; any other input is left to main()."""
+    try:
+        raw = sys.stdin.buffer.read()
+    except Exception:  # noqa: BLE001 - main() reads (and fails open) as before
+        return None
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+        event = payload.get("hook_event_name") if isinstance(payload, dict) else None
+    except Exception:  # noqa: BLE001
+        event = None
+    if event not in ("PreToolUse", "PostToolUse"):
+        sys.stdin = _stdin_from(raw)
+        return None
+    try:
+        hook = _plugin_guard().load_core_hook("session_collision_guard")
+    except BaseException as exc:  # noqa: BLE001 - a missing, broken or foreign core
+        try:
+            sys.stderr.write("governance session_collision_guard: the vendored bulletproof-core "
+                             "could not be loaded (%s); running this file's own check\n"
+                             % type(exc).__name__)
+        except Exception:  # noqa: BLE001
+            pass
+        sys.stdin = _stdin_from(raw)
+        return None
+    sys.stdin = _stdin_from(raw)
+    try:
+        return hook.main(["session_collision_guard", "--hook-event", event])
+    except BaseException:  # noqa: BLE001 - fail open, deliberately: see the module docstring
+        return 0
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    code = None if "--report" in sys.argv else decide_with_core()
+    sys.exit(main() if code is None else code)

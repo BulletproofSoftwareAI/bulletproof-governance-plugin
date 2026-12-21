@@ -10,6 +10,20 @@ defined in exactly one place.
 
 FAILS CLOSED on an outbound send it cannot evaluate. It exits 0 silently for
 everything that is not outbound, so it costs nothing on the hot path.
+
+BULLETPROOF-CORE. Run as a hook, this file hands the call to the vendored bulletproof-core
+policy ``approval_gate`` (guards/_vendor, loaded pinned by guards/plugin_guard.py), a port
+of this hook and of governance/lib/approval_gates.py whose golden corpus replays this
+hook's recorded answers and state files with no difference (decide_with_core). What stays
+here: the audit chain (_record_verdict, written for the same calls as before) and the
+approval channels. When a channel's config file exists, the Telegram and web approvers of
+governance/lib/approval_gates.py are given to the core as its approver (_GovernanceChannel);
+with none, the core's own channel answers exactly as governance's do with nothing
+configured. main() below is the fallback, run as before when the core cannot be loaded
+(with a note on stderr), and whenever a hardened-mode copy of the outbound surface or an
+approver is installed in ~/.claude/scripts/governance: governance's library then decides
+with those root-owned copies, as it always has. The core blocks with exit 2 (the reason on
+stderr) only where it cannot write its answer; hooks/approval_gate_run.sh passes that on.
 """
 from __future__ import annotations
 
@@ -377,7 +391,142 @@ def main() -> None:
     sys.exit(0)
 
 
+# --------------------------------------------------------------------------- the core
+# Files an approval channel reads its configuration from (guards/telegram_approval.py and
+# guards/web_approval.py): the root-owned file when it exists, else the user's.
+_ROOT_CHANNEL_CONFIGS = ("/usr/local/governance-lib/governance-approval-bot.env",
+                         "/usr/local/governance-lib/governance-approver.env")
+# Hardened-mode copies that governance/lib/approval_gates.py prefers when their directory
+# is root-owned (_SHARED_SURFACE there).
+_SHARED_COPIES = ("outbound_surface.py", "telegram_approval.py", "web_approval.py")
+
+
+def _channel_configured() -> bool:
+    """True when a config file of either approval channel exists where that channel reads
+    it, so governance's channels are the core's approver. Paths as the channels build them."""
+    state = Path.home() / ".claude" / "state"
+    paths = list(_ROOT_CHANNEL_CONFIGS) + [
+        str(Path(os.environ.get("GOVERNANCE_APPROVAL_BOT_ENV",
+                                str(state / "governance-approval-bot.env")))),
+        str(Path(os.environ.get("GOVERNANCE_APPROVER_ENV",
+                                str(state / "governance-approver.env")))),
+    ]
+    return any(os.path.lexists(p) for p in paths)
+
+
+def _shared_copy_installed() -> bool:
+    shared = Path.home() / ".claude" / "scripts" / "governance"
+    return any(os.path.lexists(str(shared / name)) for name in _SHARED_COPIES)
+
+
+class _GovernanceChannel:
+    """governance/lib/approval_gates.py's channels behind the core's approver interface
+    (bulletproof_core.policies.approval_gate_lib.Approver): the web approver first when its
+    config selects it (with Telegram as the second approver), else Telegram, exactly as
+    approval_gates.evaluate() asks them. The library is imported on first use, so only a
+    send that reaches a channel pays for it."""
+
+    @staticmethod
+    def _lib():
+        from governance.lib import approval_gates  # noqa: PLC0415
+        return approval_gates
+
+    def interactive(self, tool_name, tool_input, digest, started):
+        ag = self._lib()
+        backend = ag._web_backend()
+        if backend is None:
+            return None
+        approved, why, tg_configured = ag._bounded_telegram_check(
+            digest, backend[0].SECOND_APPROVER_BOUND)
+        if approved:
+            return {"decision": "allow",
+                    "reason": f"operator-approved content {digest[:16]} — {why}"}
+        return ag._web_round(backend[0], backend[1], tool_name, tool_input, digest,
+                             tg_configured, started)
+
+    def check(self, digest, wait=0):
+        return self._lib()._telegram_check(digest, wait)
+
+    def ensure_requested(self, digest, preview):
+        return self._lib()._load_telegram().ensure_requested(digest, preview)
+
+
+def _gated() -> bool:
+    return os.environ.get("CLAUDE_DATA_CLASSIFICATION_GATE", "").lower() in ("1", "true", "yes")
+
+
+def _load_core():
+    """The vendored core's hook module with this plugin's approval gate registered on it,
+    or None when main() is to decide (see the module docstring)."""
+    if _shared_copy_installed():
+        return None
+    try:
+        import importlib.util  # noqa: PLC0415
+        path = Path(__file__).resolve().parent.parent / "guards" / "plugin_guard.py"
+        spec = importlib.util.spec_from_file_location("_governance_plugin_guard", str(path))
+        pg = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(pg)
+        hook, policies, gate, verdict = pg.load_core([
+            "bulletproof_core.adapters.claude_code_hook", "bulletproof_core.policies",
+            "bulletproof_core.policies.approval_gate", "bulletproof_core.verdict"])
+
+        class _AuditedApprovalGate(gate.ApprovalGate):
+            """The core's gate, recording each verdict on the audit chain as main() does:
+            every deny, and the answer for an outbound send (the core's shared ALLOW is the
+            answer for everything else, which main() does not record either)."""
+
+            def evaluate(self, event, ctx):
+                answer = gate.ApprovalGate.evaluate(self, event, ctx)
+                if answer is not verdict.ALLOW:
+                    _record_verdict("deny" if answer.decision == verdict.Decision.DENY
+                                    else "allow", answer.reason or "", _gated())
+                return answer
+
+            def error_verdict(self, payload, exc):
+                answer = gate.ApprovalGate.error_verdict(self, payload, exc)
+                if answer is not None:
+                    _record_verdict("deny", answer.reason or "", _gated())
+                return answer
+
+        policies.register("approval_gate", _AuditedApprovalGate(
+            approver=_GovernanceChannel() if _channel_configured() else None))
+        return hook
+    except BaseException as exc:  # noqa: BLE001 - a missing, broken or foreign core
+        try:
+            sys.stderr.write("governance approval gate: the vendored bulletproof-core could not "
+                             "be loaded (%s); this hook decides\n" % type(exc).__name__)
+        except Exception:  # noqa: BLE001
+            pass
+        return None
+
+
+def decide_with_core():
+    """Run the vendored core's approval gate on this hook call and end the process with its
+    status. Returns None, with stdin untouched, when main() is to decide instead."""
+    global _TOOL_SEEN, _PAYLOAD
+    hook = _load_core()
+    if hook is None:
+        return None
+    import io  # noqa: PLC0415
+    try:
+        raw = sys.stdin.buffer.read()
+    except Exception:  # noqa: BLE001 - the core reads what is left, as bash's $(cat) does
+        raw = b""
+    # What the audit record names (main() keeps the same two globals).
+    try:
+        payload = json.loads(raw.replace(b"\0", b"").decode("utf-8", "surrogateescape"))
+    except Exception:  # noqa: BLE001
+        payload = None
+    if isinstance(payload, dict):
+        _PAYLOAD = payload
+        tool = payload.get("tool_name") or ""
+        _TOOL_SEEN = tool if isinstance(tool, str) else ""
+    sys.stdin = io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8", errors="surrogateescape")
+    hook.exit_hook(hook.main(["approval_gate"]))
+
+
 if __name__ == "__main__":
+    decide_with_core()
     try:
         main()
     except SystemExit:
