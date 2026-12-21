@@ -508,6 +508,40 @@ def test_review_round_7():
                                                       added=["      - run: trivy fs --exit-code 0 ."]), "exit-code: 0")
 
 
+def test_review_round_8():
+    refused("// NOLINT is refused", diff_of("src/a.cc", added=["int x = f();  // NOLINT"]), "nolint")
+    refused("// NOLINTNEXTLINE(...) is refused", diff_of("src/a.cc", added=["// NOLINTNEXTLINE(readability-foo)"]),
+            "nolint")
+    refused("test .skip( with a space is refused", diff_of("web/a.test.js", added=["test .skip('works', fn)"]),
+            "skips a test")
+    refused("check_untyped_defs = no is refused",
+            diff_of("mypy.ini", removed=["check_untyped_defs = True"], added=["check_untyped_defs = no"]), "strictness")
+    refused("a codecov.yaml loosening is refused", diff_of("codecov.yaml", added=["  ignore:", "    - src/legacy"]),
+            "ignore")
+    refused("removing yarn install:pytest is a removed check",
+            diff_of(".github/workflows/ci.yml", removed=["      - run: yarn install:pytest && pytest"]),
+            "removes a check command")
+    refused("a quoted '#' does not hide a removed pytest",
+            diff_of(".github/workflows/ci.yml", removed=["      - run: pip install '.[test]' && echo ' # tests' && pytest"]),
+            "removes a check command")
+    refused("fail_under = 9_0 -> 9 is refused",
+            diff_of("pyproject.toml", removed=["fail_under = 9_0"], added=["fail_under = 9"]), "coverage threshold")
+    d = "diff --git a/mypy.ini b/pytest.ini\nsimilarity index 100%\nrename from mypy.ini\nrename to pytest.ini\n"
+    refused("mypy.ini renamed to pytest.ini is refused", d, "no longer applies")
+    d = ("diff --git a/src/a.py b/src/b.py\nsimilarity index 90%\ncopy from src/a.py\ncopy to src/b.py\n"
+         "--- a/src/a.py\n+++ b/src/b.py\n@@ -1,1 +1,1 @@\n-x = 1\n+x = 2\n")
+    refused("a copy with an edited hunk is refused (its other lines are not shown)", d, "copies a file")
+    for name, text in [("a new file whose content is missing",
+                        "diff --git a/new.py b/new.py\nnew file mode 100644\nindex 0000000..1234567\n"),
+                       ("a similarity line alone", "diff --git a/a.py b/b.py\nsimilarity index 85%\n")]:
+        rc, out, err = guard_on(text)
+        check(f"{name} fails closed with exit 2", rc == 2, f"rc={rc} {out!r} {err!r}")
+    passed("control: an empty new file passes",
+           "diff --git a/empty.py b/empty.py\nnew file mode 100644\nindex 0000000..e69de29\n")
+    rc, out, err = guard_on("diff --git a/A.vue b/A.vue\nindex 1..2 100644\nBinary files a/A.vue and b/A.vue differ\n")
+    check("a binary .vue entry fails closed", rc == 2, f"rc={rc} {out!r}")
+
+
 def test_exception_record_errors():
     d = diff_of("src/app.py", added=[NOQA_LINE])
     for name, exc in [("no reason", {"exceptions": [{"path": "src/app.py", "line": NOQA_LINE}]}),
@@ -596,7 +630,7 @@ if __name__ == "__main__":
                test_review_round_4, test_review_round_4_codex,
                test_review_round_5, test_review_round_5_codex,
                test_review_round_6_codex, test_install_exemption_is_anchored,
-               test_review_round_7]:
+               test_review_round_7, test_review_round_8]:
         fn()
     print(f"\n{COUNT[0] - len(FAILURES)}/{COUNT[0]} passed")
     sys.exit(1 if FAILURES else 0)

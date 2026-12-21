@@ -116,7 +116,7 @@ SUPPRESSION_MARKERS = [
     ("gitleaks:allow", re.compile(r"gitleaks:allow\b")),
     ("pragma: allowlist secret", re.compile(r"pragma:\s*allowlist\s+secret\b")),
     ("NOSONAR", re.compile(r"(?:#|//|/\*)\s*NOSONAR\b")),
-    ("nolint", re.compile(r"//\s*nolint\b")),
+    ("nolint", re.compile(r"(?://|/\*)\s*nolint(?:nextline|begin)?\b", re.I)),
     ("rubocop:disable", re.compile(r"#\s*rubocop:\s*(?:disable|todo)\b")),
     ("shellcheck disable", re.compile(r"#\s*shellcheck\s+disable\b")),
     ("hadolint ignore", re.compile(r"#\s*hadolint\s+ignore\b")),
@@ -129,7 +129,7 @@ SKIP_MARKERS = [
     ("unittest.skip", re.compile(r"\bunittest\.(?:skip(?:If|Unless)?|expectedFailure)\b|@expectedFailure\b")),
     ("skipTest()", re.compile(r"\.skipTest\s*\(")),
     ("raise SkipTest", re.compile(r"\braise\s+(?:unittest\.)?SkipTest\b")),
-    ("it/test/describe.skip()", re.compile(r"\b(?:it|test|describe|context|suite)\.(?:skip|only|skipIf|runIf|todo)\b")),
+    ("it/test/describe.skip()", re.compile(r"\b(?:it|test|describe|context|suite)\s*\.\s*(?:skip|only|skipIf|runIf|todo)\b")),
     ("xit/xtest/xdescribe()", re.compile(r"\bx(?:it|test|describe)\s*\(|^\s*f(?:it|describe)\s*\(|\btest\.fixme\b")),
     ("t.Skip()", re.compile(r"\b[tb]\.Skip(?:f|Now)?\s*\(")),
     ("@Disabled", re.compile(r"@Disabled\b")),
@@ -142,7 +142,8 @@ CONFIG_NAMES = {
     "mypy.ini", ".mypy.ini", "ruff.toml", ".ruff.toml", ".coveragerc", ".eslintrc", "tsconfig.json",
     ".golangci.yml", ".golangci.yaml", ".rubocop.yml", ".pre-commit-config.yaml", ".gitlab-ci.yml",
     ".gitleaks.toml", ".bandit", "Jenkinsfile", "azure-pipelines.yml", ".travis.yml",
-    "Makefile", "codecov.yml", ".codecov.yml", "sonar-project.properties", "noxfile.py",
+    "Makefile", "codecov.yml", ".codecov.yml", "codecov.yaml", ".codecov.yaml", ".rubocop_todo.yml",
+    ".golangci.toml", ".golangci.json", "sonar-project.properties", "noxfile.py",
 }
 CONFIG_PATTERNS = [
     re.compile(r"\.eslintrc\.(?:json|js|cjs|mjs|yml|yaml)$"),
@@ -170,7 +171,7 @@ LOOSEN_ADDED = [
     ("deselects tests", re.compile(r"--deselect\b|\s-[km]\s+[\"']?not\b")),
     ("turns strictness off", re.compile(
         r"[\"']?(?:strict\w*|noImplicit\w*|noUnused\w*|disallow_\w+|warn_\w+|check_untyped_defs)[\"']?\s*[:=]\s*"
-        r"false\b", re.I)),
+        r"(?:false|no|off|0)\b", re.I)),
     ("skips library checks", re.compile(r"[\"']?skipLibCheck[\"']?\s*[:=]\s*true\b", re.I)),
 ]
 # Words that look like a loosening but are not one; removed from a line before it is matched.
@@ -274,7 +275,8 @@ def _side_path(raw: str, prefix: str) -> Optional[str]:
 
 CODE_SUFFIXES = {".py", ".pyi", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".go", ".rb", ".java", ".kt", ".rs",
                  ".sh", ".bash", ".c", ".cc", ".cpp", ".h", ".hpp", ".cs", ".php", ".swift", ".scala", ".toml",
-                 ".yml", ".yaml", ".json", ".cfg", ".ini"}
+                 ".yml", ".yaml", ".json", ".cfg", ".ini", ".vue", ".svelte", ".html", ".htm", ".erb",
+                 ".m", ".mm", ".dart", ".lua", ".pl", ".r", ".ex", ".exs", ".clj", ".groovy", ".gradle", ".properties"}
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
@@ -292,7 +294,8 @@ def parse_diff(text: str) -> tuple[list[Section], list[Line]]:
     lines: list[Line] = []
     copies: list[str] = []
     cur = {"old": None, "new": None, "renamed": False, "deleted": False, "rename_from": None, "rename_to": None,
-           "plus_seen": False, "minus_header": False, "hunks": 0, "meta": False, "copied_to": None}
+           "plus_seen": False, "minus_header": False, "hunks": 0, "meta": False, "copied_to": None,
+           "new_blob": False, "similarity": False}
     open_section = False
     old_no = new_no = old_left = new_left = 0
     hunk_id = -1
@@ -303,12 +306,16 @@ def parse_diff(text: str) -> tuple[list[Section], list[Line]]:
         if open_section and cur["minus_header"] and not cur["plus_seen"]:
             raise GuardError(f"the diff is truncated: {_safe(cur['old'] or '/dev/null')} has a --- header and no "
                              f"+++ header")
+        if open_section and not cur["minus_header"] and cur["new_blob"]:
+            raise GuardError(f"the diff is truncated: {_safe(cur['rename_to'] or '?')} names content it does not show")
+        if open_section and not cur["minus_header"] and cur["similarity"] and not (cur["renamed"] or cur["copied_to"]):
+            raise GuardError("the diff is truncated: a similarity line with no rename or copy after it")
         if open_section and not cur["minus_header"] and not cur["meta"]:
             raise GuardError("the diff is truncated: a `diff --git` line with nothing after it")
         if open_section and cur["plus_seen"] and cur["hunks"] == 0:
             raise GuardError(f"the diff is truncated: {_safe(cur['new'] or cur['old'] or '?')} has file headers and "
                              f"no hunk")
-        if open_section and cur["copied_to"] and cur["hunks"] == 0 and not _is_doc(cur["copied_to"]):
+        if open_section and cur["copied_to"] and not _is_doc(cur["copied_to"]):
             copies.append(cur["copied_to"])
         if open_section:
             old = cur["old"] if cur["old"] is not None or not cur["rename_from"] else cur["rename_from"]
@@ -321,7 +328,8 @@ def parse_diff(text: str) -> tuple[list[Section], list[Line]]:
         nonlocal open_section
         close()
         cur.update(old=None, new=None, renamed=False, deleted=False, rename_from=None, rename_to=None,
-                   plus_seen=False, minus_header=False, hunks=0, meta=False, copied_to=None)
+                   plus_seen=False, minus_header=False, hunks=0, meta=False, copied_to=None, new_blob=False,
+                   similarity=False)
         open_section = True
 
     raw_lines = text.split("\n")
@@ -362,6 +370,9 @@ def parse_diff(text: str) -> tuple[list[Section], list[Line]]:
                                             "similarity index ", "dissimilarity index ", "rename from ",
                                             "rename to ", "copy from ", "copy to ")):
             cur["meta"] = True
+            cur["similarity"] = cur["similarity"] or raw.startswith(("similarity index ", "dissimilarity index "))
+        if open_section and re.match(r"index 0+\.\.(?!0+\b|e69de29|473a0f4c)[0-9a-f]+", raw):
+            cur["new_blob"] = True  # a new file with content (not the empty blob): its hunk must follow
         if raw.startswith("diff --git ") or (raw.startswith("--- ") and not open_section):
             recognised = True
             start()
@@ -464,7 +475,7 @@ def _comment_free(text: str) -> str:
 
 
 _INSTALL_SEGMENT = re.compile(r"\s*(?:-\s*)?(?:run:\s*)?(?:sudo\s+)?(?:python3?\s+-m\s+)?"
-                              r"(?:pip3?|uv\s+pip|npm|pnpm|yarn|apt(?:-get)?|brew|gem|go)\s+(?:install|add|i)\b"
+                              r"(?:pip3?|uv\s+pip|npm|pnpm|yarn|apt(?:-get)?|brew|gem|go)\s+(?:install|add|i)(?=\s|$)"
                               r"[^&|;`$()]*")
 
 
@@ -480,8 +491,8 @@ def _numbers(text: str, key: str) -> list[Optional[float]]:
     10`); None for an occurrence with no number."""
     out: list[Optional[float]] = []
     for m in re.finditer(re.escape(key), text, re.I):
-        n = re.match(r"""["']?\s*[:=\s]\s*["']?(-?\d+(?:\.\d+)?)""", text[m.end():])
-        out.append(float(n.group(1)) if n else None)
+        n = re.match(r"""["']?\s*[:=\s]\s*["']?(-?\d+(?:\.\d+)?)(?![\d_.eExXoObB])""", text[m.end():])
+        out.append(float(n.group(1)) if n else None)  # `9_0`, `1e2`, `0x5A` are not read, so prove nothing
     return out
 
 
@@ -583,7 +594,9 @@ def classify(sections: list[Section], lines: Iterable[Line], exceptions_path: st
                                     "(its lines are not shown)", f"(file renamed from {s.old_path})"))
         elif s.renamed and _is_config(s.old_path) and (
                 not _is_config(s.new_path) or _gh_workflow(s.old_path) != _gh_workflow(s.new_path)
-                or _is_workflow(s.old_path) and not _is_workflow(s.new_path)):
+                or _is_workflow(s.old_path) and not _is_workflow(s.new_path)
+                or (PurePosixPath(s.old_path).name != PurePosixPath(s.new_path or "").name
+                    and not _gh_workflow(s.old_path))):  # mypy.ini -> pytest.ini: the tool no longer finds it
             findings.append(Finding(s.old_path, 0, "loosened config", "moves a check config file where it no "
                                     "longer applies", f"(file renamed to {s.new_path})"))
 
@@ -675,8 +688,9 @@ def classify(sections: list[Section], lines: Iterable[Line], exceptions_path: st
                     break
                 if hit:
                     break
-            if hit is None and _is_ci(path) and not re.match(r"\s*-?\s*name:", body) and not _install_only(body):
-                tools = {re.sub(r"\s+", " ", m.group(1).lower()) for m in CHECK_COMMAND.finditer(body)}
+            whole = ln.text
+            if hit is None and _is_ci(path) and not re.match(r"\s*-?\s*name:", whole) and not _install_only(whole):
+                tools = {re.sub(r"\s+", " ", m.group(1).lower()) for m in CHECK_COMMAND.finditer(whole)}
                 if tools - readded_tools.get(ln.section, set()):
                     hit = "removes a check command from CI"
             if hit:
@@ -843,7 +857,13 @@ def run(args: argparse.Namespace) -> int:
         new_entries = []
 
     sections, lines = parse_diff(text)
-    findings = classify(sections, lines, EXCEPTIONS_FILE)
+    record_path = EXCEPTIONS_FILE
+    if args.exceptions:
+        try:
+            record_path = os.path.relpath(os.path.abspath(args.exceptions), os.path.abspath(args.repo or "."))
+        except ValueError:
+            record_path = EXCEPTIONS_FILE
+    findings = classify(sections, lines, PurePosixPath(record_path).as_posix())
     findings += [Finding(c, 0, "suppression", "copies a file whose lines the diff does not show (git diff -C)",
                          "(file copied)") for c in PARSED_COPIES]
     refused, allowed = split_allowed(findings, exceptions)
