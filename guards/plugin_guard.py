@@ -421,8 +421,7 @@ def _pinned_code(path, data, digest):
             try:
                 with os.fdopen(fd, "wb") as fh:
                     fh.write(key + marshal.dumps(code))
-                os.chmod(tmp, 0o644)
-                os.replace(tmp, cache)
+                os.replace(tmp, cache)   # stays 0600: only the owner ever reads it
             except BaseException:
                 os.unlink(tmp)
                 raise

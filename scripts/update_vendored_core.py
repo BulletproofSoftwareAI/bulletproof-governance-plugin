@@ -186,7 +186,10 @@ def vendor(args):
 
 
 def install(contents, record, target, commit):
-    stage = tempfile.mkdtemp(prefix=".bulletproof_core.", dir=VENDOR)
+    # Created with the default mode under the umask (as git would check the files out), not
+    # mkdtemp's 0700, so other users of a shared install can read the core.
+    stage = os.path.join(VENDOR, ".bulletproof_core.%s" % os.urandom(8).hex())
+    os.mkdir(stage)
     tmp_record = None
     try:
         for rel, data in sorted(contents.items()):
@@ -194,14 +197,11 @@ def install(contents, record, target, commit):
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             with open(dst, "wb") as fh:
                 fh.write(data)
-            os.chmod(dst, 0o644)
-        for current, dirs, _ in os.walk(stage):
-            os.chmod(current, 0o755)   # mkdtemp made the stage 0700; others read the core
-        fd, tmp_record = tempfile.mkstemp(prefix=".VENDORED.", suffix=".json", dir=VENDOR)
+        tmp_record = os.path.join(VENDOR, ".VENDORED.%s.json" % os.urandom(8).hex())
+        fd = os.open(tmp_record, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(record, fh, indent=2, sort_keys=True)
             fh.write("\n")
-        os.chmod(tmp_record, 0o644)
         # Everything is written; only renames remain, so the package and its pins change
         # together.
         old = None
