@@ -326,6 +326,74 @@ def test_review_round_2_codex():
     passed("skipLibCheck false passes", diff_of("tsconfig.json", added=['"skipLibCheck": false,']))
 
 
+def test_review_round_3():
+    d = ("diff --git a/pyproject.toml b/pyproject.toml\n--- a/pyproject.toml\n+++ b/pyproject.toml\n"
+         "@@ -1,2 +1,3 @@\n [tool.ruff.lint.per-file-ignores]\n \"a.py\" = [\"F401\"]\n+\"tests/*\" = [\"S101\"]\n")
+    refused("an entry under a per-file-ignores table is refused", d, "adds an entry to `tool.ruff.lint.per-file-ignores`")
+    d = ("diff --git a/.flake8 b/.flake8\n--- a/.flake8\n+++ b/.flake8\n"
+         "@@ -1,3 +1,4 @@\n [flake8]\n per-file-ignores =\n     src/a.py: E501\n+    src/b.py: E501\n")
+    refused("an indented per-file-ignores continuation is refused", d, "adds an entry to `per-file-ignores`")
+    d = ("diff --git a/.coveragerc b/.coveragerc\n--- a/.coveragerc\n+++ b/.coveragerc\n"
+         "@@ -1,3 +1,4 @@\n [report]\n exclude_lines =\n     pragma: no cover\n+    if TYPE_CHECKING:\n")
+    refused("a coverage exclude_lines continuation is refused", d, "adds an entry to `exclude_lines`")
+    d = ("diff --git a/pyproject.toml b/pyproject.toml\n--- a/pyproject.toml\n+++ b/pyproject.toml\n"
+         "@@ -1,3 +1,4 @@\n [tool.ruff.lint]\n select = [\"E\"]\n line-length = 100\n+target-version = \"py312\"\n")
+    passed("a new key under an ordinary table passes", d)
+    d = ("diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml\ndeleted file mode 100644\n"
+         "--- a/.github/workflows/ci.yml\n+++ /dev/null\n@@ -1,3 +0,0 @@\n-jobs:\n-  - run: pytest\n-  - run: ruff check .\n")
+    rc, out, _ = guard_on(d)
+    check("a deleted workflow is one finding", rc == 1 and "1 finding(s)" in out, out)
+    passed("a deleted workflow with one exception record passes", d, {"exceptions": [
+        {"path": ".github/workflows/ci.yml", "line": "(file deleted)", "reason": "replaced by ci2.yml in this PR"}]})
+    d = ("diff --git a/notes.txt b/src/app.py\nsimilarity index 100%\nrename from notes.txt\nrename to src/app.py\n")
+    refused("a document renamed into code is refused", d, "renames a document")
+    refused("removed pre-commit step is refused", diff_of(".github/workflows/ci.yml",
+                                                          removed=["      - run: pre-commit run --all-files"]),
+            "removes a check command")
+    refused("fail_ci_if_error: false is refused", diff_of(".github/workflows/ci.yml",
+                                                          added=["          fail_ci_if_error: false"]), "fail_ci_if_error")
+    refused("pytest --deselect in CI is refused", diff_of(".github/workflows/ci.yml",
+                                                          added=["      - run: pytest --deselect tests/test_a.py::t"]),
+            "deselects tests")
+
+
+def test_review_round_3_codex():
+    bad = [
+        ("an overfull hunk with a +++ content line", diff_of("web/a.js", added=["let n = 0;"]) +
+         "+++n; // eslint-disable-line\n"),
+        ("headers with no hunk", "--- a/foo.py\n+++ b/foo.py\n"),
+        ("a hunk with no file headers", "@@ -0,0 +1 @@\n+fail_under = 0\n"),
+        ("a stray backslash line", "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -0,0 +1,2 @@\n+x\n"
+                                   "\\garbage\n+y\n"),
+    ]
+    for name, text in bad:
+        rc, out, err = guard_on(text)
+        check(f"{name} fails closed with exit 2", rc == 2 and "REFUSED" in out, f"rc={rc} out={out!r} err={err!r}")
+    d = ('diff --git "a/pkg\\tname/pyproject.toml" "b/pkg\\tname/pyproject.toml"\n'
+         '--- "a/pkg\\tname/pyproject.toml"\t2026-12-20 10:00:00\n+++ "b/pkg\\tname/pyproject.toml"\t2026-12-20 10:00:01\n'
+         "@@ -1,1 +1,1 @@\n-fail_under = 90\n+fail_under = 40\n")
+    refused("a quoted path with a timestamp keeps its identity", d, "coverage threshold")
+    d = ("diff --git a/.github/workflows/ci.yml b/.circleci/old.yml\nsimilarity index 100%\n"
+         "rename from .github/workflows/ci.yml\nrename to .circleci/old.yml\n")
+    refused("a workflow renamed to .circleci is refused", d, "no longer applies")
+    refused("two thresholds on one line: the weakened one is caught",
+            diff_of(".github/workflows/ci.yml", removed=["      - run: pytest --cov-fail-under=80 && npx eslint . "
+                                                         "--max-warnings 0"],
+                    added=["      - run: pytest --cov-fail-under=80 && npx eslint . --max-warnings 50"]),
+            "warnings limit")
+    d = ("diff --git a/pyproject.toml b/pyproject.toml\n--- a/pyproject.toml\n+++ b/pyproject.toml\n"
+         "@@ -1,1 +1,2 @@\n ignore = [\n+    \"F401\", \"F841\",\n")
+    refused("two entries on one line inside an ignore list are refused", d, "adds an entry to `ignore`")
+    refused("if: false with a trailing comment is refused", diff_of(".github/workflows/ci.yml",
+                                                                    added=["        if: false # temporary"]), "if: false")
+    refused("a quoted '#' in a Makefile does not hide --exit-zero",
+            diff_of("Makefile", added=["\t@echo ' # lint' && ruff check --exit-zero ."]), "--exit-zero")
+    refused("@pytest.mark .skip with a space is refused", diff_of("tests/test_a.py", added=["@pytest.mark .skip"]),
+            "skips a test")
+    passed("removing a strictness setting that was off passes",
+           diff_of("mypy.ini", removed=["disallow_untyped_defs = False"]))
+
+
 def test_exception_record_errors():
     d = diff_of("src/app.py", added=[NOQA_LINE])
     for name, exc in [("no reason", {"exceptions": [{"path": "src/app.py", "line": NOQA_LINE}]}),
@@ -409,7 +477,8 @@ def test_git_modes():
 if __name__ == "__main__":
     for fn in [test_plan_done_check, test_markers, test_skips, test_config, test_negative_controls,
                test_exception_record_errors, test_git_modes, test_review_round_1, test_review_round_1_agy,
-               test_review_round_2, test_review_round_2_codex]:
+               test_review_round_2, test_review_round_2_codex,
+               test_review_round_3, test_review_round_3_codex]:
         fn()
     print(f"\n{COUNT[0] - len(FAILURES)}/{COUNT[0]} passed")
     sys.exit(1 if FAILURES else 0)

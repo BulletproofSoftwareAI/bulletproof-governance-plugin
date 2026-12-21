@@ -18,19 +18,21 @@ exception record names the file, the line and the reason:
      xit(/xtest(/xdescribe(, Go t.Skip(, JUnit @Disabled/@Ignore, Rust #[ignore];
   3. LOOSENED lint, test, scan or CI configuration. In a config file (pyproject.toml,
      setup.cfg, tox.ini, .flake8, ruff/mypy/pylint/eslint/tsconfig/jest/vitest/golangci/
-     rubocop/pre-commit/coverage/codecov/sonar config, package.json, Makefile, CI
-     workflows and composite actions): an added line that ignores, excludes, disables or
+     rubocop/pre-commit/coverage/codecov/sonar config, Makefile, CI workflows and
+     composite actions): an added line that ignores, excludes, disables or
      skips something, sets continue-on-error/allow_failure, `|| true`, `|| exit 0`,
      `set +e`, `if: false`, `--exit-zero`, `--no-verify`, or turns strictness off; an
      entry added inside an existing ignore/exclude/disable list (seen through the diff's
-     context lines); any entry added to a scanner ignore file (.gitleaksignore,
+     context lines: list items, lines indented under the key, or every line under a table
+     whose name holds a loosening word); any entry added to a scanner ignore file (.gitleaksignore,
      .semgrepignore, .trivyignore, .eslintignore, .prettierignore); a removed numeric
      threshold (coverage fail-under, --max-warnings) that does not come back at least as
      strict, and a removed strictness, select or warnings-as-errors setting whose key does
      not come back;
-     a removed CI line (a workflow, .gitlab-ci.yml, Jenkinsfile, Makefile, package.json, tox
-     or nox file) that ran or used a test, lint or scan tool no added line of that file runs
-     again; a deleted config file; and a workflow renamed out of .github/workflows.
+     a removed CI line (a workflow, .gitlab-ci.yml, Jenkinsfile, Makefile, tox or nox file)
+     that ran or used a test, lint or scan tool (the CHECK_COMMAND list) no added line of
+     that file runs again; a deleted config file (one finding); a workflow renamed out of
+     .github/workflows; and a document renamed into a checked file.
 
 A line removed and added again counts as unchanged only occurrence for occurrence: in
 the same hunk for markers and skips, in the same file for config lines. Documentation
@@ -53,7 +55,8 @@ must exist). A malformed record is an error, never an empty list. A change can a
 own exception record, so protect `.bulletproof/` with CODEOWNERS: the record is how a
 person, not the change's author, accepts a suppression.
 
-LIMITS. A removed CI command counts as restored when an added line of the same file names
+LIMITS. A setting moved to another table of the same file under the same key counts as
+unchanged. A removed CI command counts as restored when an added line of the same file names
 the same tool, whatever that line does with it. A non-numeric setting that comes back weaker under the same key (select = ["ALL"]
 to select = ["E"], filterwarnings error to default) is not judged, unless the new line
 itself matches an added-line rule. package.json is not checked (its dependency names
@@ -116,7 +119,7 @@ SUPPRESSION_MARKERS = [
 ]
 
 SKIP_MARKERS = [
-    ("pytest.mark.skip", re.compile(r"\b(?:pytest\.)?mark\.(?:skip|skipif|xfail)\b")),
+    ("pytest.mark.skip", re.compile(r"\b(?:pytest\s*\.\s*)?mark\s*\.\s*(?:skip|skipif|xfail)\b")),
     ("pytest.skip()", re.compile(r"\bpytest\.(?:skip|xfail|importorskip)\s*\(")),
     ("unittest.skip", re.compile(r"\bunittest\.skip(?:If|Unless)?\b")),
     ("skipTest()", re.compile(r"\.skipTest\s*\(")),
@@ -154,9 +157,12 @@ LOOSEN_ADDED = [
     ("allow_failure: true", re.compile(r"allow_failure:\s*[\"']?true\b", re.I)),
     ("|| true", re.compile(r"\|\|\s*(?:true|:|exit\s+0)\s*(?:$|[;)&|#\"'])")),
     ("set +e", re.compile(r"\bset\s+\+e\b")),
-    ("if: false", re.compile(r"^\s*-?\s*if:\s*(?:false|\$\{\{\s*false\s*\}\})\s*$", re.I)),
+    ("if: false", re.compile(r"^\s*-?\s*if:\s*[\"']?(?:false|\$\{\{\s*false\s*\}\})[\"']?\s*(?:#.*)?$", re.I)),
     ("--exit-zero", re.compile(r"--exit-?zero\b", re.I)),
     ("--no-verify", re.compile(r"--no-verify\b")),
+    ("fail_ci_if_error: false", re.compile(r"fail_ci_if_error:\s*[\"']?false\b", re.I)),
+    ("exit-code: 0", re.compile(r"\bexit-code:\s*[\"']?0\b", re.I)),
+    ("deselects tests", re.compile(r"--deselect\b|\s-k\s+[\"']?not\b")),
     ("turns strictness off", re.compile(
         r"[\"']?(?:strict\w*|noImplicit\w*|noUnused\w*|disallow_\w+|warn_\w+)[\"']?\s*[:=]\s*false\b", re.I)),
     ("skips library checks", re.compile(r"[\"']?skipLibCheck[\"']?\s*[:=]\s*true\b", re.I)),
@@ -168,6 +174,8 @@ ENABLING = re.compile(r"""^\s*["']?[\w.-]*(?:ignore|skip|disable|exclude)[\w.-]*
                       re.I)
 ESLINT_OFF = re.compile(r"""[:=]\s*["']?(?:off|0)["']?\s*,?\s*$""", re.I)
 CI_NAMES = {".gitlab-ci.yml", "Jenkinsfile", "azure-pipelines.yml", ".travis.yml", "Makefile", "tox.ini", "noxfile.py"}
+FLAG_RULES = {"continue-on-error: true", "allow_failure: true", "|| true", "set +e", "if: false", "--exit-zero",
+              "--no-verify", "fail_ci_if_error: false", "exit-code: 0", "deselects tests"}
 # A removed setting that made a check stricter, its key, and which way is looser for a number.
 TIGHTEN_REMOVED = [
     ("removes a coverage threshold", re.compile(r"(fail_under|--cov-fail-under|fail-under)", re.I), "lower"),
@@ -180,10 +188,11 @@ TIGHTEN_REMOVED = [
 CHECK_COMMAND = re.compile(
     r"\b(pytest|unittest|tox|nox|ruff|flake8|pylint|mypy|pyright|eslint|tsc|jest|vitest|mocha|"
     r"go\s+test|go\s+vet|golangci-lint|cargo\s+(?:test|clippy)|rubocop|rspec|bandit|semgrep|gitleaks|trivy|"
-    r"codeql|npm\s+(?:run\s+)?(?:test|lint)|yarn\s+(?:test|lint)|pnpm\s+(?:test|lint)|make\s+(?:test|lint|check))\b",
+    r"codeql|npm\s+(?:run\s+)?(?:test|lint)|yarn\s+(?:test|lint)|pnpm\s+(?:test|lint)|make\s+(?:test|lint|check)|"
+    r"pre-commit|pip-audit|npm\s+audit|snyk|checkov|hadolint|shellcheck|black|prettier|mvn\s+(?:test|verify)|"
+    r"gradle\w*\s+(?:test|check)|dotnet\s+test)\b",
     re.I)
-LIST_ITEM = re.compile(r"""^\s*(?:-\s+\S.*|["']?[^\s=:\[\]{}]+["']?\s*,?\s*(?:#.*)?)$""")
-KEY_LINE = re.compile(r"""^\s*-?\s*["']?([\w.@/-]+)["']?\s*[:=]""")
+KEY_LINE = re.compile(r"""^\s*-?\s*["']?([\w.@/*-]+)["']?\s*[:=]""")
 
 
 class Line(NamedTuple):
@@ -242,7 +251,11 @@ def _c_unquote(text: str) -> str:
 
 def _side_path(raw: str, prefix: str) -> Optional[str]:
     raw = raw.rstrip("\r")
-    raw = raw.split("\t", 1)[0] if not raw.startswith('"') else raw
+    if raw.startswith('"'):
+        m = re.match(r'"(?:[^"\\]|\\.)*"', raw)
+        raw = m.group(0) if m else raw
+    else:
+        raw = raw.split("\t", 1)[0]
     raw = _c_unquote(raw)
     if raw == "/dev/null":
         return None
@@ -265,7 +278,7 @@ def parse_diff(text: str) -> tuple[list[Section], list[Line]]:
     sections: list[Section] = []
     lines: list[Line] = []
     cur = {"old": None, "new": None, "renamed": False, "deleted": False, "rename_from": None, "rename_to": None,
-           "plus_seen": False}
+           "plus_seen": False, "minus_header": False, "hunks": 0}
     open_section = False
     old_no = new_no = old_left = new_left = 0
     hunk_id = -1
@@ -275,7 +288,10 @@ def parse_diff(text: str) -> tuple[list[Section], list[Line]]:
         nonlocal open_section
         if open_section and cur["old"] is not None and not cur["plus_seen"] and not cur["renamed"] \
                 and not cur["deleted"]:
-            raise GuardError(f"the diff is truncated: {cur['old']} has a --- header and no +++ header")
+            raise GuardError(f"the diff is truncated: {_safe(cur['old'])} has a --- header and no +++ header")
+        if open_section and cur["plus_seen"] and cur["hunks"] == 0:
+            raise GuardError(f"the diff is truncated: {_safe(cur['new'] or cur['old'] or '?')} has file headers and "
+                             f"no hunk")
         if open_section:
             old = cur["old"] if cur["old"] is not None or not cur["rename_from"] else cur["rename_from"]
             new = cur["new"] if cur["new"] is not None or not cur["rename_to"] else cur["rename_to"]
@@ -287,7 +303,7 @@ def parse_diff(text: str) -> tuple[list[Section], list[Line]]:
         nonlocal open_section
         close()
         cur.update(old=None, new=None, renamed=False, deleted=False, rename_from=None, rename_to=None,
-                   plus_seen=False)
+                   plus_seen=False, minus_header=False, hunks=0)
         open_section = True
 
     raw_lines = text.split("\n")
@@ -297,7 +313,7 @@ def parse_diff(text: str) -> tuple[list[Section], list[Line]]:
         if raw.endswith("\r"):
             raw = raw[:-1]
         if old_left > 0 or new_left > 0:
-            if raw.startswith("\\"):
+            if raw.startswith("\\ "):
                 continue  # "\ No newline at end of file"
             tag, body = raw[:1], raw[1:]
             sec = len(sections)
@@ -328,12 +344,17 @@ def parse_diff(text: str) -> tuple[list[Section], list[Line]]:
             start()
             if raw.startswith("--- "):
                 cur["old"] = _side_path(raw[4:], "a/")
+                cur["minus_header"] = True
         elif raw.startswith("--- "):
             recognised = True
             if cur["plus_seen"]:
                 start()  # a plain `diff -u` concatenation: a new file without a `diff --git` line
             cur["old"] = _side_path(raw[4:], "a/")
+            cur["minus_header"] = True
         elif raw.startswith("+++ "):
+            if not cur["minus_header"] or cur["plus_seen"]:
+                raise GuardError(f"the diff is malformed: a +++ line that is not a file header ({_safe(raw[:40])!r}); "
+                                 f"a hunk holds more lines than its header announces")
             cur["new"] = _side_path(raw[4:], "b/")
             cur["plus_seen"] = True
         elif raw.startswith("rename from "):
@@ -344,17 +365,16 @@ def parse_diff(text: str) -> tuple[list[Section], list[Line]]:
             cur["old"] = cur["old"] or cur["rename_from"]
         elif raw.startswith("deleted file mode"):
             cur["deleted"] = True
-        elif raw.startswith(("+", "-", " ")) and not raw.startswith(("+++", "---")):
+        elif raw.startswith(("+", "-", " ")) and not raw.startswith(("+++ ", "--- ")):
             raise GuardError(f"the diff is malformed: a line outside any hunk ({raw[:40]!r}); a hunk holds more "
                              f"lines than its header announces")
         else:
             m = _HUNK.match(raw)
             if m:
-                if cur["old"] is not None and not cur["plus_seen"] and not cur["renamed"]:
-                    raise GuardError("the diff is malformed: a hunk with no +++ header")
+                if not cur["plus_seen"]:
+                    raise GuardError("the diff is malformed: a hunk with no ---/+++ file headers")
+                cur["hunks"] += 1
                 recognised = True
-                if not open_section:
-                    start()
                 hunk_id += 1
                 old_no, new_no = int(m.group(1)), int(m.group(3))
                 old_left = 1 if m.group(2) is None else int(m.group(2))
@@ -381,6 +401,11 @@ def _is_workflow(path: Optional[str]) -> bool:
     in_circle = len(p.parts) == 2 and p.parts[0] == ".circleci"
     action = p.name in ("action.yml", "action.yaml")
     return (in_workflows or in_circle or action) and p.suffix.lower() in (".yml", ".yaml")
+
+
+def _gh_workflow(path: Optional[str]) -> bool:
+    p = PurePosixPath(path or "")
+    return len(p.parts) == 3 and p.parts[:2] == (".github", "workflows") and p.suffix.lower() in (".yml", ".yaml")
 
 
 def _is_config(path: Optional[str]) -> bool:
@@ -423,26 +448,47 @@ def _pairs_cancel(lines: list[Line], scope) -> set[int]:
     return out
 
 
+_HEADER = re.compile(r"^\s*\[+\s*([^\]]+?)\s*\]+\s*$")
+
+
 def _governing_keys(lines: list[Line]) -> list[Optional[str]]:
-    """For each line of a config file, the list key it sits under, as far as the hunk shows it."""
+    """For each line of a config file, the key or table it is an entry of, as far as the hunk shows it.
+
+    A table header (`[tool.ruff.lint.per-file-ignores]`) governs every line under it when its name holds a
+    loosening word; otherwise a key governs the lines indented under it (`per-file-ignores =` then
+    `    src/b.py: E501`) and the items of the list it opens (`ignore = [` ... `]`).
+    """
     out: list[Optional[str]] = []
-    gov: dict[tuple[int, str], Optional[str]] = {}
+    state: dict[tuple[int, str], Optional[tuple[str, int, bool]]] = {}
     for ln in lines:
-        side = "-" if ln.kind == "-" else "+"
-        key = (ln.hunk, side)
-        if _is_config(ln.path):
-            stripped = ln.text.strip()
-            km = KEY_LINE.match(ln.text)
-            if km:
-                out.append(km.group(1))
-                for s in ("-", "+") if ln.kind == " " else (side,):
-                    gov[(ln.hunk, s)] = km.group(1)
-                continue
-            if stripped.startswith(("]", "}")) or (stripped and not ln.text[:1].isspace() and
-                                                   not stripped.startswith(("-", "\"", "'"))):
-                for s in ("-", "+") if ln.kind == " " else (side,):
-                    gov[(ln.hunk, s)] = None
-        out.append(gov.get(key))
+        sides = ("-", "+") if ln.kind == " " else (("-",) if ln.kind == "-" else ("+",))
+        cur = state.get((ln.hunk, sides[-1]))
+        if not _is_config(ln.path):
+            out.append(None)
+            continue
+        text, stripped = ln.text, ln.text.strip()
+        indent = len(text) - len(text.lstrip())
+        new = cur
+        hm = _HEADER.match(text)
+        km = KEY_LINE.match(text)
+        if hm and not km:
+            new = (hm.group(1), -1, True)
+            name = hm.group(1)
+        elif km:
+            if cur and ((cur[2] and LOOSEN_WORDS.search(cur[0])) or (not cur[2] and indent > cur[1])):
+                name = cur[0]  # an entry of the loosening table, or of the key it is indented under
+            else:
+                new = (km.group(1), indent, False)
+                name = km.group(1)
+        elif stripped.startswith(("]", "}")) and cur and not cur[2] and indent <= cur[1]:
+            name, new = cur[0], None
+        elif stripped and indent == 0 and not stripped.startswith(("-", "\"", "'", "#")) and cur and not cur[2]:
+            name, new = None, None
+        else:
+            name = cur[0] if cur else None
+        for side in sides:
+            state[(ln.hunk, side)] = new
+        out.append(name)
     return out
 
 
@@ -456,12 +502,17 @@ def classify(sections: list[Section], lines: Iterable[Line], exceptions_path: st
     keyed = [ln._replace(section=(ln.section, gov_at[i])) for i, ln in enumerate(lines)]
     same_file = _pairs_cancel(keyed, lambda ln: ln.section)
 
+    deleted_sections = {n for n, s in enumerate(sections) if s.deleted}
     for s in sections:
+        if s.renamed and s.old_path and s.new_path and _is_doc(s.old_path) and not _is_doc(s.new_path):
+            findings.append(Finding(s.new_path, 0, "suppression", "renames a document (not checked for markers) "
+                                    "into a checked file", f"(file renamed from {s.old_path})"))
         if s.deleted and _is_config(s.old_path):
             findings.append(Finding(s.old_path, 0, "loosened config", "deletes a check config file",
                                     "(file deleted)"))
         elif s.renamed and _is_config(s.old_path) and (
-                not _is_config(s.new_path) or (_is_workflow(s.old_path) and not _is_workflow(s.new_path))):
+                not _is_config(s.new_path) or _gh_workflow(s.old_path) != _gh_workflow(s.new_path)
+                or _is_workflow(s.old_path) and not _is_workflow(s.new_path)):
             findings.append(Finding(s.old_path, 0, "loosened config", "moves a check config file where it no "
                                     "longer applies", f"(file renamed to {s.new_path})"))
 
@@ -505,36 +556,47 @@ def classify(sections: list[Section], lines: Iterable[Line], exceptions_path: st
             if config and i not in same_file:
                 body = ln.text if "||" in ln.text or _is_workflow(path) and "#" in ln.text else _comment_free(ln.text)
                 body = BENIGN.sub("", body)
+                # word rules read the line without its comment; flag rules (|| true, --exit-zero, set +e...) read
+                # all of it, so a quoted '#' cannot hide them
                 hit = None if ENABLING.search(body) else next((label for label, rx in LOOSEN_ADDED
                                                                 if rx.search(body)), None)
+                if hit is None:
+                    raw_body = BENIGN.sub("", ln.text)
+                    hit = next((label for label, rx in LOOSEN_ADDED if label in FLAG_RULES and rx.search(raw_body)),
+                               None)
                 if hit is None and "eslint" in name.lower() and ESLINT_OFF.search(body):
                     hit = "disables a rule"
                 key = gov_at[i]
-                if hit is None and key and LOOSEN_WORDS.search(key) and LIST_ITEM.match(ln.text) and \
-                        not KEY_LINE.match(ln.text):
+                own = KEY_LINE.match(ln.text)
+                if hit is None and key and LOOSEN_WORDS.search(key) and not stripped.startswith(("#", "]", "}")) \
+                        and not _HEADER.match(ln.text) and not ENABLING.search(body) and \
+                        not (own and own.group(1) == key):
                     hit = f"adds an entry to `{key}`"
                 if hit:
                     findings.append(Finding(path, ln.number, "loosened config", hit, stripped))
         else:
-            if not config or i in same_file:
-                continue
+            if not config or i in same_file or ln.section in deleted_sections:
+                continue  # a deleted file is one finding ("(file deleted)"), not one per line
             body = _comment_free(ln.text)
             hit = None
             for label, rx, looser in TIGHTEN_REMOVED:
-                m = rx.search(body)
-                if not m:
-                    continue
-                setting = m.group(1).lower()
-                back = readded_settings.get((ln.section, setting), [])
-                if back and looser:
-                    old, new = _number(body, setting), [_number(b, setting) for b in back]
-                    if old is not None and all(n is not None and (n >= old if looser == "lower" else n <= old)
-                                               for n in new):
-                        break  # the same threshold came back at least as strict
-                elif back:
-                    break  # the setting came back; an added line that turns it off is caught on its own
-                hit = label
-                break
+                for m in rx.finditer(body):  # every setting on the line: one restored threshold hides no other
+                    setting = m.group(1).lower()
+                    if looser is None and re.search(re.escape(m.group(1)) + r"""["']?\s*[:=]\s*["']?(?:false|0)\b""",
+                                                    body, re.I):
+                        continue  # the removed line had the check off; removing it is not a loosening
+                    back = readded_settings.get((ln.section, setting), [])
+                    if back and looser:
+                        old, new = _number(body, setting), [_number(b, setting) for b in back]
+                        if old is not None and all(n is not None and (n >= old if looser == "lower" else n <= old)
+                                                   for n in new):
+                            continue  # the same threshold came back at least as strict
+                    elif back:
+                        continue  # the setting came back; an added line that turns it off is caught on its own
+                    hit = label
+                    break
+                if hit:
+                    break
             if hit is None and _is_ci(path) and not re.match(r"\s*-?\s*name:", body):
                 tools = {re.sub(r"\s+", " ", m.group(1).lower()) for m in CHECK_COMMAND.finditer(body)}
                 if tools - readded_tools.get(ln.section, set()):
@@ -725,7 +787,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         message = str(exc)
     except Exception as exc:  # any surprise is "could not check", never a pass and never "refused"
         message = f"internal error: {type(exc).__name__}: {exc}"
-    print(f"ERROR W2-7 suppression guard: {message}", file=sys.stderr)
+    print(f"ERROR W2-7 suppression guard: {_safe(message)}", file=sys.stderr)
     print("REFUSED W2-7 suppression guard: the check could not run, so the change is not passed")
     return 2
 
