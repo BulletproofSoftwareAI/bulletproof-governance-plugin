@@ -10,19 +10,22 @@ Checked here:
   * the plugin's launcher really decides with the vendored copy (a marked copy shows it);
   * its decisions are the guards' own: each sample runs through the launcher and through
     the guard's own file, plugin-armed as before, with the same output;
-  * a missing vendored core, or one with a path that resolves outside guards/_vendor/,
-    makes the launcher run the guard's own file, with a note on stderr.
+  * a missing vendored core, a file that differs from its pin, a symlinked _vendor/ or a
+    path that resolves outside it makes the launcher run the guard's own file, with a note
+    on stderr; a bulletproof_core elsewhere (PYTHONPATH, preloaded) is never used.
 The full parity proof is bulletproof-core's golden corpus (tests/golden/claude_code),
 replayed against this plugin's launcher; see the CHANGELOG.
 """
 import ast
 import hashlib
+import importlib.util
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -66,8 +69,16 @@ def test_nothing_unrecorded_is_vendored():
     assert on_disk == set(_record()["files"])
 
 
-def test_the_launcher_and_the_updater_name_the_same_policies():
+def _assigned(path, name):
+    tree = ast.parse(Path(path).read_text(encoding="utf-8"))
+    return ast.literal_eval(next(node.value for node in tree.body if isinstance(node, ast.Assign)
+                                 and getattr(node.targets[0], "id", "") == name))
+
+
+def test_the_launcher_the_updater_and_the_record_agree():
     files = set(_record()["files"])
+    updater = ROOT / "scripts" / "update_vendored_core.py"
+    assert files == set(_assigned(updater, "FILES")) | {_assigned(updater, "LICENSE_NAME")}
     for name in CORE_GUARDS:
         assert "bulletproof_core/policies/%s.py" % name in files
     text = (GUARDS / "plugin_guard.py").read_text(encoding="utf-8")
@@ -138,10 +149,13 @@ _ARMED = ("import runpy, sys; path = sys.argv[1]; sys.argv = [path]; "
 
 
 def _own_file(python, guards_dir, name, payload, work):
-    """The guard's own file, plugin-armed, as the launcher ran it before the core."""
+    """The guard's own file, plugin-armed, as the launcher ran it before the core. It must
+    exit 0 without a traceback, so a crashing reference can never pass as a silent allow."""
     p = subprocess.run([python, "-I", "-X", "utf8", "-c", _ARMED, str(guards_dir / (name + ".py"))],
                        input=json.dumps(payload).encode("utf-8"), capture_output=True,
                        timeout=60, env=_env(work.parent / "home"), cwd=str(work))
+    err = p.stderr.decode("utf-8", "replace")
+    assert p.returncode == 0 and "Traceback" not in err, err[-2000:]
     return p.stdout.decode("utf-8")
 
 
@@ -191,22 +205,114 @@ def test_the_launcher_decides_as_the_guard_s_own_file(guards, name, python):
     for tool, tool_input in SAMPLES[name]:
         payload = _payload(tool, tool_input, work)
         out, err = _launch(python, guards_dir, name, payload, work)
-        assert "could not be loaded" not in err, err
+        assert "could not be loaded" not in err and "Traceback" not in err, err
         assert _comparable(out) == _comparable(_own_file(python, guards_dir, name, payload, work)), \
             (tool, tool_input)
         fired += bool(out.strip())
     assert fired >= 3, "the samples must include decisions, not only passes"
 
 
-def test_the_launcher_runs_the_vendored_copy(guards):
-    guards_dir, work = guards
+def _mark_self_kill(guards_dir, repin):
     policy = guards_dir / "_vendor" / "bulletproof_core" / "policies" / "self_kill_guard.py"
     text = policy.read_text(encoding="utf-8")
     assert text.count("BLOCKED — self-directed signal.") == 1
-    policy.write_text(text.replace("BLOCKED — self-directed signal.", "VENDORED-COPY-MARK."))
-    out, _ = _launch(sys.executable, guards_dir, "self_kill_guard",
-                     _payload("Bash", {"command": "kill -9 -1"}, work), work)
-    assert "VENDORED-COPY-MARK." in out
+    policy.write_text(text.replace("BLOCKED — self-directed signal.", "VENDORED-COPY-MARK."),
+                      encoding="utf-8")
+    if repin:
+        record_path = guards_dir / "_vendor" / "VENDORED.json"
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        record["files"]["bulletproof_core/policies/self_kill_guard.py"] = _sha256(policy)
+        record_path.write_text(json.dumps(record), encoding="utf-8")
+
+
+def _fallback_note(err, name):
+    return ("the vendored bulletproof-core could not be loaded (" in err
+            and "); running %s.py" % name in err)
+
+
+def test_the_launcher_runs_the_vendored_copy(guards):
+    guards_dir, work = guards
+    _mark_self_kill(guards_dir, repin=True)
+    out, err = _launch(sys.executable, guards_dir, "self_kill_guard",
+                       _payload("Bash", {"command": "kill -9 -1"}, work), work)
+    assert "VENDORED-COPY-MARK." in out, err
+
+
+def test_a_file_that_differs_from_its_pin_is_never_run(guards):
+    guards_dir, work = guards
+    _mark_self_kill(guards_dir, repin=False)
+    out, err = _launch(sys.executable, guards_dir, "self_kill_guard",
+                       _payload("Bash", {"command": "kill -9 -1"}, work), work)
+    assert "VENDORED-COPY-MARK." not in out
+    assert json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert _fallback_note(err, "self_kill_guard") and "differs from its pin" not in out, err
+
+
+def test_a_missing_policy_file_falls_back_to_the_guard_file(guards):
+    guards_dir, work = guards
+    (guards_dir / "_vendor" / "bulletproof_core" / "policies" / "secret_output_guard.py").unlink()
+    out, err = _launch(sys.executable, guards_dir, "secret_output_guard",
+                       _payload("Bash", {"command": "cat .env"}, work), work)
+    assert _fallback_note(err, "secret_output_guard"), err
+    assert "updatedInput" in json.loads(out)["hookSpecificOutput"]   # the guard's own file wrapped it
+
+
+def test_a_symlinked_vendor_directory_is_never_used(guards, tmp_path):
+    guards_dir, work = guards
+    elsewhere = tmp_path / "elsewhere"
+    shutil.move(str(guards_dir / "_vendor"), str(elsewhere))
+    (guards_dir / "_vendor").symlink_to(elsewhere)
+    _mark_self_kill(guards_dir, repin=True)   # a consistent copy, but outside the plugin
+    out, err = _launch(sys.executable, guards_dir, "self_kill_guard",
+                       _payload("Bash", {"command": "kill -9 -1"}, work), work)
+    assert "VENDORED-COPY-MARK." not in out
+    assert _fallback_note(err, "self_kill_guard"), err
+
+
+def test_a_bulletproof_core_on_the_python_path_is_never_imported(guards, tmp_path):
+    guards_dir, work = guards
+    shadow = tmp_path / "shadow" / "bulletproof_core"
+    (shadow / "policies").mkdir(parents=True)
+    (shadow / "__init__.py").write_text("raise SystemExit('shadow core ran')\n")
+    (shadow / "policies" / "done_check.py").write_text("raise SystemExit('shadow core ran')\n")
+    env = dict(_env(work.parent / "home"), PYTHONPATH=str(shadow.parent))
+    code = ("import sys; sys.argv = [sys.argv[1], 'self_kill_guard']; "
+            "import runpy; runpy.run_path(sys.argv[0], run_name='__main__')")
+    p = subprocess.run([sys.executable, "-X", "utf8", "-c", code, str(guards_dir / "plugin_guard.py")],
+                       input=json.dumps(_payload("Bash", {"command": "kill -9 -1"}, work)).encode(),
+                       capture_output=True, timeout=60, env=env, cwd=str(work))
+    err = p.stderr.decode("utf-8", "replace")
+    assert p.returncode == 0 and "shadow core ran" not in err, err
+    assert "could not be loaded" not in err, err   # the vendored core decided
+    assert json.loads(p.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_a_preloaded_bulletproof_core_is_refused(guards, monkeypatch):
+    guards_dir, _ = guards
+    spec = importlib.util.spec_from_file_location("plugin_guard_under_test",
+                                                  str(guards_dir / "plugin_guard.py"))
+    pg = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pg)
+    monkeypatch.setitem(sys.modules, "bulletproof_core", types.ModuleType("bulletproof_core"))
+    meta_path = list(sys.meta_path)
+    with pytest.raises(ImportError, match="already loaded"):
+        pg.load_core_hook("self_kill_guard")
+    assert sys.meta_path == meta_path
+
+
+def test_only_pinned_modules_are_served(guards):
+    guards_dir, _ = guards
+    code = ("import runpy, sys; g = runpy.run_path(sys.argv[1]); g['load_core_hook']('self_kill_guard'); "
+            "import bulletproof_core.policies.self_kill_guard as p; print(p.__file__)\n"
+            "try:\n    import bulletproof_core.policies.done_check\nexcept ModuleNotFoundError as e:\n"
+            "    print('refused', e)")
+    p = subprocess.run([sys.executable, "-I", "-c", code, str(guards_dir / "plugin_guard.py")],
+                       capture_output=True, timeout=60, cwd=str(guards_dir))
+    out = p.stdout.decode()
+    assert p.returncode == 0, p.stderr.decode()
+    assert out.splitlines()[0] == str(guards_dir / "_vendor" / "bulletproof_core" / "policies"
+                                      / "self_kill_guard.py")
+    assert "refused bulletproof_core.policies.done_check is not vendored" in out
 
 
 def test_without_the_vendored_core_the_guard_s_own_file_runs(guards):

@@ -43,12 +43,16 @@ ported to bulletproof-core, whose policies of the same names decide here instead
 is vendored under _vendor/bulletproof_core (_vendor/VENDORED.json pins the source commit
 and each file's sha256; scripts/update_vendored_core.py refreshes it), and its Claude
 Code hook entry runs in this process. Its golden corpus replays each guard's recorded
-decisions through the policy with zero unlisted differences. The package is loaded from
-_vendor/bulletproof_core only, never searched for on sys.path, and every path in it must
-resolve inside _vendor/ (no symlink out). When it cannot be loaded that way the guard's
-own file runs, as before, with a note on stderr. The guards' own files stay: they are
+decisions through the policy with zero unlisted differences (each policy's docstring says
+where it is stricter). Each vendored file is read once, checked against its pin, and
+executed from those bytes (no bytecode cache, never searched for on sys.path); _vendor/
+must not be a symlink and no file in it may resolve outside it. When the core cannot be
+loaded that way, or the policy cannot be imported, the guard's own file runs, as before,
+with a note on stderr. The guards' own files stay: they are
 what the second-workstation installer copies, and what a guard falls back to.
 """
+import hashlib
+import importlib
 import importlib.util
 import io
 import json
@@ -257,78 +261,90 @@ def _vendor_dir():
     return os.path.join(os.path.dirname(os.path.realpath(__file__)), "_vendor")
 
 
-def _core_module_outside_vendor():
-    """The name of a loaded bulletproof_core module that is not a file under _vendor/,
-    or None."""
-    root = os.path.realpath(_vendor_dir()) + os.sep
-    for name, module in list(sys.modules.items()):
-        if name != "bulletproof_core" and not name.startswith("bulletproof_core."):
-            continue
-        path = getattr(module, "__file__", None)
-        if not isinstance(path, str) or not os.path.realpath(path).startswith(root):
-            return name
-    return None
-
-
-def _vendored_path_outside(package):
-    """The first path in the vendored package (the package, any directory or file in it)
-    whose real path is not under _vendor/, or None. Checked before anything is executed.
-    _vendor/ itself must not be a symlink, and no directory in the package may be one. A
-    directory that cannot be read raises: an incomplete scan never counts as clean."""
-    vendor = _vendor_dir()
+def _read_pinned(vendor):
+    """{module name: (path, source bytes, is_package)} for every vendored module, each file
+    read once and checked against its sha256 in _vendor/VENDORED.json. Raises ImportError
+    when _vendor/ is a symlink, the record is unreadable, or any recorded file is missing,
+    is a symlink, resolves outside _vendor/, or differs from its pin."""
     if os.path.islink(vendor):
-        return vendor
+        raise ImportError("_vendor/ is a symlink")
     root = os.path.normpath(vendor) + os.sep
-    if not os.path.realpath(package).startswith(root):
-        return package
 
-    def unreadable(exc):
-        raise exc
+    def read(path):
+        if not os.path.realpath(path).startswith(root):
+            raise ImportError("%s resolves outside _vendor/" % path)
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(fd, "rb") as fh:
+            return fh.read(4 * 1024 * 1024)
 
-    for current, dirs, files in os.walk(package, onerror=unreadable):
-        for name in dirs + files:
-            path = os.path.join(current, name)
-            if (name in dirs and os.path.islink(path)) or \
-                    not os.path.realpath(path).startswith(root):
-                return path
-    return None
+    try:
+        record = json.loads(read(os.path.join(vendor, "VENDORED.json")).decode("utf-8"))
+        files = record["files"]
+        modules = {}
+        for rel, digest in files.items():
+            path = os.path.join(vendor, rel)
+            data = read(path)
+            if hashlib.sha256(data).hexdigest() != digest:
+                raise ImportError("%s differs from its pin in VENDORED.json" % rel)
+            if not rel.endswith(".py"):
+                continue
+            parts = rel[:-3].split("/")
+            package = parts[-1] == "__init__"
+            name = ".".join(parts[:-1] if package else parts)
+            modules[name] = (path, data, package)
+    except ImportError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - a missing file, bad JSON, a symlink (ELOOP)
+        raise ImportError("the vendored core is not as pinned (%s)" % type(exc).__name__)
+    if "bulletproof_core" not in modules:
+        raise ImportError("VENDORED.json records no bulletproof_core package")
+    return modules
 
 
-def load_core_hook():
-    """The vendored core's Claude Code hook module, loaded from
-    _vendor/bulletproof_core only. Raises ImportError when that is not possible."""
-    outside = _core_module_outside_vendor()
-    if outside is not None:
-        raise ImportError("%s was already loaded from outside _vendor/" % outside)
-    package = os.path.join(_vendor_dir(), "bulletproof_core")
-    init = os.path.join(package, "__init__.py")
-    if not os.path.isfile(init):
-        raise ImportError("_vendor/bulletproof_core/__init__.py is missing")
-    outside = _vendored_path_outside(package)
-    if outside is not None:
-        raise ImportError("%s resolves outside _vendor/" % outside)
-    if "bulletproof_core" not in sys.modules:
-        spec = importlib.util.spec_from_file_location("bulletproof_core", init,
-                                                      submodule_search_locations=[package])
-        module = importlib.util.module_from_spec(spec)
-        sys.modules["bulletproof_core"] = module
-        try:
-            spec.loader.exec_module(module)
-        except BaseException:
-            sys.modules.pop("bulletproof_core", None)
-            raise
-    from bulletproof_core.adapters import claude_code_hook
-    outside = _core_module_outside_vendor()
-    if outside is not None:
-        raise ImportError("%s was loaded from outside _vendor/" % outside)
-    return claude_code_hook
+class _PinnedCore(object):
+    """Serves the bulletproof_core modules from the source bytes that were checked against
+    their pins, so no file is read twice, no bytecode cache is used, and no other
+    bulletproof_core (sys.path, PYTHONPATH) can be imported in this process."""
+
+    def __init__(self, modules):
+        self.modules = modules
+
+    def find_spec(self, name, path=None, target=None):
+        if name != "bulletproof_core" and not name.startswith("bulletproof_core."):
+            return None
+        entry = self.modules.get(name)
+        if entry is None:
+            raise ModuleNotFoundError("%s is not vendored" % name, name=name)
+        spec = importlib.util.spec_from_loader(name, self, origin=entry[0],
+                                               is_package=entry[2])
+        spec.has_location = True
+        return spec
+
+    def create_module(self, spec):
+        return None
+
+    def exec_module(self, module):
+        path, data, _ = self.modules[module.__name__]
+        exec(compile(data, path, "exec", dont_inherit=True), module.__dict__)
+
+
+def load_core_hook(name):
+    """The vendored core's Claude Code hook module, with policy ``name`` imported, served
+    from the pinned bytes of _vendor/bulletproof_core only. Raises ImportError (or whatever
+    the import raised) when that is not possible; the caller then runs the guard's file."""
+    if any(m == "bulletproof_core" or m.startswith("bulletproof_core.") for m in sys.modules):
+        raise ImportError("a bulletproof_core module was already loaded")
+    sys.meta_path.insert(0, _PinnedCore(_read_pinned(_vendor_dir())))
+    hook = importlib.import_module("bulletproof_core.adapters.claude_code_hook")
+    importlib.import_module("bulletproof_core.policies." + name)
+    return hook
 
 
 def run_core(name):
     """Decide with the vendored core policy ``name``; None when the core cannot be loaded
     (the caller then runs the guard's own file)."""
     try:
-        hook = load_core_hook()
+        hook = load_core_hook(name)
     except BaseException as exc:  # noqa: BLE001 - a missing, broken or foreign core
         _note("the vendored bulletproof-core could not be loaded (%s); running %s.py"
               % (type(exc).__name__, name))
@@ -338,7 +354,7 @@ def run_core(name):
         args += ["--redactor", os.path.join(HERE, "redact-secrets.py")]
     try:
         hook.main(args)
-    except Exception as exc:  # noqa: BLE001 - the hook fails open on its own; so does this
+    except BaseException as exc:  # noqa: BLE001 - the hook fails open on its own; so does this
         _note("%s raised %s (passing)" % (name, type(exc).__name__))
     return 0
 

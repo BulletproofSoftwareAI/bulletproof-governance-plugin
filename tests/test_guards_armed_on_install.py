@@ -957,8 +957,12 @@ def test_no_python_passes_quietly(plugin):
 
 def test_a_missing_guard_file_or_unknown_name_passes(plugin):
     root, home, work = plugin
+    # self_kill_guard is decided by the vendored bulletproof-core; its own file is the
+    # fallback. With the file gone the core still decides; with both gone, it passes.
     (root / "guards" / "self_kill_guard.py").unlink()
     t, ti, _ = _dangerous("self_kill_guard", work)
+    assert _blocked(_run_guard("self_kill_guard", root, home, work, t, ti))
+    shutil.rmtree(root / "guards" / "_vendor" / "bulletproof_core")
     assert _run_guard("self_kill_guard", root, home, work, t, ti) == {}
     p = subprocess.run(["/bin/bash", "-p", str(root / "hooks" / "guard_run.sh"), "no_such_guard"],
                        input="{}", capture_output=True, text=True, env=_env(root, home))
@@ -998,4 +1002,9 @@ def test_a_crashing_guard_passes(plugin):
     g = root / "guards" / "credential_write_guard.py"
     g.write_text("raise RuntimeError('broken install')\n")
     t, ti, _ = _dangerous("credential_write_guard", work)
+    # Decided by the vendored core, which does not read the guard file.
+    assert _blocked(_run_guard("credential_write_guard", root, home, work, t, ti))
+    # The core broken too (it fails its pin): the guard file runs, crashes, and passes.
+    policy = root / "guards" / "_vendor" / "bulletproof_core" / "policies" / "credential_write_guard.py"
+    policy.write_text("raise RuntimeError('broken install')\n")
     assert _run_guard("credential_write_guard", root, home, work, t, ti) == {}

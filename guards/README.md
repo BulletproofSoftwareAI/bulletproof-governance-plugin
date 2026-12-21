@@ -49,10 +49,16 @@ are ported to [bulletproof-core](https://github.com/BulletproofSoftwareAI/bullet
 the framework-agnostic policy library, and the plugin decides them with it: `plugin_guard.py`
 runs the core policy of the same name from `_vendor/bulletproof_core/`, a pinned subset
 (`_vendor/VENDORED.json` holds the source commit and each file's sha256;
-`tests/test_vendored_core.py` checks them). The core is loaded only from that directory; if it
-is missing, or a path in it resolves outside `_vendor/`, the launcher runs the guard's own
-file as before and says so on stderr. The output is the guard's: the core's golden corpus
-replays each guard's recorded decisions byte for byte. The guard files stay as they are, so
+`tests/test_vendored_core.py` checks them). The launcher reads each vendored file once,
+checks it against its pin and runs those bytes; if a file is missing or differs, `_vendor/`
+is a symlink, or a path resolves outside it, the launcher runs the guard's own file as
+before and says so on stderr. On the core's golden corpus (the guards' recorded decisions)
+the output is the guard's, byte for byte, apart from two listed, stricter self-kill cases.
+Outside it the policies are stricter in places, never looser: each policy's module
+docstring under `_vendor/bulletproof_core/policies/` says where (for example, the
+credential policy also scans the text-editor tool's `file_text` and `new_str`, and the
+self-kill policy matches a `pkill` pattern by its literal text without running the regex,
+erring toward denying). The guard files stay as they are, so
 manual registrations and the hardened installers' pinned copies are unchanged. Update the
 vendored copy with `python3 scripts/update_vendored_core.py --core <bulletproof-core checkout>`,
 never by hand.
