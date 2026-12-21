@@ -44,6 +44,19 @@ Shared modules: `text_masking.py` (quote/markdown masking) and `_vendor/stop_cha
 loops). `stop_chain.py` is **vendored** from the validation-gate project, which owns it;
 update it from there, not here.
 
+**bulletproof-core.** `secret_output_guard`, `credential_write_guard` and `self_kill_guard`
+are ported to [bulletproof-core](https://github.com/BulletproofSoftwareAI/bulletproof-core),
+the framework-agnostic policy library, and the plugin decides them with it: `plugin_guard.py`
+runs the core policy of the same name from `_vendor/bulletproof_core/`, a pinned subset
+(`_vendor/VENDORED.json` holds the source commit and each file's sha256;
+`tests/test_vendored_core.py` checks them). The core is loaded only from that directory; if it
+is missing, or a path in it resolves outside `_vendor/`, the launcher runs the guard's own
+file as before and says so on stderr. The output is the guard's: the core's golden corpus
+replays each guard's recorded decisions byte for byte. The guard files stay as they are, so
+manual registrations and the hardened installers' pinned copies are unchanged. Update the
+vendored copy with `python3 scripts/update_vendored_core.py --core <bulletproof-core checkout>`,
+never by hand.
+
 The change-impact gate (ledger-backed review of risky changes) lives in
 [`change_impact/`](../change_impact/) with its own spec in `change_impact/docs/spec.md`.
 

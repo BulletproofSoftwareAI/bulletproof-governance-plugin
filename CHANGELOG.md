@@ -6,6 +6,18 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
 ## Unreleased
 
+### Changed
+- **Three armed guards decide with bulletproof-core.** `secret_output_guard`,
+  `credential_write_guard` and `self_kill_guard` run as the bulletproof-core policies of the
+  same name, vendored and pinned under `guards/_vendor/bulletproof_core/`
+  (`guards/_vendor/VENDORED.json`; update with `scripts/update_vendored_core.py`). Their
+  output is unchanged: bulletproof-core's golden corpus (the guards' recorded decisions)
+  replays through `guards/plugin_guard.py` with zero unlisted differences. The core's
+  scans are linear where the guards' had quadratic inputs, and a few inputs the guards
+  passed are now refused (listed in the core's `tests/golden/KNOWN_DIFFS.md`). If the
+  vendored core cannot be loaded, the guard's own file runs, as before. The guard files and
+  `hooks/hooks.json` are unchanged.
+
 ### Added
 - **Five more opt-in guards** (none registered in `hooks/hooks.json`; see `guards/README.md`):
   `session_collision_guard.py` (a write to a file that changed since this session read it,
