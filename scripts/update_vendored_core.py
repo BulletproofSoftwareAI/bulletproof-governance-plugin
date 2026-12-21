@@ -13,9 +13,9 @@ guard's own file instead when one does not match).
 
     python3 scripts/update_vendored_core.py --core <bulletproof-core checkout>
 
-The checkout must be the top of a clean git work tree (no uncommitted changes, before and
-after the copy), so the recorded commit is exactly what was copied. The new copy is staged
-next to the old one and swapped in only when complete. Nothing outside
+The checkout must be the top of a clean git work tree, and the files are read from its
+HEAD commit (git objects, not the work tree), so the recorded commit is exactly what was
+copied. The new copy and record are written first, then swapped in by rename. Nothing outside
 guards/_vendor/bulletproof_core and guards/_vendor/VENDORED.json is touched, and neither
 guards/_vendor nor those two may be symlinks (guards/_vendor/stop_chain.py is vendored from
 validation-gate, separately).
@@ -51,11 +51,6 @@ FILES = (
 LICENSE_NAME = "bulletproof_core/LICENSE"
 
 
-def sha256(path):
-    with open(path, "rb") as fh:
-        return hashlib.sha256(fh.read()).hexdigest()
-
-
 def git(core, *args):
     return subprocess.run(["git", "-C", core] + list(args), capture_output=True, text=True,
                           check=True).stdout.strip()
@@ -66,57 +61,85 @@ def refuse(msg):
     return 1
 
 
+def blob(core, commit, path):
+    """The bytes of ``path`` at ``commit`` (not the work tree), which must be a regular
+    file there; None when it is not."""
+    entry = git(core, "ls-tree", commit, "--", path).split()
+    if len(entry) != 4 or entry[0] not in ("100644", "100755") or entry[1] != "blob":
+        return None
+    return subprocess.run(["git", "-C", core, "cat-file", "blob", entry[2]],
+                          capture_output=True, check=True).stdout
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--core", required=True, help="a bulletproof-core checkout")
     args = ap.parse_args(argv)
+    try:
+        return vendor(args)
+    except (OSError, subprocess.CalledProcessError) as exc:
+        return refuse("%s (%s)" % (type(exc).__name__, getattr(exc, "stderr", "") or exc))
+
+
+def vendor(args):
     core = os.path.realpath(args.core)
     if os.path.realpath(git(core, "rev-parse", "--show-toplevel")) != core:
         return refuse("%s is not the top of a git work tree" % core)
     if git(core, "status", "--porcelain"):
         return refuse("%s has uncommitted changes" % core)
     commit = git(core, "rev-parse", "HEAD")
-    sources = {rel: os.path.join(core, "LICENSE") if rel == LICENSE_NAME
-               else os.path.join(core, "src", rel) for rel in FILES + (LICENSE_NAME,)}
-    missing = [src for src in sources.values() if not os.path.isfile(src)]
-    if missing:
-        return refuse("missing in the checkout: %s" % ", ".join(missing))
+    contents = {}
+    for rel in FILES + (LICENSE_NAME,):
+        data = blob(core, commit, "LICENSE" if rel == LICENSE_NAME else "src/" + rel)
+        if data is None:
+            return refuse("%s is not a regular file at %s" % (rel, commit))
+        contents[rel] = data
+    # guards/_vendor must be this repository's own directory: no symlink on the way.
+    if os.path.realpath(VENDOR) != os.path.join(os.path.realpath(REPO), "guards", "_vendor") \
+            or os.path.islink(VENDOR) or not os.path.isdir(VENDOR):
+        return refuse("%s is not this repository's own directory" % VENDOR)
     target = os.path.join(VENDOR, "bulletproof_core")
-    if os.path.islink(VENDOR) or not os.path.isdir(VENDOR):
-        return refuse("%s is not a plain directory" % VENDOR)
     for path in (target, RECORD):
         if os.path.islink(path):
             return refuse("%s is a symlink" % path)
     if os.path.lexists(target) and not os.path.isdir(target):
         return refuse("%s is not a directory" % target)
 
+    record = {"source": SOURCE, "commit": commit,
+              "files": {rel: hashlib.sha256(data).hexdigest() for rel, data in contents.items()}}
     stage = tempfile.mkdtemp(prefix=".bulletproof_core.", dir=VENDOR)
+    tmp_record = None
     try:
-        record = {"source": SOURCE, "commit": commit, "files": {}}
-        for rel, src in sorted(sources.items()):
+        for rel, data in sorted(contents.items()):
             dst = os.path.join(stage, os.path.relpath(rel, "bulletproof_core"))
             os.makedirs(os.path.dirname(dst), exist_ok=True)
-            shutil.copyfile(src, dst)
-            record["files"][rel] = sha256(dst)
-        if git(core, "status", "--porcelain") or git(core, "rev-parse", "HEAD") != commit:
-            return refuse("%s changed while it was copied" % core)
+            with open(dst, "wb") as fh:
+                fh.write(data)
+            os.chmod(dst, 0o644)
+        for current, dirs, _ in os.walk(stage):
+            os.chmod(current, 0o755)   # mkdtemp made the stage 0700; others read the core
+        fd, tmp_record = tempfile.mkstemp(prefix=".VENDORED.", suffix=".json", dir=VENDOR)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(record, fh, indent=2, sort_keys=True)
+            fh.write("\n")
+        os.chmod(tmp_record, 0o644)
+        # Everything is written; only renames remain, so the package and its pins change
+        # together.
         old = None
         if os.path.lexists(target):
             old = tempfile.mkdtemp(prefix=".bulletproof_core.old.", dir=VENDOR)
             os.rename(target, os.path.join(old, "bulletproof_core"))
         os.rename(stage, target)
         stage = None
+        os.replace(tmp_record, RECORD)
+        tmp_record = None
         if old is not None:
             shutil.rmtree(old)   # a file the core dropped must not linger
-        fd, tmp = tempfile.mkstemp(prefix=".VENDORED.", suffix=".json", dir=VENDOR)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(record, fh, indent=2, sort_keys=True)
-            fh.write("\n")
-        os.chmod(tmp, 0o644)
-        os.replace(tmp, RECORD)
     finally:
         if stage is not None:
             shutil.rmtree(stage, ignore_errors=True)
+        if tmp_record is not None and os.path.exists(tmp_record):
+            os.unlink(tmp_record)
     print("vendored %d files from %s at %s" % (len(record["files"]), SOURCE, commit))
     return 0
 

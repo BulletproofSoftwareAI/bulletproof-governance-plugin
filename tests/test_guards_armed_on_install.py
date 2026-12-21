@@ -16,6 +16,7 @@ the plugin with no runtime state, under a scratch HOME. Checked:
   * a guard that cannot run (no Python, a missing file, a missing optional module or
     program) passes instead of failing or blocking.
 """
+import hashlib
 import json
 import os
 import re
@@ -982,8 +983,19 @@ def test_destructive_guard_works_without_its_optional_text_masking_module(plugin
 def test_self_kill_guard_without_ps_still_passes_ordinary_kills(plugin):
     root, home, work = plugin
     g = root / "guards" / "self_kill_guard.py"
-    g.write_text(g.read_text().replace('("/bin/ps", "/usr/bin/ps")',
-                                       '("/nonexistent/ps", "/nonexistent/ps2")'))
+    # The guard file is the fallback; the vendored core's hook adapter lists the
+    # processes when it decides. Both lose ps (the adapter re-pinned, so it runs).
+    adapter = root / "guards" / "_vendor" / "bulletproof_core" / "adapters" / "claude_code_hook.py"
+    for f in (g, adapter):
+        text = f.read_text()
+        assert text.count('("/bin/ps", "/usr/bin/ps")') == 1, f
+        f.write_text(text.replace('("/bin/ps", "/usr/bin/ps")',
+                                  '("/nonexistent/ps", "/nonexistent/ps2")'))
+    record_path = root / "guards" / "_vendor" / "VENDORED.json"
+    record = json.loads(record_path.read_text())
+    rel = "bulletproof_core/adapters/claude_code_hook.py"
+    record["files"][rel] = hashlib.sha256(adapter.read_bytes()).hexdigest()
+    record_path.write_text(json.dumps(record))
     out = _run_guard("self_kill_guard", root, home, work, "Bash", {"command": "pkill -f 'node server.js'"})
     assert not _blocked(out), out
     # A broadcast needs no process list to be recognised.

@@ -36,7 +36,8 @@ guards, root-owned; when it exists, yours is not read.
 
 The guard runs in this process (runpy), with the same argv[0], __file__ and interpreter as
 when it is run directly, so its own behaviour and failure posture are unchanged, apart
-from the PLUGIN_ARMED flag it is given.
+from the PLUGIN_ARMED flag it is given. (The three guards below that bulletproof-core
+decides run as the core's hook entry instead; their own file is the fallback.)
 
 BULLETPROOF-CORE. secret_output_guard, credential_write_guard and self_kill_guard are
 ported to bulletproof-core, whose policies of the same names decide here instead: the core
@@ -45,8 +46,9 @@ and each file's sha256; scripts/update_vendored_core.py refreshes it), and its C
 Code hook entry runs in this process. Its golden corpus replays each guard's recorded
 decisions through the policy with zero unlisted differences (each policy's docstring says
 where it is stricter). Each vendored file is read once, checked against its pin, and
-executed from those bytes (no bytecode cache, never searched for on sys.path); _vendor/
-must not be a symlink and no file in it may resolve outside it. When the core cannot be
+executed from those bytes (never searched for on sys.path); _vendor/
+must not be a symlink and no file in it may resolve outside it (the compiled code is
+cached in __pycache__, keyed by the source's pin). When the core cannot be
 loaded that way, or the policy cannot be imported, the guard's own file runs, as before,
 with a note on stderr. The guards' own files stay: they are
 what the second-workstation installer copies, and what a guard falls back to.
@@ -56,11 +58,13 @@ import importlib
 import importlib.util
 import io
 import json
+import marshal
 import os
 import pwd
 import runpy
 import stat
 import sys
+import tempfile
 
 GUARDS = (
     "destructive_action_guard",
@@ -273,8 +277,11 @@ def _read_pinned(vendor):
     def read(path):
         if not os.path.realpath(path).startswith(root):
             raise ImportError("%s resolves outside _vendor/" % path)
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        # Non-blocking and regular files only: a FIFO must never stall the hook.
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
         with os.fdopen(fd, "rb") as fh:
+            if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                raise ImportError("%s is not a regular file" % path)
             return fh.read(4 * 1024 * 1024)
 
     try:
@@ -291,7 +298,7 @@ def _read_pinned(vendor):
             parts = rel[:-3].split("/")
             package = parts[-1] == "__init__"
             name = ".".join(parts[:-1] if package else parts)
-            modules[name] = (path, data, package)
+            modules[name] = (path, data, package, digest)
     except ImportError:
         raise
     except Exception as exc:  # noqa: BLE001 - a missing file, bad JSON, a symlink (ELOOP)
@@ -303,8 +310,12 @@ def _read_pinned(vendor):
 
 class _PinnedCore(object):
     """Serves the bulletproof_core modules from the source bytes that were checked against
-    their pins, so no file is read twice, no bytecode cache is used, and no other
-    bulletproof_core (sys.path, PYTHONPATH) can be imported in this process."""
+    their pins, so no file is read twice and no other bulletproof_core (sys.path,
+    PYTHONPATH) can be imported in this process. The compiled code is cached next to the
+    source (``__pycache__/<name>.<tag>.pinned``), keyed by the interpreter's magic number
+    and the source's pinned sha256, so a cache entry is only ever used for the exact bytes
+    that passed their pin; it sits under the same directory, with the same trust, as the
+    source itself."""
 
     def __init__(self, modules):
         self.modules = modules
@@ -324,8 +335,47 @@ class _PinnedCore(object):
         return None
 
     def exec_module(self, module):
-        path, data, _ = self.modules[module.__name__]
-        exec(compile(data, path, "exec", dont_inherit=True), module.__dict__)
+        path, data, _, digest = self.modules[module.__name__]
+        exec(_pinned_code(path, data, digest), module.__dict__)
+
+
+def _pinned_code(path, data, digest):
+    """The code object for ``data`` (the pinned source at ``path``), from the cache when its
+    key matches, else compiled and (best effort) cached."""
+    tag = getattr(sys.implementation, "cache_tag", None)
+    key = importlib.util.MAGIC_NUMBER + bytes.fromhex(digest)
+    cache = None
+    if tag:
+        cache = os.path.join(os.path.dirname(path), "__pycache__",
+                             "%s.%s.pinned" % (os.path.basename(path)[:-3], tag))
+        try:
+            fd = os.open(cache, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
+            with os.fdopen(fd, "rb") as fh:
+                if stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                    blob = fh.read(16 * 1024 * 1024)
+                    # marshal runs no code on load, but the code it returns is run: the
+                    # entry is trusted exactly as the source beside it is (same directory,
+                    # same owner), and only for the source bytes whose pin is in its key.
+                    if blob[:len(key)] == key:
+                        return marshal.loads(blob[len(key):])
+        except (OSError, ValueError, EOFError, TypeError):
+            pass
+    code = compile(data, path, "exec", dont_inherit=True)
+    if cache and not sys.dont_write_bytecode:
+        try:
+            os.makedirs(os.path.dirname(cache), exist_ok=True)
+            fd, tmp = tempfile.mkstemp(dir=os.path.dirname(cache), suffix=".tmp")
+            try:
+                with os.fdopen(fd, "wb") as fh:
+                    fh.write(key + marshal.dumps(code))
+                os.chmod(tmp, 0o644)
+                os.replace(tmp, cache)
+            except BaseException:
+                os.unlink(tmp)
+                raise
+        except Exception:  # noqa: BLE001 - a read-only install just compiles every time
+            pass
+    return code
 
 
 def load_core_hook(name):
@@ -334,9 +384,17 @@ def load_core_hook(name):
     the import raised) when that is not possible; the caller then runs the guard's file."""
     if any(m == "bulletproof_core" or m.startswith("bulletproof_core.") for m in sys.modules):
         raise ImportError("a bulletproof_core module was already loaded")
-    sys.meta_path.insert(0, _PinnedCore(_read_pinned(_vendor_dir())))
-    hook = importlib.import_module("bulletproof_core.adapters.claude_code_hook")
-    importlib.import_module("bulletproof_core.policies." + name)
+    finder = _PinnedCore(_read_pinned(_vendor_dir()))
+    sys.meta_path.insert(0, finder)
+    try:
+        hook = importlib.import_module("bulletproof_core.adapters.claude_code_hook")
+        importlib.import_module("bulletproof_core.policies." + name)
+    except BaseException:
+        sys.meta_path.remove(finder)   # leave nothing behind for the fallback run
+        for m in [m for m in sys.modules
+                  if m == "bulletproof_core" or m.startswith("bulletproof_core.")]:
+            del sys.modules[m]
+        raise
     return hook
 
 

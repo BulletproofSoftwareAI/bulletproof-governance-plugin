@@ -257,6 +257,45 @@ def test_a_missing_policy_file_falls_back_to_the_guard_file(guards):
     assert "updatedInput" in json.loads(out)["hookSpecificOutput"]   # the guard's own file wrapped it
 
 
+def test_a_pinned_policy_that_cannot_be_imported_falls_back(guards):
+    guards_dir, work = guards
+    rel = "bulletproof_core/policies/secret_output_guard.py"
+    (guards_dir / "_vendor" / rel).write_text("raise ImportError('broken policy')\n")
+    _repin(guards_dir, rel)
+    out, err = _launch(sys.executable, guards_dir, "secret_output_guard",
+                       _payload("Bash", {"command": "cat .env"}, work), work)
+    assert _fallback_note(err, "secret_output_guard"), err
+    assert "updatedInput" in json.loads(out)["hookSpecificOutput"]
+
+
+def test_a_fifo_in_the_vendored_core_never_stalls_the_hook(guards):
+    guards_dir, work = guards
+    policy = guards_dir / "_vendor" / "bulletproof_core" / "policies" / "self_kill_guard.py"
+    policy.unlink()
+    os.mkfifo(str(policy))
+    out, err = _launch(sys.executable, guards_dir, "self_kill_guard",
+                       _payload("Bash", {"command": "kill -9 -1"}, work), work)
+    assert _fallback_note(err, "self_kill_guard"), err
+    assert json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_the_compiled_code_cache_is_used_only_for_the_pinned_source(guards):
+    guards_dir, work = guards
+    payload = _payload("Bash", {"command": "kill -9 -1"}, work)
+    _launch(sys.executable, guards_dir, "self_kill_guard", payload, work)
+    cache = (guards_dir / "_vendor" / "bulletproof_core" / "policies" / "__pycache__"
+             / ("self_kill_guard.%s.pinned" % sys.implementation.cache_tag))
+    assert cache.is_file()
+    # A cache entry for other source (another key) is ignored and replaced.
+    import marshal
+    bogus = compile("raise SystemExit('stale cache ran')", "x", "exec")
+    cache.write_bytes(importlib.util.MAGIC_NUMBER + b"\0" * 32 + marshal.dumps(bogus))
+    out, err = _launch(sys.executable, guards_dir, "self_kill_guard", payload, work)
+    assert "stale cache ran" not in err
+    assert json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert cache.read_bytes()[4:36] != b"\0" * 32
+
+
 def test_a_symlinked_vendor_directory_is_never_used(guards, tmp_path):
     guards_dir, work = guards
     elsewhere = tmp_path / "elsewhere"
@@ -324,13 +363,22 @@ def test_without_the_vendored_core_the_guard_s_own_file_runs(guards):
     assert "the vendored bulletproof-core could not be loaded (ImportError); running self_kill_guard.py" in err
 
 
+def _repin(guards_dir, rel):
+    record_path = guards_dir / "_vendor" / "VENDORED.json"
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    record["files"][rel] = _sha256(guards_dir / "_vendor" / rel)
+    record_path.write_text(json.dumps(record), encoding="utf-8")
+
+
 def test_a_vendored_path_that_resolves_outside_is_never_run(guards, tmp_path):
     guards_dir, work = guards
-    policy = guards_dir / "_vendor" / "bulletproof_core" / "policies" / "secret_output_guard.py"
+    rel = "bulletproof_core/policies/secret_output_guard.py"
+    policy = guards_dir / "_vendor" / rel
     outside = tmp_path / "outside.py"
     outside.write_text("raise SystemExit('outside code ran')\n")
     policy.unlink()
     policy.symlink_to(outside)
+    _repin(guards_dir, rel)   # the pin matches; only the symlink is wrong
     out, err = _launch(sys.executable, guards_dir, "secret_output_guard",
                        _payload("Bash", {"command": "cat .env"}, work), work)
     assert "outside code ran" not in err

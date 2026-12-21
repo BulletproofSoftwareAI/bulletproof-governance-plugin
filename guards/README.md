@@ -53,7 +53,8 @@ runs the core policy of the same name from `_vendor/bulletproof_core/`, a pinned
 checks it against its pin and runs those bytes; if a file is missing or differs, `_vendor/`
 is a symlink, or a path resolves outside it, the launcher runs the guard's own file as
 before and says so on stderr. On the core's golden corpus (the guards' recorded decisions)
-the output is the guard's, byte for byte, apart from two listed, stricter self-kill cases.
+the output is the guard's, byte for byte, apart from two listed self-kill cases
+(malformed payloads: the guard exited 1, the core exits 0; both print nothing).
 Outside it the policies are stricter in places, never looser: each policy's module
 docstring under `_vendor/bulletproof_core/policies/` says where (for example, the
 credential policy also scans the text-editor tool's `file_text` and `new_str`, and the
