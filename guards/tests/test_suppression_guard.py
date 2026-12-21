@@ -536,6 +536,9 @@ def test_review_round_8():
                        ("a similarity line alone", "diff --git a/a.py b/b.py\nsimilarity index 85%\n")]:
         rc, out, err = guard_on(text)
         check(f"{name} fails closed with exit 2", rc == 2, f"rc={rc} {out!r} {err!r}")
+    passed("a new binary file in plain git diff output passes",
+           "diff --git a/img/logo.png b/img/logo.png\nnew file mode 100644\nindex 0000000..3f2a9c1\n"
+           "Binary files /dev/null and b/img/logo.png differ\n")
     passed("control: an empty new file passes",
            "diff --git a/empty.py b/empty.py\nnew file mode 100644\nindex 0000000..e69de29\n")
     rc, out, err = guard_on("diff --git a/A.vue b/A.vue\nindex 1..2 100644\nBinary files a/A.vue and b/A.vue differ\n")

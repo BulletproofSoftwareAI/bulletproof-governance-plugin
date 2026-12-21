@@ -52,7 +52,7 @@ is exactly `line` (file-level findings use "(file deleted)", "(file renamed to N
 the old path, or "(file renamed from OLD)" under the new path for a document renamed into
 code). `reason` must be at least 8 characters. It is read from the side being checked:
 the --head commit with --head, the working tree otherwise, or --exceptions FILE (which
-must exist). A malformed record is an error, never an empty list. A change can add its
+must exist; it is then the record whose quoted lines are exempt from the marker checks). A malformed record is an error, never an empty list. A change can add its
 own exception record, so protect `.bulletproof/` with CODEOWNERS: the record is how a
 person, not the change's author, accepts a suppression.
 
@@ -359,6 +359,7 @@ def parse_diff(text: str) -> tuple[list[Section], list[Line]]:
         if raw.startswith(("diff --cc ", "diff --combined ", "@@@")):
             raise GuardError("the diff is a combined (merge) diff, which this guard cannot read; check each parent")
         if raw.startswith("Binary files ") or raw.startswith("GIT binary patch"):
+            cur["new_blob"] = False  # the binary notice is the content git shows for it
             m = re.match(r"Binary files (.+) and (.+) differ$", raw)
             target = cur["new"] or cur["old"] or (_side_path(m.group(2), "b/") or _side_path(m.group(1), "a/")
                                                   if m else None) or ""
