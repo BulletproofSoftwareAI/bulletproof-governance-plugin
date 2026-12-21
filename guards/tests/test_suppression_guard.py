@@ -545,6 +545,32 @@ def test_review_round_8():
     check("a binary .vue entry fails closed", rc == 2, f"rc={rc} {out!r}")
 
 
+def test_review_round_9_codex():
+    refused("removing yarn i --grep pytest is a removed check",
+            diff_of(".github/workflows/ci.yml", removed=["      - run: yarn i --grep pytest"]), "removes a check command")
+    passed("removing npm ci alone is not a removed check",
+           diff_of(".github/workflows/ci.yml", removed=["      - run: npm ci"]))
+    d = ("diff --git a/src/a.py b/src/b.py\nsimilarity index 80%\nrename from src/a.py\nrename to src/b.py\n"
+         "index 1234567..89abcde 100644\n")
+    rc, out, err = guard_on(d)
+    check("a renamed and edited file with its hunk cut off is exit 2", rc == 2, f"rc={rc} {out!r}")
+    refused("a quoted continue-on-error key is refused",
+            diff_of(".github/workflows/ci.yml", added=['        "continue-on-error": true']), "continue-on-error")
+    refused("a quoted if: false is refused", diff_of(".github/workflows/ci.yml", added=['      - "if": false']),
+            "if: false")
+    d = ("diff --git a/.github/actions/lint/action.yml b/archive/lint/action.yml\nsimilarity index 100%\n"
+         "rename from .github/actions/lint/action.yml\nrename to archive/lint/action.yml\n")
+    refused("a composite action moved out of .github/actions is refused", d, "no longer applies")
+    d = "diff --git a/.pylintrc b/archive/.pylintrc\nsimilarity index 100%\nrename from .pylintrc\nrename to archive/.pylintrc\n"
+    refused("a root .pylintrc moved into archive/ is refused", d, "no longer applies")
+    refused("# mypy: ignore_errors is refused", diff_of("src/a.py", added=["# mypy: ignore_errors"]), "mypy")
+    refused("a quoted '#' does not hide a lowered --cov-fail-under",
+            diff_of("Makefile", removed=["\techo ' # coverage' && pytest --cov-fail-under=90"],
+                    added=["\techo ' # coverage' && pytest --cov-fail-under=10"]), "threshold")
+    passed("removing a CI comment that names pytest is not a removed check",
+           diff_of(".github/workflows/ci.yml", removed=["      # pytest runs in the next job"]))
+
+
 def test_exception_record_errors():
     d = diff_of("src/app.py", added=[NOQA_LINE])
     for name, exc in [("no reason", {"exceptions": [{"path": "src/app.py", "line": NOQA_LINE}]}),
@@ -633,7 +659,7 @@ if __name__ == "__main__":
                test_review_round_4, test_review_round_4_codex,
                test_review_round_5, test_review_round_5_codex,
                test_review_round_6_codex, test_install_exemption_is_anchored,
-               test_review_round_7, test_review_round_8]:
+               test_review_round_7, test_review_round_8, test_review_round_9_codex]:
         fn()
     print(f"\n{COUNT[0] - len(FAILURES)}/{COUNT[0]} passed")
     sys.exit(1 if FAILURES else 0)

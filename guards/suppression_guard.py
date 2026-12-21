@@ -111,7 +111,7 @@ SUPPRESSION_MARKERS = [
     ("@ts-expect-error", re.compile(r"@ts-expect-error\b")),
     ("pylint: disable", re.compile(r"#\s*pylint:\s*(?:disable|skip-file)\b")),
     ("pyright: ignore", re.compile(r"#\s*pyright:\s*ignore\b")),
-    ("mypy: ignore-errors", re.compile(r"#\s*mypy:\s*ignore-errors\b")),
+    ("mypy: ignore-errors", re.compile(r"#\s*mypy:\s*ignore[-_]errors\b")),
     ("nosemgrep", re.compile(r"(?:#|//|/\*)\s*nosemgrep\b")),
     ("gitleaks:allow", re.compile(r"gitleaks:allow\b")),
     ("pragma: allowlist secret", re.compile(r"pragma:\s*allowlist\s+secret\b")),
@@ -159,15 +159,15 @@ LOOSEN_ADDED = [
     ("adds an exclusion", re.compile(r"\b(?:extend-exclude|exclude|omit)\b", re.I)),
     ("disables a rule", re.compile(r"disable|[\"']off[\"']", re.I)),
     ("skips a check", re.compile(r"\bskip|SKIP=", re.I)),
-    ("continue-on-error: true", re.compile(r"continue-on-error:\s*[\"']?true\b", re.I)),
-    ("allow_failure: true", re.compile(r"allow_failure:\s*[\"']?true\b", re.I)),
+    ("continue-on-error: true", re.compile(r"continue-on-error[\"']?\s*:\s*[\"']?true\b", re.I)),
+    ("allow_failure: true", re.compile(r"allow_failure[\"']?\s*:\s*[\"']?true\b", re.I)),
     ("|| true", re.compile(r"\|\|\s*(?:(?:true|:|exit\s+0)\s*(?:$|[;)&|#\"'])|echo\b)")),
     ("set +e", re.compile(r"\bset\s+\+e\b")),
-    ("if: false", re.compile(r"^\s*-?\s*if:\s*[\"']?(?:false|\$\{\{\s*false\s*\}\})[\"']?\s*(?:#.*)?$", re.I)),
+    ("if: false", re.compile(r"^\s*-?\s*[\"']?if[\"']?\s*:\s*[\"']?(?:false|\$\{\{\s*false\s*\}\})[\"']?\s*(?:#.*)?$", re.I)),
     ("--exit-zero", re.compile(r"--exit-?zero\b", re.I)),
     ("--no-verify", re.compile(r"--no-verify\b")),
-    ("fail_ci_if_error: false", re.compile(r"fail_ci_if_error:\s*[\"']?false\b", re.I)),
-    ("exit-code: 0", re.compile(r"\bexit-code:\s*[\"']?0\b|--exit-code[=\s]+[\"']?0\b", re.I)),
+    ("fail_ci_if_error: false", re.compile(r"fail_ci_if_error[\"']?\s*:\s*[\"']?false\b", re.I)),
+    ("exit-code: 0", re.compile(r"\bexit-code[\"']?\s*:\s*[\"']?0\b|--exit-code[=\s]+[\"']?0\b", re.I)),
     ("deselects tests", re.compile(r"--deselect\b|\s-[km]\s+[\"']?not\b")),
     ("turns strictness off", re.compile(
         r"[\"']?(?:strict\w*|noImplicit\w*|noUnused\w*|disallow_\w+|warn_\w+|check_untyped_defs)[\"']?\s*[:=]\s*"
@@ -372,8 +372,12 @@ def parse_diff(text: str) -> tuple[list[Section], list[Line]]:
                                             "rename to ", "copy from ", "copy to ")):
             cur["meta"] = True
             cur["similarity"] = cur["similarity"] or raw.startswith(("similarity index ", "dissimilarity index "))
-        if open_section and re.match(r"index 0+\.\.(?!0+\b|e69de29|473a0f4c)[0-9a-f]+", raw):
-            cur["new_blob"] = True  # a new file with content (not the empty blob): its hunk must follow
+        idx = re.match(r"index ([0-9a-f]+)\.\.([0-9a-f]+)", raw) if open_section else None
+        if idx and idx.group(1) != idx.group(2):
+            empty = ("e69de29", "473a0f4c")  # the empty blob (SHA-1, SHA-256): nothing to show
+            a, b = idx.group(1), idx.group(2)
+            if not ((set(a) == {"0"} and b.startswith(empty)) or (set(b) == {"0"} and a.startswith(empty))):
+                cur["new_blob"] = True  # the content changed: its hunk (or a binary notice) must follow
         if raw.startswith("diff --git ") or (raw.startswith("--- ") and not open_section):
             recognised = True
             start()
@@ -472,12 +476,21 @@ def _is_ci(path: Optional[str]) -> bool:
 
 def _comment_free(text: str) -> str:
     """A config line without a trailing `#` comment, so a comment that mentions `ignore` is not a loosening."""
-    return re.sub(r"(^|\s)#.*$", "", text)
+    quote = ""
+    for i, ch in enumerate(text):
+        if quote:
+            quote = "" if ch == quote else quote
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "#" and (i == 0 or text[i - 1].isspace()):
+            return text[:i]
+    return text
 
 
-_INSTALL_SEGMENT = re.compile(r"\s*(?:-\s*)?(?:run:\s*)?(?:sudo\s+)?(?:python3?\s+-m\s+)?"
-                              r"(?:pip3?|uv\s+pip|npm|pnpm|yarn|apt(?:-get)?|brew|gem|go)\s+(?:install|add|i)(?=\s|$)"
-                              r"[^&|;`$()]*")
+_INSTALL_SEGMENT = re.compile(r"\s*(?:-\s*)?(?:run:\s*)?(?:sudo\s+)?(?:(?:python3?\s+-m\s+)?pip3?\s+install|"
+                              r"uv\s+pip\s+install|npm\s+(?:install|ci|i)|pnpm\s+(?:install|add)|"
+                              r"yarn\s+(?:install|add)|apt(?:-get)?\s+install|brew\s+install|gem\s+install|"
+                              r"go\s+install)(?=\s|$)[^&|;`$()]*")
 
 
 def _install_only(text: str) -> bool:
@@ -597,7 +610,8 @@ def classify(sections: list[Section], lines: Iterable[Line], exceptions_path: st
                 not _is_config(s.new_path) or _gh_workflow(s.old_path) != _gh_workflow(s.new_path)
                 or _is_workflow(s.old_path) and not _is_workflow(s.new_path)
                 or (PurePosixPath(s.old_path).name != PurePosixPath(s.new_path or "").name
-                    and not _gh_workflow(s.old_path))):  # mypy.ini -> pytest.ini: the tool no longer finds it
+                    and not _gh_workflow(s.old_path))
+                or PurePosixPath(s.old_path).parent != PurePosixPath(s.new_path or "").parent):  # mypy.ini -> pytest.ini: the tool no longer finds it
             findings.append(Finding(s.old_path, 0, "loosened config", "moves a check config file where it no "
                                     "longer applies", f"(file renamed to {s.new_path})"))
 
@@ -690,7 +704,7 @@ def classify(sections: list[Section], lines: Iterable[Line], exceptions_path: st
                 if hit:
                     break
             whole = ln.text
-            if hit is None and _is_ci(path) and not re.match(r"\s*-?\s*name:", whole) and not _install_only(whole):
+            if hit is None and _is_ci(path) and not stripped.startswith("#") and not re.match(r"\s*-?\s*name:", whole) and not _install_only(whole):
                 tools = {re.sub(r"\s+", " ", m.group(1).lower()) for m in CHECK_COMMAND.finditer(whole)}
                 if tools - readded_tools.get(ln.section, set()):
                     hit = "removes a check command from CI"
