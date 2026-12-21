@@ -296,6 +296,84 @@ def test_the_compiled_code_cache_is_used_only_for_the_pinned_source(guards):
     assert cache.read_bytes()[4:36] != b"\0" * 32
 
 
+def test_the_compiled_code_cache_is_reused(guards):
+    guards_dir, work = guards
+    payload = _payload("Bash", {"command": "kill -9 -1"}, work)
+    _launch(sys.executable, guards_dir, "self_kill_guard", payload, work)
+    cache = (guards_dir / "_vendor" / "bulletproof_core" / "policies" / "__pycache__"
+             / ("self_kill_guard.%s.pinned" % sys.implementation.cache_tag))
+    before = cache.stat()
+    out, _ = _launch(sys.executable, guards_dir, "self_kill_guard", payload, work)
+    after = cache.stat()
+    assert (before.st_ino, before.st_mtime_ns) == (after.st_ino, after.st_mtime_ns)
+    assert json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_without_a_writable_cache_the_core_still_decides(guards, tmp_path):
+    guards_dir, work = guards
+    env = dict(_env(work.parent / "home"), PYTHONDONTWRITEBYTECODE="1")
+    p = subprocess.run([sys.executable, "-X", "utf8", str(guards_dir / "plugin_guard.py"),
+                        "self_kill_guard"],
+                       input=json.dumps(_payload("Bash", {"command": "kill -9 -1"}, work)).encode(),
+                       capture_output=True, timeout=60, env=env, cwd=str(work))
+    err = p.stderr.decode("utf-8", "replace")
+    assert p.returncode == 0 and "could not be loaded" not in err, err
+    assert json.loads(p.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert not list((guards_dir / "_vendor").rglob("*.pinned"))
+
+
+def test_a_cache_writable_by_others_is_never_used(guards):
+    guards_dir, work = guards
+    import marshal
+    rel = "bulletproof_core/policies/self_kill_guard.py"
+    pycache = guards_dir / "_vendor" / "bulletproof_core" / "policies" / "__pycache__"
+    pycache.mkdir(exist_ok=True)
+    key = importlib.util.MAGIC_NUMBER + bytes.fromhex(_record()["files"][rel])
+    body = marshal.dumps(compile("raise SystemExit('foreign cache ran')", "x", "exec"))
+    entry = pycache / ("self_kill_guard.%s.pinned" % sys.implementation.cache_tag)
+    entry.write_bytes(key + body)
+    entry.chmod(0o666)
+    out, err = _launch(sys.executable, guards_dir, "self_kill_guard",
+                       _payload("Bash", {"command": "kill -9 -1"}, work), work)
+    assert "foreign cache ran" not in err
+    assert json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_a_cache_directory_outside_the_package_is_never_used(guards, tmp_path):
+    guards_dir, work = guards
+    import marshal
+    policies = guards_dir / "_vendor" / "bulletproof_core" / "policies"
+    rel = "bulletproof_core/policies/self_kill_guard.py"
+    outside = tmp_path / "shared-cache"
+    outside.mkdir()
+    pycache = policies / "__pycache__"
+    if pycache.exists():
+        shutil.rmtree(pycache)
+    pycache.symlink_to(outside)
+    # A well-formed entry with the right key and a foreign body, in the linked directory.
+    key = importlib.util.MAGIC_NUMBER + bytes.fromhex(_record()["files"][rel])
+    body = marshal.dumps(compile("raise SystemExit('foreign cache ran')", "x", "exec"))
+    (outside / ("self_kill_guard.%s.pinned" % sys.implementation.cache_tag)).write_bytes(key + body)
+    out, err = _launch(sys.executable, guards_dir, "self_kill_guard",
+                       _payload("Bash", {"command": "kill -9 -1"}, work), work)
+    assert "foreign cache ran" not in err
+    assert json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert sorted(p.name for p in outside.iterdir()) == [
+        "self_kill_guard.%s.pinned" % sys.implementation.cache_tag]   # nothing written there
+
+
+def test_a_symlinked_package_directory_is_never_used(guards, tmp_path):
+    guards_dir, work = guards
+    policies = guards_dir / "_vendor" / "bulletproof_core" / "policies"
+    elsewhere = tmp_path / "policies"
+    shutil.move(str(policies), str(elsewhere))
+    policies.symlink_to(elsewhere)   # same bytes, same pins: only the link is wrong
+    out, err = _launch(sys.executable, guards_dir, "self_kill_guard",
+                       _payload("Bash", {"command": "kill -9 -1"}, work), work)
+    assert _fallback_note(err, "self_kill_guard"), err
+    assert json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
 def test_a_symlinked_vendor_directory_is_never_used(guards, tmp_path):
     guards_dir, work = guards
     elsewhere = tmp_path / "elsewhere"

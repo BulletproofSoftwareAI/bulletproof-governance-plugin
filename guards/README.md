@@ -50,7 +50,8 @@ the framework-agnostic policy library, and the plugin decides them with it: `plu
 runs the core policy of the same name from `_vendor/bulletproof_core/`, a pinned subset
 (`_vendor/VENDORED.json` holds the source commit and each file's sha256;
 `tests/test_vendored_core.py` checks them). The launcher reads each vendored file once,
-checks it against its pin and runs those bytes; if a file is missing or differs, `_vendor/`
+checks it against its pin and runs it (its compiled code is cached in the package's own
+`__pycache__`, keyed by that pin); if a file is missing or differs, `_vendor/`
 is a symlink, or a path resolves outside it, the launcher runs the guard's own file as
 before and says so on stderr. On the core's golden corpus (the guards' recorded decisions)
 the output is the guard's, byte for byte, apart from two listed self-kill cases

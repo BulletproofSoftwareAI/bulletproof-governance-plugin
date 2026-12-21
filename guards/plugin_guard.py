@@ -53,7 +53,6 @@ loaded that way, or the policy cannot be imported, the guard's own file runs, as
 with a note on stderr. The guards' own files stay: they are
 what the second-workstation installer copies, and what a guard falls back to.
 """
-import hashlib
 import importlib
 import importlib.util
 import io
@@ -64,7 +63,6 @@ import pwd
 import runpy
 import stat
 import sys
-import tempfile
 
 GUARDS = (
     "destructive_action_guard",
@@ -269,29 +267,42 @@ def _read_pinned(vendor):
     """{module name: (path, source bytes, is_package)} for every vendored module, each file
     read once and checked against its sha256 in _vendor/VENDORED.json. Raises ImportError
     when _vendor/ is a symlink, the record is unreadable, or any recorded file is missing,
-    is a symlink, resolves outside _vendor/, or differs from its pin."""
+    is not a regular file, sits under a symlinked directory, or differs from its pin."""
     if os.path.islink(vendor):
         raise ImportError("_vendor/ is a symlink")
-    root = os.path.normpath(vendor) + os.sep
+    plain_dirs = set()
 
-    def read(path):
-        if not os.path.realpath(path).startswith(root):
-            raise ImportError("%s resolves outside _vendor/" % path)
+    def read(path, rel):
+        # Confinement without a realpath per file: a plain relative path, every directory
+        # on the way a real directory (lstat, never a symlink), and the file itself opened
+        # with O_NOFOLLOW, so nothing outside _vendor/ can be reached.
+        parts = rel.split("/")
+        if rel.startswith("/") or any(part in ("", ".", "..") for part in parts):
+            raise ImportError("%r is not a plain relative path" % rel)
+        for depth in range(1, len(parts)):
+            sub = os.path.join(vendor, *parts[:depth])
+            if sub not in plain_dirs:
+                if not stat.S_ISDIR(os.lstat(sub).st_mode):
+                    raise ImportError("%s is not a plain directory" % sub)
+                plain_dirs.add(sub)
         # Non-blocking and regular files only: a FIFO must never stall the hook.
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
         with os.fdopen(fd, "rb") as fh:
             if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
                 raise ImportError("%s is not a regular file" % path)
-            return fh.read(4 * 1024 * 1024)
+            if os.fstat(fh.fileno()).st_size > _MAX_VENDORED_BYTES:
+                raise ImportError("%s is larger than any vendored file" % path)
+            return fh.read()
 
     try:
-        record = json.loads(read(os.path.join(vendor, "VENDORED.json")).decode("utf-8"))
+        record = json.loads(read(os.path.join(vendor, "VENDORED.json"), "VENDORED.json")
+                            .decode("utf-8"))
         files = record["files"]
         modules = {}
         for rel, digest in files.items():
             path = os.path.join(vendor, rel)
-            data = read(path)
-            if hashlib.sha256(data).hexdigest() != digest:
+            data = read(path, rel)
+            if _sha256(data).hexdigest() != digest:
                 raise ImportError("%s differs from its pin in VENDORED.json" % rel)
             if not rel.endswith(".py"):
                 continue
@@ -313,9 +324,9 @@ class _PinnedCore(object):
     their pins, so no file is read twice and no other bulletproof_core (sys.path,
     PYTHONPATH) can be imported in this process. The compiled code is cached next to the
     source (``__pycache__/<name>.<tag>.pinned``), keyed by the interpreter's magic number
-    and the source's pinned sha256, so a cache entry is only ever used for the exact bytes
-    that passed their pin; it sits under the same directory, with the same trust, as the
-    source itself."""
+    and the source's pinned sha256, and read only from a cache directory and file inside
+    _vendor/ that the source's owner owns and no one else may write: the entry has the
+    same trust as the source beside it."""
 
     def __init__(self, modules):
         self.modules = modules
@@ -339,23 +350,65 @@ class _PinnedCore(object):
         exec(_pinned_code(path, data, digest), module.__dict__)
 
 
+_MAX_VENDORED_BYTES = 4 * 1024 * 1024
+
+
+def _sha256(data):
+    """sha256 from CPython's built-in module when there is one: importing hashlib loads
+    OpenSSL, about 4 ms on every hook call."""
+    for name in ("_sha2", "_sha256"):   # 3.12+, then 3.9-3.11
+        try:
+            return importlib.import_module(name).sha256(data)
+        except (ImportError, AttributeError):
+            continue
+    import hashlib
+    return hashlib.sha256(data)
+
+
+def _trusted_like(st, owner):
+    """True when ``st`` belongs to ``owner`` and only the owner may write it."""
+    return st.st_uid == owner and not st.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+
+
+def _own_cache_dir(path):
+    """``__pycache__`` beside ``path`` (whose directories _read_pinned found plain) when it
+    is itself a plain directory (lstat: not a symlink), owned by the source's owner and
+    writable only by it, creating it if absent; None otherwise (a root-owned install the
+    user cannot write then compiles on every call)."""
+    cache_dir = os.path.join(os.path.dirname(path), "__pycache__")
+    try:
+        owner = os.lstat(path).st_uid
+        if not os.path.lexists(cache_dir):
+            os.mkdir(cache_dir, 0o755)
+        st = os.lstat(cache_dir)
+        if not stat.S_ISDIR(st.st_mode) or not _trusted_like(st, owner):
+            return None
+    except OSError:
+        return None
+    return cache_dir, owner
+
+
 def _pinned_code(path, data, digest):
     """The code object for ``data`` (the pinned source at ``path``), from the cache when its
-    key matches, else compiled and (best effort) cached."""
+    key matches, else compiled and (best effort) cached. The cache is used only in the
+    package's own __pycache__ directories, inside _vendor/; anywhere else it is ignored."""
     tag = getattr(sys.implementation, "cache_tag", None)
     key = importlib.util.MAGIC_NUMBER + bytes.fromhex(digest)
     cache = None
-    if tag:
-        cache = os.path.join(os.path.dirname(path), "__pycache__",
-                             "%s.%s.pinned" % (os.path.basename(path)[:-3], tag))
+    found = _own_cache_dir(path) if tag else None
+    if found:
+        cache_dir, owner = found
+        cache = os.path.join(cache_dir, "%s.%s.pinned" % (os.path.basename(path)[:-3], tag))
         try:
             fd = os.open(cache, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
             with os.fdopen(fd, "rb") as fh:
-                if stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                st = os.fstat(fh.fileno())
+                if stat.S_ISREG(st.st_mode) and _trusted_like(st, owner):
                     blob = fh.read(16 * 1024 * 1024)
                     # marshal runs no code on load, but the code it returns is run: the
-                    # entry is trusted exactly as the source beside it is (same directory,
-                    # same owner), and only for the source bytes whose pin is in its key.
+                    # entry is trusted exactly as the source beside it is (same directory
+                    # inside _vendor/, same owner, writable by no one else), and is used
+                    # only for the source bytes whose pin is in its key.
                     if blob[:len(key)] == key:
                         return marshal.loads(blob[len(key):])
         except (OSError, ValueError, EOFError, TypeError):
@@ -363,8 +416,8 @@ def _pinned_code(path, data, digest):
     code = compile(data, path, "exec", dont_inherit=True)
     if cache and not sys.dont_write_bytecode:
         try:
-            os.makedirs(os.path.dirname(cache), exist_ok=True)
-            fd, tmp = tempfile.mkstemp(dir=os.path.dirname(cache), suffix=".tmp")
+            import tempfile   # only when writing: keeps the cached path's start-up short
+            fd, tmp = tempfile.mkstemp(dir=cache_dir, suffix=".tmp")
             try:
                 with os.fdopen(fd, "wb") as fh:
                     fh.write(key + marshal.dumps(code))

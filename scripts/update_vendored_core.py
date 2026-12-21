@@ -85,7 +85,7 @@ def vendor(args):
     core = os.path.realpath(args.core)
     if os.path.realpath(git(core, "rev-parse", "--show-toplevel")) != core:
         return refuse("%s is not the top of a git work tree" % core)
-    if git(core, "status", "--porcelain"):
+    if git(core, "status", "--porcelain", "--untracked-files=all"):
         return refuse("%s has uncommitted changes" % core)
     commit = git(core, "rev-parse", "HEAD")
     contents = {}
@@ -104,6 +104,8 @@ def vendor(args):
             return refuse("%s is a symlink" % path)
     if os.path.lexists(target) and not os.path.isdir(target):
         return refuse("%s is not a directory" % target)
+    if os.path.lexists(RECORD) and not os.path.isfile(RECORD):
+        return refuse("%s is not a regular file" % RECORD)
 
     record = {"source": SOURCE, "commit": commit,
               "files": {rel: hashlib.sha256(data).hexdigest() for rel, data in contents.items()}}
@@ -129,7 +131,13 @@ def vendor(args):
         if os.path.lexists(target):
             old = tempfile.mkdtemp(prefix=".bulletproof_core.old.", dir=VENDOR)
             os.rename(target, os.path.join(old, "bulletproof_core"))
-        os.rename(stage, target)
+        try:
+            os.rename(stage, target)
+        except OSError:
+            if old is not None:   # put the old copy back; its record is still in place
+                os.rename(os.path.join(old, "bulletproof_core"), target)
+                os.rmdir(old)
+            raise
         stage = None
         os.replace(tmp_record, RECORD)
         tmp_record = None
