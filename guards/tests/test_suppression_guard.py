@@ -171,7 +171,6 @@ def test_negative_controls():
     passed("the word noqa outside a comment passes", diff_of("src/app.py", added=['NOQA_HELP = "see docs"']))
     passed("removing a suppression passes", diff_of("src/app.py", removed=[NOQA_LINE], added=["import os"]))
     passed("removing a skip passes", diff_of("tests/test_app.py", removed=[SKIP_LINE]))
-    passed("empty diff passes", "")
     # A removed SQL comment line ("-- note") reads "--- note" in the diff: content, not a header.
     d = diff_of("db/schema.sql", removed=["-- note", "-- another"], added=["-- kept"]) + \
         diff_of("src/app.py", added=[NOQA_LINE])
@@ -423,6 +422,52 @@ def test_review_round_4_codex():
     refused("moving the root .gitlab-ci.yml into a folder is refused", d, "no longer applies")
 
 
+def test_review_round_5():
+    passed("model.fit( is not a focused test", diff_of("ml/train.py", added=["    model.fit(X, y)"]))
+    passed("fitAddon.fit() is not a focused test", diff_of("web/term.ts", added=["fitAddon.fit();"]))
+    refused("vitest it.skipIf( is refused", diff_of("web/a.test.ts", added=["it.skipIf(isCI)('works', () => {"]),
+            "skips a test")
+    refused("a Vue eslint-disable comment is refused",
+            diff_of("web/A.vue", added=["<!-- eslint-disable-next-line vue/no-v-html -->"]), "eslint-disable")
+    refused("pytest -m 'not slow' in CI is refused",
+            diff_of(".github/workflows/ci.yml", added=["      - run: pytest -m \"not slow\""]), "deselects tests")
+    d = "diff --git a/cfg dir/pytest.ini b/cfg dir/pytest.ini\ndeleted file mode 100644\nindex e69de29..0000000\n"
+    refused("an empty config file with a space in its path, deleted, is refused", d, "deletes a check config file")
+    rc, out, err = guard_on("")
+    check("an empty --diff fails closed with exit 2", rc == 2 and "REFUSED" in out and "empty" in err,
+          f"rc={rc} out={out!r} err={err!r}")
+
+
+def test_review_round_5_codex():
+    d = ("diff --git a/Makefile b/archive/Makefile\nsimilarity index 100%\nrename from Makefile\n"
+         "rename to archive/Makefile\n")
+    refused("moving the root Makefile is refused", d, "no longer applies")
+    d = ("diff --git a/tools/patterns.sh b/.semgrepignore\nsimilarity index 100%\nrename from tools/patterns.sh\n"
+         "rename to .semgrepignore\n")
+    refused("renaming a file into .semgrepignore is refused", d, "renames a file into a check config file")
+    d = 'diff --git "a/pkg\\twith/pytest.ini" "b/pkg\\twith/pytest.ini"\ndeleted file mode 100644\nindex e69de29..0000000\n'
+    refused("an empty config file with a quoted path, deleted, is refused", d, "deletes a check config file")
+    for name, text in [("a new file truncated after --- /dev/null", "diff --git a/x.py b/x.py\nnew file mode 100644\n"
+                        "--- /dev/null\n"), ("a lone diff --git line", "diff --git a/x.py b/x.py\n"),
+                       ("a misspelled no-newline annotation", "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n"
+                        "@@ -0,0 +1,2 @@\n+x\n\\ No newline here\n+y\n")]:
+        rc, out, err = guard_on(text)
+        check(f"{name} fails closed with exit 2", rc == 2 and "REFUSED" in out, f"rc={rc} out={out!r} err={err!r}")
+    refused("the second of two same-named thresholds weakened is refused",
+            diff_of(".github/workflows/ci.yml", removed=["      - run: npx eslint a --max-warnings 0 && npx eslint b "
+                                                         "--max-warnings 0"],
+                    added=["      - run: npx eslint a --max-warnings 0 && npx eslint b --max-warnings 10"]),
+            "warnings limit")
+    passed("control: both thresholds kept passes",
+           diff_of(".github/workflows/ci.yml", removed=["      - run: npx eslint a --max-warnings 0 && npx eslint b "
+                                                        "--max-warnings 0"],
+                   added=["      - run: npx eslint a --max-warnings 0 && npx eslint b --max-warnings 0  # both"]))
+    refused("removing check_untyped_defs = True is refused", diff_of("mypy.ini", removed=["check_untyped_defs = True"]),
+            "strictness")
+    refused("pytest .skip( with a space is refused", diff_of("tests/test_a.py", added=["    pytest .skip('later')"]),
+            "skips a test")
+
+
 def test_exception_record_errors():
     d = diff_of("src/app.py", added=[NOQA_LINE])
     for name, exc in [("no reason", {"exceptions": [{"path": "src/app.py", "line": NOQA_LINE}]}),
@@ -508,7 +553,8 @@ if __name__ == "__main__":
                test_exception_record_errors, test_git_modes, test_review_round_1, test_review_round_1_agy,
                test_review_round_2, test_review_round_2_codex,
                test_review_round_3, test_review_round_3_codex,
-               test_review_round_4, test_review_round_4_codex]:
+               test_review_round_4, test_review_round_4_codex,
+               test_review_round_5, test_review_round_5_codex]:
         fn()
     print(f"\n{COUNT[0] - len(FAILURES)}/{COUNT[0]} passed")
     sys.exit(1 if FAILURES else 0)

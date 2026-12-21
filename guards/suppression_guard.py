@@ -81,12 +81,12 @@ Standard library only; Python 3.9+.
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import json
 import os
 import re
 import subprocess
 import sys
-from collections import Counter
 from pathlib import PurePosixPath
 from typing import Iterable, NamedTuple, Optional
 
@@ -102,7 +102,7 @@ SUPPRESSION_MARKERS = [
     ("noqa", re.compile(r"#\s*(?:(?:flake8|ruff)\s*:\s*)?noqa\b", re.I)),
     ("type: ignore", re.compile(r"#\s*type:\s*ignore\b")),
     ("nosec", re.compile(r"(?:#|//)\s*#?nosec\b")),
-    ("eslint-disable", re.compile(r"(?://|/\*|^)\s*\*?\s*eslint-disable\b")),
+    ("eslint-disable", re.compile(r"(?://|/\*|<!--|\{/\*|^)\s*\*?\s*eslint-disable\b")),
     ("@ts-ignore", re.compile(r"@ts-ignore\b")),
     ("@ts-nocheck", re.compile(r"@ts-nocheck\b")),
     ("@ts-expect-error", re.compile(r"@ts-expect-error\b")),
@@ -122,12 +122,12 @@ SUPPRESSION_MARKERS = [
 
 SKIP_MARKERS = [
     ("pytest.mark.skip", re.compile(r"\b(?:pytest\s*\.\s*)?mark\s*\.\s*(?:skip|skipif|xfail)\b")),
-    ("pytest.skip()", re.compile(r"\bpytest\.(?:skip|xfail|importorskip)\s*\(")),
+    ("pytest.skip()", re.compile(r"\bpytest\s*\.\s*(?:skip|xfail|importorskip)\s*\(")),
     ("unittest.skip", re.compile(r"\bunittest\.(?:skip(?:If|Unless)?|expectedFailure)\b|@expectedFailure\b")),
     ("skipTest()", re.compile(r"\.skipTest\s*\(")),
     ("raise SkipTest", re.compile(r"\braise\s+(?:unittest\.)?SkipTest\b")),
-    ("it/test/describe.skip()", re.compile(r"\b(?:it|test|describe|context|suite)\.(?:skip|only)\b")),
-    ("xit/xtest/xdescribe()", re.compile(r"\bx(?:it|test|describe)\s*\(|\bf(?:it|describe)\s*\(|\btest\.fixme\b")),
+    ("it/test/describe.skip()", re.compile(r"\b(?:it|test|describe|context|suite)\.(?:skip|only|skipIf|runIf|todo)\b")),
+    ("xit/xtest/xdescribe()", re.compile(r"\bx(?:it|test|describe)\s*\(|^\s*f(?:it|describe)\s*\(|\btest\.fixme\b")),
     ("t.Skip()", re.compile(r"\b[tb]\.Skip(?:f|Now)?\s*\(")),
     ("@Disabled", re.compile(r"@Disabled\b")),
     ("@Ignore", re.compile(r"@Ignore\b")),
@@ -164,7 +164,7 @@ LOOSEN_ADDED = [
     ("--no-verify", re.compile(r"--no-verify\b")),
     ("fail_ci_if_error: false", re.compile(r"fail_ci_if_error:\s*[\"']?false\b", re.I)),
     ("exit-code: 0", re.compile(r"\bexit-code:\s*[\"']?0\b", re.I)),
-    ("deselects tests", re.compile(r"--deselect\b|\s-k\s+[\"']?not\b")),
+    ("deselects tests", re.compile(r"--deselect\b|\s-[km]\s+[\"']?not\b")),
     ("turns strictness off", re.compile(
         r"[\"']?(?:strict\w*|noImplicit\w*|noUnused\w*|disallow_\w+|warn_\w+|check_untyped_defs)[\"']?\s*[:=]\s*"
         r"false\b", re.I)),
@@ -178,7 +178,7 @@ ENABLING = re.compile(r"""^\s*["']?(?!warn_|disallow_|strict|noImplicit|noUnused
                       r"""(?:ignore|skip|disable|exclude)[\w.-]*["']?\s*[:=]\s*["']?false["']?\s*,?\s*$""", re.I)
 ESLINT_OFF = re.compile(r"""[:=]\s*["']?(?:off|0)["']?\s*,?\s*$""", re.I)
 CI_NAMES = {".gitlab-ci.yml", "Jenkinsfile", "azure-pipelines.yml", ".travis.yml", "Makefile", "tox.ini", "noxfile.py"}
-ROOT_SCOPED = {".gitlab-ci.yml", ".travis.yml", "azure-pipelines.yml", "Jenkinsfile", ".pre-commit-config.yaml",
+ROOT_SCOPED = {"Makefile", "noxfile.py", ".gitlab-ci.yml", ".travis.yml", "azure-pipelines.yml", "Jenkinsfile", ".pre-commit-config.yaml",
                "pyproject.toml", "setup.cfg", "tox.ini", "pytest.ini", ".flake8", "mypy.ini", ".coveragerc",
                "ruff.toml", ".ruff.toml", ".eslintrc", "tsconfig.json"}
 FLAG_RULES = {"continue-on-error: true", "allow_failure: true", "|| true", "set +e", "if: false", "--exit-zero",
@@ -187,7 +187,7 @@ FLAG_RULES = {"continue-on-error: true", "allow_failure: true", "|| true", "set 
 TIGHTEN_REMOVED = [
     ("removes a coverage threshold", re.compile(r"(fail_under|--cov-fail-under|fail-under)", re.I), "lower"),
     ("removes a warnings limit", re.compile(r"(--max-warnings)", re.I), "higher"),
-    ("removes a strictness setting", re.compile(r"(\bstrict\w*|disallow_\w+|warn_unused_ignores|noImplicit\w*)",
+    ("removes a strictness setting", re.compile(r"(\bstrict\w*|disallow_\w+|warn_unused_ignores|check_untyped_defs|noImplicit\w*)",
                                                 re.I), None),
     ("removes selected rules", re.compile(r"^\s*((?:extend-)?select)\b", re.I), None),
     ("removes a warnings-as-errors setting", re.compile(r"(filterwarnings|-W\s*error|-Werror)", re.I), None),
@@ -285,7 +285,7 @@ def parse_diff(text: str) -> tuple[list[Section], list[Line]]:
     sections: list[Section] = []
     lines: list[Line] = []
     cur = {"old": None, "new": None, "renamed": False, "deleted": False, "rename_from": None, "rename_to": None,
-           "plus_seen": False, "minus_header": False, "hunks": 0}
+           "plus_seen": False, "minus_header": False, "hunks": 0, "meta": False}
     open_section = False
     old_no = new_no = old_left = new_left = 0
     hunk_id = -1
@@ -293,9 +293,11 @@ def parse_diff(text: str) -> tuple[list[Section], list[Line]]:
 
     def close() -> None:
         nonlocal open_section
-        if open_section and cur["old"] is not None and not cur["plus_seen"] and not cur["renamed"] \
-                and not cur["deleted"]:
-            raise GuardError(f"the diff is truncated: {_safe(cur['old'])} has a --- header and no +++ header")
+        if open_section and cur["minus_header"] and not cur["plus_seen"]:
+            raise GuardError(f"the diff is truncated: {_safe(cur['old'] or '/dev/null')} has a --- header and no "
+                             f"+++ header")
+        if open_section and not cur["minus_header"] and not cur["meta"]:
+            raise GuardError("the diff is truncated: a `diff --git` line with nothing after it")
         if open_section and cur["plus_seen"] and cur["hunks"] == 0:
             raise GuardError(f"the diff is truncated: {_safe(cur['new'] or cur['old'] or '?')} has file headers and "
                              f"no hunk")
@@ -310,7 +312,7 @@ def parse_diff(text: str) -> tuple[list[Section], list[Line]]:
         nonlocal open_section
         close()
         cur.update(old=None, new=None, renamed=False, deleted=False, rename_from=None, rename_to=None,
-                   plus_seen=False, minus_header=False, hunks=0)
+                   plus_seen=False, minus_header=False, hunks=0, meta=False)
         open_section = True
 
     raw_lines = text.split("\n")
@@ -320,8 +322,8 @@ def parse_diff(text: str) -> tuple[list[Section], list[Line]]:
         if raw.endswith("\r"):
             raw = raw[:-1]
         if old_left > 0 or new_left > 0:
-            if raw.startswith("\\ "):
-                continue  # "\ No newline at end of file"
+            if raw == "\\ No newline at end of file":
+                continue
             tag, body = raw[:1], raw[1:]
             sec = len(sections)
             if tag == "+" and new_left > 0:
@@ -345,7 +347,12 @@ def parse_diff(text: str) -> tuple[list[Section], list[Line]]:
                                                   if m else None) or ""
             if not target or _is_config(target) or PurePosixPath(target).suffix.lower() in CODE_SUFFIXES:
                 raise GuardError(f"the diff shows {target} as binary; make it with `git diff --text`")
+            cur["meta"] = True
             continue
+        if open_section and raw.startswith(("old mode ", "new mode ", "deleted file mode ", "new file mode ",
+                                            "similarity index ", "dissimilarity index ", "index ", "rename from ",
+                                            "rename to ", "copy from ", "copy to ")):
+            cur["meta"] = True
         if raw.startswith("diff --git ") or (raw.startswith("--- ") and not open_section):
             recognised = True
             start()
@@ -353,9 +360,17 @@ def parse_diff(text: str) -> tuple[list[Section], list[Line]]:
                 cur["old"] = _side_path(raw[4:], "a/")
                 cur["minus_header"] = True
             else:  # a section with no ---/+++ lines (an empty file deleted or added) is named by this line
-                gm = re.match(r"diff --git a/(\S+) b/(\S+)$", raw)
-                if gm:
-                    cur["rename_from"], cur["rename_to"] = gm.group(1), gm.group(2)
+                rest = raw[len("diff --git "):]
+                half = (len(rest) - 1) // 2
+                qm = re.match(r'("(?:[^"\\]|\\.)*") ("(?:[^"\\]|\\.)*")$', rest)
+                if qm:  # git quotes a path with special characters on both sides
+                    cur["rename_from"], cur["rename_to"] = _side_path(qm.group(1), "a/"), _side_path(qm.group(2), "b/")
+                elif rest.startswith("a/") and rest[half:half + 3] == " b/" and rest[2:half] == rest[half + 3:]:
+                    cur["rename_from"] = cur["rename_to"] = rest[2:half]  # the same path on both sides, spaces too
+                else:
+                    gm = re.match(r"diff --git a/(\S+) b/(\S+)$", raw)
+                    if gm:
+                        cur["rename_from"], cur["rename_to"] = gm.group(1), gm.group(2)
         elif raw.startswith("--- "):
             recognised = True
             if cur["plus_seen"]:
@@ -435,10 +450,19 @@ def _comment_free(text: str) -> str:
     return re.sub(r"(^|\s)#.*$", "", text)
 
 
+def _numbers(text: str, key: str) -> list[Optional[float]]:
+    """The number given to each `key` on this line, in order (`fail_under = 85`, `--max-warnings 0 ... --max-warnings
+    10`); None for an occurrence with no number."""
+    out: list[Optional[float]] = []
+    for m in re.finditer(re.escape(key), text, re.I):
+        n = re.match(r"""["']?\s*[:=\s]\s*["']?(-?\d+(?:\.\d+)?)""", text[m.end():])
+        out.append(float(n.group(1)) if n else None)
+    return out
+
+
 def _number(text: str, key: str) -> Optional[float]:
-    """The number given to `key` on this line (`fail_under = 85`, `--cov-fail-under=85`, `--max-warnings 0`)."""
-    m = re.search(re.escape(key) + r"""["']?\s*[:=\s]\s*["']?(-?\d+(?:\.\d+)?)""", text, re.I)
-    return float(m.group(1)) if m else None
+    nums = _numbers(text, key)
+    return nums[0] if nums else None
 
 
 def _pairs_cancel(lines: list[Line], scope) -> set[int]:
@@ -525,6 +549,10 @@ def classify(sections: list[Section], lines: Iterable[Line], exceptions_path: st
                 PurePosixPath(s.old_path).parent != PurePosixPath(s.new_path or "").parent:
             findings.append(Finding(s.old_path, 0, "loosened config", "moves a check config file where it no "
                                     "longer applies", f"(file renamed to {s.new_path})"))
+        elif s.renamed and s.new_path and (_is_config(s.new_path) or PurePosixPath(s.new_path).name in IGNORE_FILES) \
+                and not _is_config(s.old_path):
+            findings.append(Finding(s.new_path, 0, "loosened config", "renames a file into a check config file "
+                                    "(its lines are not shown)", f"(file renamed from {s.old_path})"))
         elif s.renamed and _is_config(s.old_path) and (
                 not _is_config(s.new_path) or _gh_workflow(s.old_path) != _gh_workflow(s.new_path)
                 or _is_workflow(s.old_path) and not _is_workflow(s.new_path)):
@@ -602,13 +630,17 @@ def classify(sections: list[Section], lines: Iterable[Line], exceptions_path: st
                         continue  # the removed line had the check off; removing it is not a loosening
                     back = readded_settings.get((ln.section, setting), [])
                     if back and looser:
-                        old, new = _number(body, setting), [_number(b, setting) for b in back]
-                        if looser == "higher":  # --max-warnings -1 means no limit
-                            old = float("inf") if old is not None and old < 0 else old
-                            new = [float("inf") if n is not None and n < 0 else n for n in new]
-                        if old is not None and all(n is not None and (n >= old if looser == "lower" else n <= old)
-                                                   for n in new):
-                            continue  # the same threshold came back at least as strict
+                        def norm(v):  # --max-warnings -1 means no limit
+                            return float("inf") if looser == "higher" and v is not None and v < 0 else v
+                        olds = [norm(v) for v in _numbers(body, setting)]
+
+                        def as_strict(line: str) -> bool:  # every occurrence, position by position
+                            news = [norm(v) for v in _numbers(line, setting)]
+                            return len(news) == len(olds) and all(
+                                o is not None and n is not None and (n >= o if looser == "lower" else n <= o)
+                                for o, n in zip(olds, news))
+                        if olds and all(as_strict(b) for b in back):
+                            continue  # the same thresholds came back at least as strict
                     elif back:
                         continue  # the setting came back; an added line that turns it off is caught on its own
                     hit = label
@@ -748,6 +780,8 @@ def run(args: argparse.Namespace) -> int:
         except OSError as exc:
             raise GuardError(f"cannot read the diff {args.diff}: {exc}") from None
         text = raw.decode("utf-8", "surrogateescape")
+        if not text.strip():
+            raise GuardError("the diff is empty: nothing was checked (a failed `git diff` in a pipe looks like this)")
     else:
         text = diff_from_git(args.repo, args.base, args.head)
         since = (_git(args.repo, "merge-base", _check_ref(args.base), _check_ref(args.head)) or "").strip() \
@@ -768,8 +802,17 @@ def run(args: argparse.Namespace) -> int:
         old = parse_exceptions(base_record, f"{args.base}:{EXCEPTIONS_FILE}") if base_record is not None else []
     except GuardError:
         old = []
-    new_entries = [e for e in exceptions if (e["path"], e["line"]) not in {(o["path"], o["line"]) for o in old}] \
-        if args.base and not args.exceptions else []
+    if args.base and not args.exceptions:  # entry for entry: a second record for the same line is new too
+        left = Counter((o["path"], o["line"], o["reason"]) for o in old)
+        new_entries = []
+        for e in exceptions:
+            k = (e["path"], e["line"], e["reason"])
+            if left[k] > 0:
+                left[k] -= 1
+            else:
+                new_entries.append(e)
+    else:
+        new_entries = []
 
     sections, lines = parse_diff(text)
     findings = classify(sections, lines, EXCEPTIONS_FILE)
