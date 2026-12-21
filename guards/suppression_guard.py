@@ -24,8 +24,10 @@ exception record names the file, the line and the reason:
      `set +e`, `if: false`, `--exit-zero`, `--no-verify`, or turns strictness off; an
      entry added inside an existing ignore/exclude/disable list (seen through the diff's
      context lines); any entry added to a scanner ignore file (.gitleaksignore,
-     .semgrepignore, .trivyignore, .eslintignore, .prettierignore); a removed threshold
-     or strictness setting that does not come back at least as strict;
+     .semgrepignore, .trivyignore, .eslintignore, .prettierignore); a removed numeric
+     threshold (coverage fail-under, --max-warnings) that does not come back at least as
+     strict, and a removed strictness, select or warnings-as-errors setting whose key does
+     not come back;
      a removed CI line (a workflow, .gitlab-ci.yml, Jenkinsfile, Makefile, package.json, tox
      or nox file) that ran or used a test, lint or scan tool no added line of that file runs
      again; a deleted config file; and a workflow renamed out of .github/workflows.
@@ -51,14 +53,20 @@ must exist). A malformed record is an error, never an empty list. A change can a
 own exception record, so protect `.bulletproof/` with CODEOWNERS: the record is how a
 person, not the change's author, accepts a suppression.
 
-LIMITS. Markers are matched as text, so one inside a string or docstring of a code file
+LIMITS. A removed CI command counts as restored when an added line of the same file names
+the same tool, whatever that line does with it. A non-numeric setting that comes back weaker under the same key (select = ["ALL"]
+to select = ["E"], filterwarnings error to default) is not judged, unless the new line
+itself matches an added-line rule. package.json is not checked (its dependency names
+collide with the config words). Aliased imports (`from pytest import skip`) are not
+followed. Markers are matched as text, so one inside a string or docstring of a code file
 counts. An entry added deep inside a long multi-line list is seen only when the list's key
 is within the diff's context (five lines in git mode). Config rules match words such as
 `exclude` and `skip`, so a routine exclusion needs an exception record: the guard errs on
 refusing.
 
-Output: one line per finding (at most 120 characters of the line), then a verdict line
-that starts REFUSED or PASSED. Exit codes: 0 passed, 1 refused, 2 could not check (bad
+Output: one line per finding (at most 120 characters of the line, control characters
+escaped), then a verdict line that starts REFUSED or PASSED; a check that could not run
+also prints a REFUSED line, so read the exit code to tell a refusal from an error. Exit codes: 0 passed, 1 refused, 2 could not check (bad
 arguments, git failure, an unreadable or truncated diff, an unreadable file, a malformed
 exception record, any internal error). It fails CLOSED.
 
@@ -125,7 +133,7 @@ CONFIG_NAMES = {
     "pyproject.toml", "setup.cfg", "tox.ini", "pytest.ini", ".flake8", ".pylintrc", "pylintrc",
     "mypy.ini", ".mypy.ini", "ruff.toml", ".ruff.toml", ".coveragerc", ".eslintrc", "tsconfig.json",
     ".golangci.yml", ".golangci.yaml", ".rubocop.yml", ".pre-commit-config.yaml", ".gitlab-ci.yml",
-    ".gitleaks.toml", ".bandit", "Jenkinsfile", "azure-pipelines.yml", ".travis.yml", "package.json",
+    ".gitleaks.toml", ".bandit", "Jenkinsfile", "azure-pipelines.yml", ".travis.yml",
     "Makefile", "codecov.yml", ".codecov.yml", "sonar-project.properties", "noxfile.py",
 }
 CONFIG_PATTERNS = [
@@ -142,8 +150,8 @@ LOOSEN_ADDED = [
     ("adds an exclusion", re.compile(r"\b(?:extend-exclude|exclude|omit)\b", re.I)),
     ("disables a rule", re.compile(r"disable|[\"']off[\"']", re.I)),
     ("skips a check", re.compile(r"\bskip|SKIP=", re.I)),
-    ("continue-on-error: true", re.compile(r"continue-on-error:\s*true\b", re.I)),
-    ("allow_failure: true", re.compile(r"allow_failure:\s*true\b", re.I)),
+    ("continue-on-error: true", re.compile(r"continue-on-error:\s*[\"']?true\b", re.I)),
+    ("allow_failure: true", re.compile(r"allow_failure:\s*[\"']?true\b", re.I)),
     ("|| true", re.compile(r"\|\|\s*(?:true|:|exit\s+0)\s*(?:$|[;)&|#\"'])")),
     ("set +e", re.compile(r"\bset\s+\+e\b")),
     ("if: false", re.compile(r"^\s*-?\s*if:\s*(?:false|\$\{\{\s*false\s*\}\})\s*$", re.I)),
@@ -155,9 +163,11 @@ LOOSEN_ADDED = [
 ]
 # Words that look like a loosening but are not one; removed from a line before it is matched.
 BENIGN = re.compile(r"--disable-pip-version-check|exclude-newer\b", re.I)
+# `ignore_missing_imports = false`, `"skipLibCheck": false`: turning an ignore OFF enables checking.
+ENABLING = re.compile(r"""^\s*["']?[\w.-]*(?:ignore|skip|disable|exclude)[\w.-]*["']?\s*[:=]\s*["']?false["']?\s*,?\s*$""",
+                      re.I)
 ESLINT_OFF = re.compile(r"""[:=]\s*["']?(?:off|0)["']?\s*,?\s*$""", re.I)
-CI_NAMES = {".gitlab-ci.yml", "Jenkinsfile", "azure-pipelines.yml", ".travis.yml", "Makefile", "package.json",
-            "tox.ini", "noxfile.py"}
+CI_NAMES = {".gitlab-ci.yml", "Jenkinsfile", "azure-pipelines.yml", ".travis.yml", "Makefile", "tox.ini", "noxfile.py"}
 # A removed setting that made a check stricter, its key, and which way is looser for a number.
 TIGHTEN_REMOVED = [
     ("removes a coverage threshold", re.compile(r"(fail_under|--cov-fail-under|fail-under)", re.I), "lower"),
@@ -239,6 +249,9 @@ def _side_path(raw: str, prefix: str) -> Optional[str]:
     return raw[len(prefix):] if raw.startswith(prefix) else raw
 
 
+CODE_SUFFIXES = {".py", ".pyi", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".go", ".rb", ".java", ".kt", ".rs",
+                 ".sh", ".bash", ".c", ".cc", ".cpp", ".h", ".hpp", ".cs", ".php", ".swift", ".scala", ".toml",
+                 ".yml", ".yaml", ".json", ".cfg", ".ini"}
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
@@ -260,10 +273,14 @@ def parse_diff(text: str) -> tuple[list[Section], list[Line]]:
 
     def close() -> None:
         nonlocal open_section
+        if open_section and cur["old"] is not None and not cur["plus_seen"] and not cur["renamed"] \
+                and not cur["deleted"]:
+            raise GuardError(f"the diff is truncated: {cur['old']} has a --- header and no +++ header")
         if open_section:
             old = cur["old"] if cur["old"] is not None or not cur["rename_from"] else cur["rename_from"]
             new = cur["new"] if cur["new"] is not None or not cur["rename_to"] else cur["rename_to"]
-            sections.append(Section(old, new, cur["renamed"], cur["deleted"]))
+            deleted = cur["deleted"] or (cur["plus_seen"] and cur["new"] is None and old is not None)
+            sections.append(Section(old, new, cur["renamed"], deleted))
         open_section = False
 
     def start() -> None:
@@ -297,6 +314,15 @@ def parse_diff(text: str) -> tuple[list[Section], list[Line]]:
                 old_no, new_no, old_left, new_left = old_no + 1, new_no + 1, old_left - 1, new_left - 1
                 continue
             raise GuardError(f"the diff is truncated or malformed: a hunk of {cur['new'] or cur['old']} ends early")
+        if raw.startswith(("diff --cc ", "diff --combined ", "@@@")):
+            raise GuardError("the diff is a combined (merge) diff, which this guard cannot read; check each parent")
+        if raw.startswith("Binary files ") or raw.startswith("GIT binary patch"):
+            m = re.match(r"Binary files (.+) and (.+) differ$", raw)
+            target = cur["new"] or cur["old"] or (_side_path(m.group(2), "b/") or _side_path(m.group(1), "a/")
+                                                  if m else None) or ""
+            if not target or _is_config(target) or PurePosixPath(target).suffix.lower() in CODE_SUFFIXES:
+                raise GuardError(f"the diff shows {target} as binary; make it with `git diff --text`")
+            continue
         if raw.startswith("diff --git ") or (raw.startswith("--- ") and not open_section):
             recognised = True
             start()
@@ -318,9 +344,14 @@ def parse_diff(text: str) -> tuple[list[Section], list[Line]]:
             cur["old"] = cur["old"] or cur["rename_from"]
         elif raw.startswith("deleted file mode"):
             cur["deleted"] = True
+        elif raw.startswith(("+", "-", " ")) and not raw.startswith(("+++", "---")):
+            raise GuardError(f"the diff is malformed: a line outside any hunk ({raw[:40]!r}); a hunk holds more "
+                             f"lines than its header announces")
         else:
             m = _HUNK.match(raw)
             if m:
+                if cur["old"] is not None and not cur["plus_seen"] and not cur["renamed"]:
+                    raise GuardError("the diff is malformed: a hunk with no +++ header")
                 recognised = True
                 if not open_section:
                     start()
@@ -346,8 +377,8 @@ def _is_workflow(path: Optional[str]) -> bool:
     if not path:
         return False
     p = PurePosixPath(path)
-    in_workflows = len(p.parts) >= 3 and p.parts[-3] == ".github" and p.parts[-2] == "workflows"
-    in_circle = len(p.parts) >= 2 and p.parts[-2] == ".circleci"
+    in_workflows = len(p.parts) == 3 and p.parts[0] == ".github" and p.parts[1] == "workflows"
+    in_circle = len(p.parts) == 2 and p.parts[0] == ".circleci"
     action = p.name in ("action.yml", "action.yaml")
     return (in_workflows or in_circle or action) and p.suffix.lower() in (".yml", ".yaml")
 
@@ -368,8 +399,9 @@ def _comment_free(text: str) -> str:
     return re.sub(r"(^|\s)#.*$", "", text)
 
 
-def _number(text: str) -> Optional[float]:
-    m = re.search(r"[:=\s]\s*(-?\d+(?:\.\d+)?)\s*[,\"']?\s*$", text) or re.search(r"(-?\d+(?:\.\d+)?)", text)
+def _number(text: str, key: str) -> Optional[float]:
+    """The number given to `key` on this line (`fail_under = 85`, `--cov-fail-under=85`, `--max-warnings 0`)."""
+    m = re.search(re.escape(key) + r"""["']?\s*[:=\s]\s*["']?(-?\d+(?:\.\d+)?)""", text, re.I)
     return float(m.group(1)) if m else None
 
 
@@ -391,11 +423,38 @@ def _pairs_cancel(lines: list[Line], scope) -> set[int]:
     return out
 
 
+def _governing_keys(lines: list[Line]) -> list[Optional[str]]:
+    """For each line of a config file, the list key it sits under, as far as the hunk shows it."""
+    out: list[Optional[str]] = []
+    gov: dict[tuple[int, str], Optional[str]] = {}
+    for ln in lines:
+        side = "-" if ln.kind == "-" else "+"
+        key = (ln.hunk, side)
+        if _is_config(ln.path):
+            stripped = ln.text.strip()
+            km = KEY_LINE.match(ln.text)
+            if km:
+                out.append(km.group(1))
+                for s in ("-", "+") if ln.kind == " " else (side,):
+                    gov[(ln.hunk, s)] = km.group(1)
+                continue
+            if stripped.startswith(("]", "}")) or (stripped and not ln.text[:1].isspace() and
+                                                   not stripped.startswith(("-", "\"", "'"))):
+                for s in ("-", "+") if ln.kind == " " else (side,):
+                    gov[(ln.hunk, s)] = None
+        out.append(gov.get(key))
+    return out
+
+
 def classify(sections: list[Section], lines: Iterable[Line], exceptions_path: str) -> list[Finding]:
     lines = list(lines)
     findings: list[Finding] = []
     same_hunk = _pairs_cancel(lines, lambda ln: ln.hunk)
-    same_file = _pairs_cancel(lines, lambda ln: ln.section)
+    gov_at = _governing_keys(lines)
+    # a config line cancels only within its file AND under the same list key: an entry moved from `select`
+    # to `ignore` is an addition to `ignore`
+    keyed = [ln._replace(section=(ln.section, gov_at[i])) for i, ln in enumerate(lines)]
+    same_file = _pairs_cancel(keyed, lambda ln: ln.section)
 
     for s in sections:
         if s.deleted and _is_config(s.old_path):
@@ -420,19 +479,11 @@ def classify(sections: list[Section], lines: Iterable[Line], exceptions_path: st
             if m:
                 readded_settings.setdefault((ln.section, m.group(1).lower()), []).append(body)
 
-    governing: dict[int, Optional[str]] = {}  # hunk -> the list key the next item belongs to
     for i, ln in enumerate(lines):
         stripped = ln.text.strip()
         path = ln.path
         name = PurePosixPath(path).name
         config = _is_config(path)
-        if config and ln.kind in (" ", "+"):
-            km = KEY_LINE.match(ln.text)
-            if km:
-                governing[ln.hunk] = km.group(1)
-            elif stripped.startswith(("]", "}")) or (stripped and not ln.text[:1].isspace() and
-                                                     not stripped.startswith(("-", "\"", "'"))):
-                governing[ln.hunk] = None
         if ln.kind == " " or not stripped:
             continue
         if path == exceptions_path:
@@ -454,10 +505,11 @@ def classify(sections: list[Section], lines: Iterable[Line], exceptions_path: st
             if config and i not in same_file:
                 body = ln.text if "||" in ln.text or _is_workflow(path) and "#" in ln.text else _comment_free(ln.text)
                 body = BENIGN.sub("", body)
-                hit = next((label for label, rx in LOOSEN_ADDED if rx.search(body)), None)
+                hit = None if ENABLING.search(body) else next((label for label, rx in LOOSEN_ADDED
+                                                                if rx.search(body)), None)
                 if hit is None and "eslint" in name.lower() and ESLINT_OFF.search(body):
                     hit = "disables a rule"
-                key = governing.get(ln.hunk)
+                key = gov_at[i]
                 if hit is None and key and LOOSEN_WORDS.search(key) and LIST_ITEM.match(ln.text) and \
                         not KEY_LINE.match(ln.text):
                     hit = f"adds an entry to `{key}`"
@@ -472,9 +524,10 @@ def classify(sections: list[Section], lines: Iterable[Line], exceptions_path: st
                 m = rx.search(body)
                 if not m:
                     continue
-                back = readded_settings.get((ln.section, m.group(1).lower()), [])
+                setting = m.group(1).lower()
+                back = readded_settings.get((ln.section, setting), [])
                 if back and looser:
-                    old, new = _number(body), [_number(b) for b in back]
+                    old, new = _number(body, setting), [_number(b, setting) for b in back]
                     if old is not None and all(n is not None and (n >= old if looser == "lower" else n <= old)
                                                for n in new):
                         break  # the same threshold came back at least as strict
@@ -550,7 +603,9 @@ def _git(repo: str, *args: str, ok_missing: bool = False) -> Optional[str]:
 
 
 def diff_from_git(repo: str, base: str, head: Optional[str]) -> str:
-    common = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/",
+    # --text: a file .gitattributes marks binary (or -diff) is still shown line by line, so a change cannot hide
+    # its own markers by declaring the file binary.
+    common = ["diff", "--text", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/",
               f"-U{CONTEXT}", "-M"]
     if head:
         return _git(repo, *common, f"{_check_ref(base)}...{_check_ref(head)}", "--") or ""
@@ -568,12 +623,10 @@ def diff_from_git(repo: str, base: str, head: Optional[str]) -> str:
                 raw = fh.read()
         except OSError as exc:
             raise GuardError(f"cannot read the untracked file {rel}: {exc}") from None
-        if b"\0" in raw[:8192]:
-            continue  # binary, as git itself would show it
         body = raw.decode("utf-8", "surrogateescape").split("\n")
         if body and body[-1] == "":
             body.pop()
-        quoted = '"' + rel.replace("\\", "\\\\").replace('"', '\\"').replace("\t", "\\t") + '"'
+        quoted = '"' + rel.replace("\\", "\\\\").replace('"', '\\"').replace("\t", "\\t").replace("\n", "\\n") + '"'
         text += f"diff --git a/{rel} b/{rel}\nnew file mode 100644\n--- /dev/null\n+++ {quoted[0]}b/{quoted[1:]}\n"
         text += f"@@ -0,0 +1,{len(body)} @@\n" + "".join(f"+{b}\n" for b in body)
     return text
@@ -588,12 +641,22 @@ def _record_at(repo: str, ref: Optional[str]) -> Optional[str]:
             return None
         except OSError as exc:
             raise GuardError(f"cannot read {EXCEPTIONS_FILE}: {exc}") from None
-    return _git(repo, "show", f"{_check_ref(ref)}:{EXCEPTIONS_FILE}", ok_missing=True)
+    listed = _git(repo, "ls-tree", "--name-only", _check_ref(ref), "--", EXCEPTIONS_FILE)
+    if not (listed or "").strip():
+        return None  # the ref has no record (a bad ref already failed above)
+    return _git(repo, "show", f"{ref}:{EXCEPTIONS_FILE}")
+
+
+def _safe(text: str) -> str:
+    """Untrusted text for one log line: control characters (a newline that could forge a verdict line, ESC) escaped."""
+    return "".join(c if c.isprintable() or c == " " else repr(c)[1:-1] for c in text)
 
 
 def run(args: argparse.Namespace) -> int:
     if args.head and not args.base:
         raise GuardError("--head needs --base")
+    if args.base:  # every path git prints and every record path is relative to the repository's top
+        args.repo = (_git(args.repo, "rev-parse", "--show-toplevel") or "").strip() or args.repo
     base_record = None
     if args.diff is not None:
         try:
@@ -603,7 +666,9 @@ def run(args: argparse.Namespace) -> int:
         text = raw.decode("utf-8", "surrogateescape")
     else:
         text = diff_from_git(args.repo, args.base, args.head)
-        base_record = _record_at(args.repo, args.base)
+        since = (_git(args.repo, "merge-base", _check_ref(args.base), _check_ref(args.head)) or "").strip() \
+            if args.head else args.base
+        base_record = _record_at(args.repo, since or args.base)
     if args.exceptions:
         try:
             with open(args.exceptions, encoding="utf-8") as fh:
@@ -615,7 +680,10 @@ def run(args: argparse.Namespace) -> int:
         record = _record_at(args.repo, args.head) if args.base else _record_at(args.repo, None)
         where = f"{args.head + ':' if args.head else ''}{EXCEPTIONS_FILE}"
     exceptions = parse_exceptions(record, where) if record is not None else []
-    old = parse_exceptions(base_record, f"{args.base}:{EXCEPTIONS_FILE}") if base_record is not None else []
+    try:  # the base record only decides which entries to print as new; a broken one makes them all new
+        old = parse_exceptions(base_record, f"{args.base}:{EXCEPTIONS_FILE}") if base_record is not None else []
+    except GuardError:
+        old = []
     new_entries = [e for e in exceptions if (e["path"], e["line"]) not in {(o["path"], o["line"]) for o in old}] \
         if args.base and not args.exceptions else []
 
@@ -625,12 +693,12 @@ def run(args: argparse.Namespace) -> int:
     files = len({ln.path for ln in lines if ln.kind != " "} | {s.old_path or s.new_path for s in sections})
     for f in refused:
         shown = f.text if len(f.text) <= SHOW else f.text[:SHOW - 3] + "..."
-        print(f"  {f.path}:{f.number}: {f.kind}: {f.what}: {shown}")
+        print(f"  {_safe(f.path)}:{f.number}: {f.kind}: {f.what}: {_safe(shown)}")
     for f in allowed:
-        print(f"  {f.path}:{f.number}: {f.kind}: {f.what}: allowed by exception record")
+        print(f"  {_safe(f.path)}:{f.number}: {f.kind}: {f.what}: allowed by exception record")
     for e in new_entries:
-        print(f"  NEW exception record entry in this change: {e['path']}: {e['line'][:80]} (reason: "
-              f"{e['reason'][:80]})")
+        print(f"  NEW exception record entry in this change: {_safe(e['path'])}: {_safe(e['line'][:80])} (reason: "
+              f"{_safe(e['reason'][:80])})")
     if refused:
         print(f"REFUSED W2-7 suppression guard: {len(refused)} finding(s) in {files} changed file(s). To allow one, "
               f"add an exception record naming the file, the line and the reason to {EXCEPTIONS_FILE}")

@@ -233,7 +233,8 @@ def test_review_round_1():
     d = ('diff --git "a/src/caf\u00e9\\tx.py" "b/src/caf\u00e9\\tx.py"\n--- "a/src/caf\u00e9\\tx.py"\n'
          '+++ "b/src/caf\u00e9\\tx.py"\n@@ -0,0 +1,1 @@\n+' + NOQA_LINE + "\n")
     rc, out, _ = guard_on(d)
-    check("a quoted non-ASCII path with a tab is named correctly", rc == 1 and "src/caf\u00e9\tx.py:1" in out, out)
+    check("a quoted non-ASCII path with a tab is named correctly (tab escaped in the log)",
+          rc == 1 and "src/caf\u00e9\\tx.py:1" in out, out)
 
 
 def test_review_round_1_agy():
@@ -265,6 +266,64 @@ def test_review_round_1_agy():
                                                          added=["      - run: pytest -q --strict-markers"]))
     passed("pip --disable-pip-version-check passes",
            diff_of(".github/workflows/ci.yml", added=["      - run: pip install --disable-pip-version-check -r r.txt"]))
+
+
+def test_review_round_2():
+    refused("quoted continue-on-error is refused", diff_of(".github/workflows/ci.yml",
+                                                            added=['        continue-on-error: "true"']),
+            "continue-on-error")
+    d = ("diff --git a/.github/workflows/ci.yml b/pkg/.github/workflows/ci.yml\nsimilarity index 100%\n"
+         "rename from .github/workflows/ci.yml\nrename to pkg/.github/workflows/ci.yml\n")
+    refused("a workflow moved into a nested .github/workflows is refused", d, "no longer applies")
+    for name, text in [("combined diff", "diff --cc a.py\n@@@ -1,1 -1,1 +1,2 @@@\n  x\n++y  # noqa\n"),
+                       ("binary code file", "diff --git a/src/a.py b/src/a.py\nBinary files a/src/a.py and "
+                                            "b/src/a.py differ\n")]:
+        rc, out, err = guard_on(text)
+        check(f"{name} fails closed with exit 2", rc == 2 and "REFUSED" in out, f"rc={rc} out={out!r} err={err!r}")
+    passed("a binary image passes", "diff --git a/img/a.png b/img/a.png\nBinary files a/img/a.png and "
+                                    "b/img/a.png differ\n")
+    d = "--- a/.flake8\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-[flake8]\n"
+    refused("plain diff -u deletion of a config file is refused", d, "deletes a check config file")
+    with tempfile.TemporaryDirectory() as repo:
+        git(repo, "init", "-q", "-b", "main")
+        Path(repo, "src").mkdir()
+        Path(repo, "src", "app.py").write_text("x = 1\n")
+        Path(repo, ".bulletproof").mkdir()
+        Path(repo, ".bulletproof", "suppression-exceptions.json").write_text("{broken")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "base")
+        git(repo, "checkout", "-q", "-b", "feature")
+        Path(repo, ".gitattributes").write_text("*.py -diff\n")
+        Path(repo, "src", "app.py").write_text("x = 1  # noqa: E501\n")
+        Path(repo, ".bulletproof", "suppression-exceptions.json").write_text('{"exceptions": []}')
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "plant")
+        rc, out, err = run(["--base", "main", "--head", "feature", "--repo", repo])
+        check("git: .gitattributes -diff does not hide a marker", rc == 1 and "src/app.py:1: suppression" in out,
+              f"rc={rc} out={out!r} err={err!r}")
+        check("git: a malformed base record does not stop the check", "ERROR" not in err, err)
+        Path(repo, "src", "sub").mkdir()
+        rc, out, err = run(["--base", "main", "--head", "feature", "--repo", str(Path(repo, "src", "sub"))])
+        check("git: --repo in a subdirectory uses the top level", rc == 1 and "src/app.py:1" in out, out + err)
+
+
+def test_review_round_2_codex():
+    for name, text in [("extra + line after a hunk", diff_of("src/a.py", added=["x = 1"]) + "+y = 2  # noqa\n"),
+                       ("--- header with no +++ header", "diff --git a/pyproject.toml b/pyproject.toml\n"
+                                                          "--- a/pyproject.toml\n")]:
+        rc, out, err = guard_on(text)
+        check(f"{name} fails closed with exit 2", rc == 2 and "REFUSED" in out, f"rc={rc} out={out!r} err={err!r}")
+    refused("a lowered --cov-fail-under next to another number is refused",
+            diff_of(".github/workflows/ci.yml", removed=["      - run: pytest --cov-fail-under=90 --maxfail=1"],
+                    added=["      - run: pytest --cov-fail-under=50 --maxfail=1"]), "coverage threshold")
+    passed("a raised --cov-fail-under passes",
+           diff_of(".github/workflows/ci.yml", removed=["      - run: pytest --cov-fail-under=80 --maxfail=1"],
+                   added=["      - run: pytest --cov-fail-under=90 --maxfail=1"]))
+    d = ("diff --git a/pyproject.toml b/pyproject.toml\n--- a/pyproject.toml\n+++ b/pyproject.toml\n"
+         "@@ -1,6 +1,6 @@\n select = [\n-    \"F401\",\n     \"E\",\n ]\n ignore = [\n+    \"F401\",\n ]\n")
+    refused("an entry moved from select to ignore is refused", d, "adds an entry to `ignore`")
+    passed("ignore_missing_imports = False passes", diff_of("mypy.ini", added=["ignore_missing_imports = False"]))
+    passed("skipLibCheck false passes", diff_of("tsconfig.json", added=['"skipLibCheck": false,']))
 
 
 def test_exception_record_errors():
@@ -349,7 +408,8 @@ def test_git_modes():
 
 if __name__ == "__main__":
     for fn in [test_plan_done_check, test_markers, test_skips, test_config, test_negative_controls,
-               test_exception_record_errors, test_git_modes, test_review_round_1, test_review_round_1_agy]:
+               test_exception_record_errors, test_git_modes, test_review_round_1, test_review_round_1_agy,
+               test_review_round_2, test_review_round_2_codex]:
         fn()
     print(f"\n{COUNT[0] - len(FAILURES)}/{COUNT[0]} passed")
     sys.exit(1 if FAILURES else 0)
