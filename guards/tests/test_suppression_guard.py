@@ -478,6 +478,36 @@ def test_review_round_6_codex():
                    added=["      - run: python -m pip install -r requirements-test.txt"]))
 
 
+def test_install_exemption_is_anchored():
+    passed("an install-only line replaced is not a removed check",
+           diff_of(".github/workflows/ci.yml", removed=["      - run: pip install pytest && npm i"],
+                   added=["      - run: pip install -r requirements-test.txt"]))
+    refused("pip install x && pytest replaced by an install and echo is refused",
+            diff_of(".github/workflows/ci.yml", removed=["      - run: pip install x && pytest -q"],
+                    added=["      - run: pip install x && echo ok"]), "removes a check command")
+    refused("npm i; npm test replaced by npm i; true is refused",
+            diff_of(".github/workflows/ci.yml", removed=["      - run: npm i; npm test"],
+                    added=["      - run: npm i; true"]), "removes a check command")
+    refused("an install line that also ran ruff, removed, is refused",
+            diff_of(".github/workflows/ci.yml", removed=["      - run: pip install ruff && ruff check ."]),
+            "removes a check command")
+
+
+def test_review_round_7():
+    d = ("diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml\n--- a/.github/workflows/ci.yml\n"
+         "+++ b/.github/workflows/ci.yml\n@@ -1,3 +1,5 @@\n     exclude:\n     - os: windows-latest\n"
+         "       python: \"3.12\"\n+    - os: ubuntu-latest\n+      python: \"3.9\"\n")
+    refused("a matrix exclude item at the key's indent is refused", d, "adds an entry to `exclude`")
+    d = ("diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml\n--- a/.github/workflows/ci.yml\n"
+         "+++ b/.github/workflows/ci.yml\n@@ -1,3 +1,4 @@\n     steps:\n     - uses: actions/checkout@v4\n"
+         "     - run: pytest\n+    - run: ruff check .\n")
+    passed("control: a step added at the steps key's indent passes", d)
+    refused("pytest || echo is refused", diff_of(".github/workflows/ci.yml",
+                                                 added=["      - run: pytest || echo tests failed"]), "|| true")
+    refused("trivy --exit-code 0 is refused", diff_of(".github/workflows/ci.yml",
+                                                      added=["      - run: trivy fs --exit-code 0 ."]), "exit-code: 0")
+
+
 def test_exception_record_errors():
     d = diff_of("src/app.py", added=[NOQA_LINE])
     for name, exc in [("no reason", {"exceptions": [{"path": "src/app.py", "line": NOQA_LINE}]}),
@@ -565,7 +595,8 @@ if __name__ == "__main__":
                test_review_round_3, test_review_round_3_codex,
                test_review_round_4, test_review_round_4_codex,
                test_review_round_5, test_review_round_5_codex,
-               test_review_round_6_codex]:
+               test_review_round_6_codex, test_install_exemption_is_anchored,
+               test_review_round_7]:
         fn()
     print(f"\n{COUNT[0] - len(FAILURES)}/{COUNT[0]} passed")
     sys.exit(1 if FAILURES else 0)

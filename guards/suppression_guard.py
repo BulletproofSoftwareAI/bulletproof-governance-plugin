@@ -160,13 +160,13 @@ LOOSEN_ADDED = [
     ("skips a check", re.compile(r"\bskip|SKIP=", re.I)),
     ("continue-on-error: true", re.compile(r"continue-on-error:\s*[\"']?true\b", re.I)),
     ("allow_failure: true", re.compile(r"allow_failure:\s*[\"']?true\b", re.I)),
-    ("|| true", re.compile(r"\|\|\s*(?:true|:|exit\s+0)\s*(?:$|[;)&|#\"'])")),
+    ("|| true", re.compile(r"\|\|\s*(?:(?:true|:|exit\s+0)\s*(?:$|[;)&|#\"'])|echo\b)")),
     ("set +e", re.compile(r"\bset\s+\+e\b")),
     ("if: false", re.compile(r"^\s*-?\s*if:\s*[\"']?(?:false|\$\{\{\s*false\s*\}\})[\"']?\s*(?:#.*)?$", re.I)),
     ("--exit-zero", re.compile(r"--exit-?zero\b", re.I)),
     ("--no-verify", re.compile(r"--no-verify\b")),
     ("fail_ci_if_error: false", re.compile(r"fail_ci_if_error:\s*[\"']?false\b", re.I)),
-    ("exit-code: 0", re.compile(r"\bexit-code:\s*[\"']?0\b", re.I)),
+    ("exit-code: 0", re.compile(r"\bexit-code:\s*[\"']?0\b|--exit-code[=\s]+[\"']?0\b", re.I)),
     ("deselects tests", re.compile(r"--deselect\b|\s-[km]\s+[\"']?not\b")),
     ("turns strictness off", re.compile(
         r"[\"']?(?:strict\w*|noImplicit\w*|noUnused\w*|disallow_\w+|warn_\w+|check_untyped_defs)[\"']?\s*[:=]\s*"
@@ -463,6 +463,18 @@ def _comment_free(text: str) -> str:
     return re.sub(r"(^|\s)#.*$", "", text)
 
 
+_INSTALL_SEGMENT = re.compile(r"\s*(?:-\s*)?(?:run:\s*)?(?:sudo\s+)?(?:python3?\s+-m\s+)?"
+                              r"(?:pip3?|uv\s+pip|npm|pnpm|yarn|apt(?:-get)?|brew|gem|go)\s+(?:install|add|i)\b"
+                              r"[^&|;`$()]*")
+
+
+def _install_only(text: str) -> bool:
+    """True when every shell segment of a CI line is a package install (`pip install pytest`), so removing it
+    removes no check. A line that also runs anything else (`pip install x && echo ok`, `npm i; true`) is not."""
+    segments = [seg for seg in re.split(r"&&|\|\||;|\||\n", text) if seg.strip()]
+    return bool(segments) and all(_INSTALL_SEGMENT.fullmatch(seg) for seg in segments)
+
+
 def _numbers(text: str, key: str) -> list[Optional[float]]:
     """The number given to each `key` on this line, in order (`fail_under = 85`, `--max-warnings 0 ... --max-warnings
     10`); None for an occurrence with no number."""
@@ -523,7 +535,10 @@ def _governing_keys(lines: list[Line]) -> list[Optional[str]]:
             new = (hm.group(1), -1, True)
             name = hm.group(1)
         elif km:
-            if cur and ((cur[2] and LOOSEN_WORDS.search(cur[0])) or (not cur[2] and indent > cur[1])):
+            # an entry of the loosening table, of the key it is indented under, or a YAML list item written at
+            # the key's own indent (`exclude:` then `- os: ubuntu-latest`)
+            if cur and ((cur[2] and LOOSEN_WORDS.search(cur[0])) or (not cur[2] and indent > cur[1])
+                        or (not cur[2] and stripped.startswith("- ") and indent >= cur[1])):
                 name = cur[0]  # an entry of the loosening table, or of the key it is indented under
             else:
                 new = (km.group(1), indent, False)
@@ -660,9 +675,7 @@ def classify(sections: list[Section], lines: Iterable[Line], exceptions_path: st
                     break
                 if hit:
                     break
-            if hit is None and _is_ci(path) and not re.match(r"\s*-?\s*name:", body) and \
-                    not re.search(r"\b(?:pip3?|uv\s+pip|npm|pnpm|yarn|apt(?:-get)?|brew|gem|go)\s+(?:install|add|i)\b",
-                                  body):
+            if hit is None and _is_ci(path) and not re.match(r"\s*-?\s*name:", body) and not _install_only(body):
                 tools = {re.sub(r"\s+", " ", m.group(1).lower()) for m in CHECK_COMMAND.finditer(body)}
                 if tools - readded_tools.get(ln.section, set()):
                     hit = "removes a check command from CI"
