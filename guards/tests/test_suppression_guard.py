@@ -468,6 +468,16 @@ def test_review_round_5_codex():
             "skips a test")
 
 
+def test_review_round_6_codex():
+    rc, out, err = guard_on("diff --git a/a.py b/a.py\nindex 1111111..2222222 100644\n")
+    check("a diff truncated after its index line fails closed", rc == 2, f"rc={rc} {out!r} {err!r}")
+    d = "diff --git a/tests/a.py b/tests/b.py\nsimilarity index 100%\ncopy from tests/a.py\ncopy to tests/b.py\n"
+    refused("a whole-file copy into a checked file is refused", d, "copies a file")
+    passed("a pip install line replaced is not a removed check",
+           diff_of(".github/workflows/ci.yml", removed=["      - run: python -m pip install pytest"],
+                   added=["      - run: python -m pip install -r requirements-test.txt"]))
+
+
 def test_exception_record_errors():
     d = diff_of("src/app.py", added=[NOQA_LINE])
     for name, exc in [("no reason", {"exceptions": [{"path": "src/app.py", "line": NOQA_LINE}]}),
@@ -554,7 +564,8 @@ if __name__ == "__main__":
                test_review_round_2, test_review_round_2_codex,
                test_review_round_3, test_review_round_3_codex,
                test_review_round_4, test_review_round_4_codex,
-               test_review_round_5, test_review_round_5_codex]:
+               test_review_round_5, test_review_round_5_codex,
+               test_review_round_6_codex]:
         fn()
     print(f"\n{COUNT[0] - len(FAILURES)}/{COUNT[0]} passed")
     sys.exit(1 if FAILURES else 0)

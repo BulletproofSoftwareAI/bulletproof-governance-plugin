@@ -37,8 +37,8 @@ exception record names the file, the line and the reason:
 A line removed and added again counts as unchanged only occurrence for occurrence: in
 the same hunk for markers and skips, in the same file for config lines. Documentation
 files (.md, .rst, .txt, .adoc) are not checked for markers or skips. The exception record
-itself is not checked for markers (its "line" fields quote them); every entry a change
-adds to it is printed, so a reviewer sees it.
+itself is not checked for markers (its "line" fields quote them); in --base mode with the
+default record, every entry a change adds to it is printed, so a reviewer sees it.
 
 EXCEPTION RECORD. `.bulletproof/suppression-exceptions.json`:
 
@@ -56,7 +56,10 @@ must exist). A malformed record is an error, never an empty list. A change can a
 own exception record, so protect `.bulletproof/` with CODEOWNERS: the record is how a
 person, not the change's author, accepts a suppression.
 
-LIMITS. A key nested under an ordinary mapping (an `ignore` list inside codecov's
+LIMITS. A removed threshold counts as restored when every added line of the same file
+that sets it keeps every occurrence at least as strict; two jobs' thresholds in one file
+are not told apart. A removed line that only installs a tool is not a removed check. A key
+nested under an ordinary mapping (an `ignore` list inside codecov's
 `coverage:`) is attributed to the outer key. A setting moved to another table of the same file under the same key counts as
 unchanged. A removed CI command counts as restored when an added line of the same file names
 the same tool, whatever that line does with it. A non-numeric setting that comes back weaker under the same key (select = ["ALL"]
@@ -275,6 +278,9 @@ CODE_SUFFIXES = {".py", ".pyi", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
+PARSED_COPIES: list[str] = []  # whole-file copies the last parse_diff saw, whose lines the diff does not show
+
+
 def parse_diff(text: str) -> tuple[list[Section], list[Line]]:
     """The file sections and the added, removed and context lines of a unified diff.
 
@@ -284,8 +290,9 @@ def parse_diff(text: str) -> tuple[list[Section], list[Line]]:
     """
     sections: list[Section] = []
     lines: list[Line] = []
+    copies: list[str] = []
     cur = {"old": None, "new": None, "renamed": False, "deleted": False, "rename_from": None, "rename_to": None,
-           "plus_seen": False, "minus_header": False, "hunks": 0, "meta": False}
+           "plus_seen": False, "minus_header": False, "hunks": 0, "meta": False, "copied_to": None}
     open_section = False
     old_no = new_no = old_left = new_left = 0
     hunk_id = -1
@@ -301,6 +308,8 @@ def parse_diff(text: str) -> tuple[list[Section], list[Line]]:
         if open_section and cur["plus_seen"] and cur["hunks"] == 0:
             raise GuardError(f"the diff is truncated: {_safe(cur['new'] or cur['old'] or '?')} has file headers and "
                              f"no hunk")
+        if open_section and cur["copied_to"] and cur["hunks"] == 0 and not _is_doc(cur["copied_to"]):
+            copies.append(cur["copied_to"])
         if open_section:
             old = cur["old"] if cur["old"] is not None or not cur["rename_from"] else cur["rename_from"]
             new = cur["new"] if cur["new"] is not None or not cur["rename_to"] else cur["rename_to"]
@@ -312,7 +321,7 @@ def parse_diff(text: str) -> tuple[list[Section], list[Line]]:
         nonlocal open_section
         close()
         cur.update(old=None, new=None, renamed=False, deleted=False, rename_from=None, rename_to=None,
-                   plus_seen=False, minus_header=False, hunks=0, meta=False)
+                   plus_seen=False, minus_header=False, hunks=0, meta=False, copied_to=None)
         open_section = True
 
     raw_lines = text.split("\n")
@@ -350,7 +359,7 @@ def parse_diff(text: str) -> tuple[list[Section], list[Line]]:
             cur["meta"] = True
             continue
         if open_section and raw.startswith(("old mode ", "new mode ", "deleted file mode ", "new file mode ",
-                                            "similarity index ", "dissimilarity index ", "index ", "rename from ",
+                                            "similarity index ", "dissimilarity index ", "rename from ",
                                             "rename to ", "copy from ", "copy to ")):
             cur["meta"] = True
         if raw.startswith("diff --git ") or (raw.startswith("--- ") and not open_section):
@@ -389,6 +398,9 @@ def parse_diff(text: str) -> tuple[list[Section], list[Line]]:
             cur["renamed"], cur["rename_to"] = True, _c_unquote(raw[len("rename to "):])
             cur["new"] = cur["new"] or cur["rename_to"]
             cur["old"] = cur["old"] or cur["rename_from"]
+        elif raw.startswith("copy to "):
+            cur["copied_to"] = _c_unquote(raw[len("copy to "):])
+            cur["new"] = cur["new"] or cur["copied_to"]
         elif raw.startswith("deleted file mode"):
             cur["deleted"] = True
         elif raw.startswith(("+", "-", " ")) and not raw.startswith(("+++ ", "--- ")):
@@ -408,6 +420,7 @@ def parse_diff(text: str) -> tuple[list[Section], list[Line]]:
     if old_left > 0 or new_left > 0:
         raise GuardError("the diff is truncated: its last hunk ends early")
     close()
+    PARSED_COPIES[:] = copies
     if text.strip() and not recognised:
         raise GuardError("the input holds text but no unified diff")
     return sections, lines
@@ -647,7 +660,9 @@ def classify(sections: list[Section], lines: Iterable[Line], exceptions_path: st
                     break
                 if hit:
                     break
-            if hit is None and _is_ci(path) and not re.match(r"\s*-?\s*name:", body):
+            if hit is None and _is_ci(path) and not re.match(r"\s*-?\s*name:", body) and \
+                    not re.search(r"\b(?:pip3?|uv\s+pip|npm|pnpm|yarn|apt(?:-get)?|brew|gem|go)\s+(?:install|add|i)\b",
+                                  body):
                 tools = {re.sub(r"\s+", " ", m.group(1).lower()) for m in CHECK_COMMAND.finditer(body)}
                 if tools - readded_tools.get(ln.section, set()):
                     hit = "removes a check command from CI"
@@ -677,7 +692,7 @@ def parse_exceptions(raw: str, where: str) -> list[dict[str, str]]:
             raise GuardError(f"{where}: exception {n} names no line (\"line\", the line's text)")
         if not (isinstance(reason, str) and len(reason.strip()) >= MIN_REASON):
             raise GuardError(f"{where}: exception {n} gives no reason (\"reason\", at least {MIN_REASON} characters)")
-        path = p.strip()
+        path = p
         while path.startswith("./"):
             path = path[2:]
         out.append({"path": path, "line": line.strip(), "reason": reason.strip()})
@@ -816,6 +831,8 @@ def run(args: argparse.Namespace) -> int:
 
     sections, lines = parse_diff(text)
     findings = classify(sections, lines, EXCEPTIONS_FILE)
+    findings += [Finding(c, 0, "suppression", "copies a file whose lines the diff does not show (git diff -C)",
+                         "(file copied)") for c in PARSED_COPIES]
     refused, allowed = split_allowed(findings, exceptions)
     files = len({ln.path for ln in lines if ln.kind != " "} | {s.old_path or s.new_path for s in sections})
     for f in refused:
