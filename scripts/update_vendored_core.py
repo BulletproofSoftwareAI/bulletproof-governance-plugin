@@ -198,8 +198,7 @@ def install(contents, record, target, commit):
             with open(dst, "wb") as fh:
                 fh.write(data)
         tmp_record = os.path.join(VENDOR, ".VENDORED.%s.json" % os.urandom(8).hex())
-        fd = os.open(tmp_record, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        with open(tmp_record, "x", encoding="utf-8") as fh:   # new file, mode from the umask
             json.dump(record, fh, indent=2, sort_keys=True)
             fh.write("\n")
         # Everything is written; only renames remain, so the package and its pins change
