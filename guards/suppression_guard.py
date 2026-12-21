@@ -68,7 +68,10 @@ itself matches an added-line rule. package.json is not checked (its dependency n
 collide with the config words). Aliased imports (`from pytest import skip`) are not
 followed. Markers are matched as text, so one inside a string or docstring of a code file
 counts. An entry added deep inside a long multi-line list is seen only when the list's key
-is within the diff's context (five lines in git mode). Config rules match words such as
+is within the diff's context (five lines in git mode). A saved --diff cut off right after a
+`new file mode` or `deleted file mode` line is not told from an empty file (--base mode
+makes its own diff and is not affected). A config file moved to another folder, a monorepo
+move included, is refused: it may no longer apply where it did. Config rules match words such as
 `exclude` and `skip`, so a routine exclusion needs an exception record: the guard errs on
 refusing.
 
@@ -129,7 +132,7 @@ SKIP_MARKERS = [
     ("unittest.skip", re.compile(r"\bunittest\.(?:skip(?:If|Unless)?|expectedFailure)\b|@expectedFailure\b")),
     ("skipTest()", re.compile(r"\.skipTest\s*\(")),
     ("raise SkipTest", re.compile(r"\braise\s+(?:unittest\.)?SkipTest\b")),
-    ("it/test/describe.skip()", re.compile(r"\b(?:it|test|describe|context|suite)\s*\.\s*(?:skip|only|skipIf|runIf|todo)\b")),
+    ("it/test/describe.skip()", re.compile(r"\b(?:it|test|describe|context|suite)\s*\.\s*(?:concurrent\s*\.\s*)?(?:skip|only|skipIf|runIf|todo)\b")),
     ("xit/xtest/xdescribe()", re.compile(r"\bx(?:it|test|describe)\s*\(|^\s*f(?:it|describe)\s*\(|\btest\.fixme\b")),
     ("t.Skip()", re.compile(r"\b[tb]\.Skip(?:f|Now)?\s*\(")),
     ("@Disabled", re.compile(r"@Disabled\b")),
@@ -363,7 +366,8 @@ def parse_diff(text: str) -> tuple[list[Section], list[Line]]:
             m = re.match(r"Binary files (.+) and (.+) differ$", raw)
             target = cur["new"] or cur["old"] or (_side_path(m.group(2), "b/") or _side_path(m.group(1), "a/")
                                                   if m else None) or ""
-            if not target or _is_config(target) or PurePosixPath(target).suffix.lower() in CODE_SUFFIXES:
+            if not target or _is_config(target) or PurePosixPath(target).suffix.lower() in CODE_SUFFIXES \
+                    or PurePosixPath(target).name in IGNORE_FILES:
                 raise GuardError(f"the diff shows {target} as binary; make it with `git diff --text`")
             cur["meta"] = True
             continue

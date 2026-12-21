@@ -571,6 +571,14 @@ def test_review_round_9_codex():
            diff_of(".github/workflows/ci.yml", removed=["      # pytest runs in the next job"]))
 
 
+def test_review_round_10_codex():
+    rc, out, err = guard_on("diff --git a/.semgrepignore b/.semgrepignore\nindex 1234567..89abcde 100644\n"
+                            "Binary files a/.semgrepignore and b/.semgrepignore differ\n")
+    check("a binary notice for an ignore file is exit 2", rc == 2, f"rc={rc} {out!r}")
+    refused("test.concurrent.only( is refused", diff_of("web/a.test.ts", added=["test.concurrent.only('x', fn)"]),
+            "skips a test")
+
+
 def test_exception_record_errors():
     d = diff_of("src/app.py", added=[NOQA_LINE])
     for name, exc in [("no reason", {"exceptions": [{"path": "src/app.py", "line": NOQA_LINE}]}),
@@ -659,7 +667,8 @@ if __name__ == "__main__":
                test_review_round_4, test_review_round_4_codex,
                test_review_round_5, test_review_round_5_codex,
                test_review_round_6_codex, test_install_exemption_is_anchored,
-               test_review_round_7, test_review_round_8, test_review_round_9_codex]:
+               test_review_round_7, test_review_round_8, test_review_round_9_codex,
+               test_review_round_10_codex]:
         fn()
     print(f"\n{COUNT[0] - len(FAILURES)}/{COUNT[0]} passed")
     sys.exit(1 if FAILURES else 0)
