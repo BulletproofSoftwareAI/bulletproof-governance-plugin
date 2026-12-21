@@ -100,6 +100,13 @@ def test_markers():
         ("NOSONAR", "foo(); // NOSONAR", "src/A.java"),
         ("nolint", "x := y //nolint:errcheck", "pkg/a.go"),
         ("pragma: no cover", "if debug:  # pragma: no cover", "src/a.py"),
+        ("noqa", "# flake8: noqa", "src/a.py"),
+        ("noqa", "# ruff: noqa: E501", "src/a.py"),
+        ("pylint: disable", "# pylint: skip-file", "src/a.py"),
+        ("pyright: ignore", "x = y  # pyright: ignore[reportGeneralTypeIssues]", "src/a.py"),
+        ("mypy: ignore-errors", "# mypy: ignore-errors", "src/a.py"),
+        ("shellcheck disable", "# shellcheck disable=SC2086", "bin/run.sh"),
+        ("pragma: allowlist secret", "KEY = load()  # pragma: allowlist secret", "src/a.py"),
     ]
     for label, line, path in cases:
         refused(f"marker {label}", diff_of(path, added=[line]), f"adds '{label}'")
@@ -108,8 +115,12 @@ def test_markers():
 def test_skips():
     cases = [
         ("pytest.skip()", "    pytest.skip(\"later\")", "tests/test_a.py"),
-        ("@pytest.mark.skip", "@pytest.mark.skipif(sys.platform == 'win32', reason='x')", "tests/test_a.py"),
-        ("@pytest.mark.skip", "@pytest.mark.xfail", "tests/test_a.py"),
+        ("pytest.mark.skip", "@pytest.mark.skipif(sys.platform == 'win32', reason='x')", "tests/test_a.py"),
+        ("pytest.mark.skip", "@pytest.mark.xfail", "tests/test_a.py"),
+        ("pytest.mark.skip", "pytestmark = pytest.mark.skip(reason=\"pending\")", "tests/test_a.py"),
+        ("pytest.mark.skip", "    pytest.param(3, marks=pytest.mark.skip),", "tests/test_a.py"),
+        ("pytest.skip()", "np = pytest.importorskip(\"numpy\")", "tests/test_a.py"),
+        ("it/test/describe.skip()", "it.only('logs in', () => {", "web/a.test.js"),
         ("unittest.skip", "@unittest.skip(\"broken\")", "tests/test_a.py"),
         ("skipTest()", "        self.skipTest(\"later\")", "tests/test_a.py"),
         ("it/test/describe.skip()", "it.skip('logs in', () => {", "web/a.test.js"),
@@ -155,7 +166,7 @@ def test_negative_controls():
     passed("clean code change passes", diff_of("src/app.py", removed=["return a+b"], added=["return a + b"]))
     passed("prose in a doc file naming a marker passes",
            diff_of("docs/STYLE.md", added=["Never add `# noqa` or `@pytest.mark.skip` without a record."]))
-    passed("a moved line with an old marker passes",
+    passed("a line with an old marker re-added in the same hunk passes",
            diff_of("src/app.py", removed=[NOQA_LINE], added=["import sys", NOQA_LINE]))
     passed("the word noqa outside a comment passes", diff_of("src/app.py", added=['NOQA_HELP = "see docs"']))
     passed("removing a suppression passes", diff_of("src/app.py", removed=[NOQA_LINE], added=["import os"]))
@@ -165,6 +176,95 @@ def test_negative_controls():
     d = diff_of("db/schema.sql", removed=["-- note", "-- another"], added=["-- kept"]) + \
         diff_of("src/app.py", added=[NOQA_LINE])
     refused("a removed '--' line does not end the hunk or rename the file", d, "src/app.py:1: suppression")
+
+
+def test_review_round_1():
+    # A skip moved to another test (another hunk) is a newly skipped test.
+    d = diff_of("tests/test_a.py", removed=[SKIP_LINE], start=3) + \
+        "@@ -20,0 +20,1 @@\n+" + SKIP_LINE + "\n"
+    refused("a skip moved to another hunk is refused", d, "tests/test_a.py:20: skipped test")
+    # Occurrence counting: one removed, two added -> one finding.
+    d = diff_of("tests/test_a.py", removed=[SKIP_LINE], added=[SKIP_LINE, SKIP_LINE])
+    refused("one removed and two added skips leave one finding", d, "1 finding(s)")
+    # A form feed or U+2028 inside a line is part of that line, as git counts it.
+    for sep, label in (("\x0c", "form feed"), ("\u2028", "U+2028"), ("\r", "lone CR")):
+        d = diff_of("src/app.py", added=["x = compute()" + sep + "# noqa: E501"])
+        refused(f"a {label} inside a line does not hide its marker", d, "adds 'noqa'")
+    # Truncated or non-diff input fails closed.
+    for name, text in [("truncated hunk", "diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n@@ -0,0 +1,2 @@\n+a\n"),
+                       ("text that is not a diff", "hello, this is not a diff\n")]:
+        rc, out, err = guard_on(text)
+        check(f"{name} fails closed with exit 2", rc == 2 and "REFUSED" in out, f"rc={rc} out={out!r}")
+    # Raising a threshold and tightening a CI command are fine; lowering is not.
+    passed("raising fail_under passes", diff_of("pyproject.toml", removed=["fail_under = 85"],
+                                                 added=["fail_under = 90"]))
+    refused("lowering fail_under is refused", diff_of("pyproject.toml", removed=["fail_under = 85"],
+                                                       added=["fail_under = 60"]), "coverage threshold")
+    refused("raising --max-warnings is refused", diff_of(".github/workflows/ci.yml",
+                                                          removed=["      - run: npx eslint . --max-warnings 0"],
+                                                          added=["      - run: npx eslint . --max-warnings 50"]),
+            "warnings limit")
+    passed("editing a CI test command passes", diff_of(".github/workflows/ci.yml", removed=["      - run: pytest"],
+                                                        added=["      - run: pytest -q"]))
+    # Entries inside an existing ignore list, seen through context lines.
+    d = ("diff --git a/pyproject.toml b/pyproject.toml\n--- a/pyproject.toml\n+++ b/pyproject.toml\n"
+         "@@ -10,2 +10,3 @@\n [tool.ruff.lint]\n ignore = [\n+    \"F401\",\n")
+    refused("an entry added inside an ignore list is refused", d, "adds an entry to `ignore`")
+    d = ("diff --git a/pyproject.toml b/pyproject.toml\n--- a/pyproject.toml\n+++ b/pyproject.toml\n"
+         "@@ -10,2 +10,3 @@\n [tool.ruff.lint]\n select = [\n+    \"B\",\n")
+    passed("an entry added to a select list passes", d)
+    refused("ignore_missing_imports is refused", diff_of("mypy.ini", added=["ignore_missing_imports = True"]),
+            "adds an ignore")
+    refused("skipLibCheck true is refused", diff_of("tsconfig.json", added=['"skipLibCheck": true,']), "")
+    refused("|| exit 0 is refused", diff_of(".github/workflows/ci.yml", added=["      - run: ruff check . || exit 0"]),
+            "|| true")
+    refused("if: false on a CI step is refused", diff_of(".github/workflows/ci.yml", added=["        if: false"]),
+            "if: false")
+    # Renames and deletions of check config.
+    d = ("diff --git a/.github/workflows/ci.yml b/docs/ci.yml.off\nsimilarity index 100%\n"
+         "rename from .github/workflows/ci.yml\nrename to docs/ci.yml.off\n")
+    refused("a workflow renamed out of .github/workflows is refused", d, "no longer applies")
+    d = ("diff --git a/.flake8 b/.flake8\ndeleted file mode 100644\n--- a/.flake8\n+++ /dev/null\n"
+         "@@ -1,1 +0,0 @@\n-[flake8]\n")
+    refused("a deleted config file is refused", d, "deletes a check config file")
+    passed("a deleted config file with an exception record passes", d,
+           {"exceptions": [{"path": ".flake8", "line": "(file deleted)", "reason": "moved to ruff in pyproject"}]})
+    # A quoted path with a non-ASCII letter and a tab round-trips, so a record can name it.
+    d = ('diff --git "a/src/caf\u00e9\\tx.py" "b/src/caf\u00e9\\tx.py"\n--- "a/src/caf\u00e9\\tx.py"\n'
+         '+++ "b/src/caf\u00e9\\tx.py"\n@@ -0,0 +1,1 @@\n+' + NOQA_LINE + "\n")
+    rc, out, _ = guard_on(d)
+    check("a quoted non-ASCII path with a tab is named correctly", rc == 1 and "src/caf\u00e9\tx.py:1" in out, out)
+
+
+def test_review_round_1_agy():
+    refused("multi-line eslint-disable block", diff_of("web/a.js", added=["/*", " eslint-disable no-eval", "*/"]),
+            "adds 'eslint-disable'")
+    refused("rubocop: disable with a space", diff_of("lib/a.rb", added=["x = 1 # rubocop: disable Style/X"]),
+            "rubocop:disable")
+    refused("rubocop:todo", diff_of("lib/a.rb", added=["x = 1 # rubocop:todo Style/X"]), "rubocop:disable")
+    refused("it.skip.each", diff_of("web/a.test.js", added=["it.skip.each([1, 2])('n=%i', (n) => {"]),
+            "skips a test")
+    refused("Go benchmark b.Skip", diff_of("pkg/a_test.go", added=["\tb.Skip(\"slow\")"]), "skips a test")
+    refused("Rust #[ ignore ]", diff_of("src/lib.rs", added=["#[ ignore ]"]), "skips a test")
+    refused("@ pytest.mark.skip with a space", diff_of("tests/test_a.py", added=["@ pytest.mark.skip"]),
+            "skips a test")
+    refused("eslint rule set to 0", diff_of(".eslintrc.json", added=['"no-eval": 0,']), "disables a rule")
+    refused("eslint rule off unquoted", diff_of(".eslintrc.yml", added=["  no-eval: off"]), "disables a rule")
+    refused("mypy disallow_* = False", diff_of("mypy.ini", added=["disallow_untyped_defs = False"]), "strictness")
+    refused("removed CodeQL action", diff_of(".github/workflows/codeql.yml",
+                                             removed=["      - uses: github/codeql-action/analyze@v3"]),
+            "removes a check command from CI")
+    refused("removed gitlab test command", diff_of(".gitlab-ci.yml", removed=["    - pytest -q"]),
+            "removes a check command from CI")
+    refused("a quoted ' #' does not hide --exit-zero",
+            diff_of(".github/workflows/ci.yml", added=['      - run: echo " #" && ruff check --exit-zero']),
+            "--exit-zero")
+    passed("adding rules to select passes", diff_of("pyproject.toml", removed=['select = ["E", "F"]'],
+                                                     added=['select = ["E", "F", "B", "S"]']))
+    passed("pytest -q --strict-markers passes", diff_of(".github/workflows/ci.yml", removed=["      - run: pytest -q"],
+                                                         added=["      - run: pytest -q --strict-markers"]))
+    passed("pip --disable-pip-version-check passes",
+           diff_of(".github/workflows/ci.yml", added=["      - run: pip install --disable-pip-version-check -r r.txt"]))
 
 
 def test_exception_record_errors():
@@ -233,14 +333,23 @@ def test_git_modes():
             {"path": "tests/test_app.py", "line": "@pytest.mark.skip(reason=\"flaky\")",
              "reason": "fixture: tracked in issue 7"}]}))
         rc, out, _ = run(["--base", "main", "--head", "feature", "--repo", repo])
-        check("git: base...head with exception records passes", rc == 0 and "2 allowed" in out, out)
+        check("git: an uncommitted record does not allow a commit it is not in", rc == 1 and "REFUSED" in out, out)
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "record")
+        rc, out, _ = run(["--base", "main", "--head", "feature", "--repo", repo])
+        check("git: base...head with the record in the change passes", rc == 0 and "2 allowed" in out, out)
+        check("git: the record's own lines are not findings", ".bulletproof/" not in out.split("NEW")[0], out)
+        check("git: entries the change adds are printed", out.count("NEW exception record entry") == 2, out)
+        rc, out, err = run(["--base", "main", "--head", "feature", "--repo", repo, "--exceptions",
+                            str(Path(repo, "missing.json"))])
+        check("git: an explicit --exceptions that is missing fails closed", rc == 2, f"rc={rc} err={err!r}")
         rc, out, err = run(["--base", "no-such-ref", "--repo", repo])
         check("git: bad ref fails closed", rc == 2 and "REFUSED" in out, f"rc={rc} err={err!r}")
 
 
 if __name__ == "__main__":
     for fn in [test_plan_done_check, test_markers, test_skips, test_config, test_negative_controls,
-               test_exception_record_errors, test_git_modes]:
+               test_exception_record_errors, test_git_modes, test_review_round_1, test_review_round_1_agy]:
         fn()
     print(f"\n{COUNT[0] - len(FAILURES)}/{COUNT[0]} passed")
     sys.exit(1 if FAILURES else 0)

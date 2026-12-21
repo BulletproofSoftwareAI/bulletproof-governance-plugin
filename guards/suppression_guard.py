@@ -7,47 +7,60 @@
 A deterministic check over a unified diff. It refuses three kinds of change unless an
 exception record names the file, the line and the reason:
 
-  1. an ADDED suppression marker in code: `# noqa`, `# type: ignore`, `# nosec`,
-     `eslint-disable`, `@ts-ignore`, `@ts-nocheck`, `@ts-expect-error`, `pylint: disable`,
-     `nosemgrep`, `gitleaks:allow`, `NOSONAR`, `//nolint`, `rubocop:disable`,
-     `pragma: no cover`;
-  2. a NEWLY SKIPPED test: `@pytest.mark.skip`/`skipif`/`xfail`, `pytest.skip(`,
-     `unittest.skip`, `self.skipTest(`, `raise SkipTest`, `it.skip(`/`describe.skip(`/
-     `test.skip(`, `xit(`/`xdescribe(`/`xtest(`, Go `t.Skip(`, JUnit `@Disabled`/`@Ignore`,
-     Rust `#[ignore]`;
-  3. LOOSENED lint, test, scan or CI configuration: in a config file (pyproject.toml,
+  1. an ADDED suppression marker in code: noqa (also the flake8/ruff file-level forms),
+     type: ignore, nosec, eslint-disable, @ts-ignore, @ts-nocheck, @ts-expect-error,
+     pylint disable/skip-file, pyright: ignore, mypy: ignore-errors, nosemgrep,
+     gitleaks:allow, pragma: allowlist secret, NOSONAR, nolint, rubocop:disable,
+     shellcheck disable, hadolint ignore, pragma: no cover;
+  2. a NEWLY SKIPPED or focused test: pytest.mark.skip/skipif/xfail (as a decorator, a
+     module-level pytestmark or a pytest.param mark), pytest.skip(/xfail(/importorskip(,
+     unittest.skip, skipTest(, raise SkipTest, it/test/describe .skip( and .only(,
+     xit(/xtest(/xdescribe(, Go t.Skip(, JUnit @Disabled/@Ignore, Rust #[ignore];
+  3. LOOSENED lint, test, scan or CI configuration. In a config file (pyproject.toml,
      setup.cfg, tox.ini, .flake8, ruff/mypy/pylint/eslint/tsconfig/jest/vitest/golangci/
-     rubocop/pre-commit config, coverage config, CI workflows), an added line that ignores,
-     excludes, disables or skips something, sets `continue-on-error: true`,
-     `allow_failure: true`, `|| true`, `--exit-zero`, `--no-verify` or turns strictness off;
-     any added line in a scanner ignore file (.gitleaksignore, .semgrepignore,
-     .trivyignore, .eslintignore); a removed line that held a threshold or strictness
-     setting (`fail_under`, `--cov-fail-under`, `strict`, `select`, `filterwarnings`,
-     `--max-warnings`, `disallow_*`, `warn_unused_ignores`); and, in a CI workflow, a
-     removed `run:` line that ran a test, lint or scan command. A removed line whose text
-     comes back as an added line of the same file is a move, not a loosening.
+     rubocop/pre-commit/coverage/codecov/sonar config, package.json, Makefile, CI
+     workflows and composite actions): an added line that ignores, excludes, disables or
+     skips something, sets continue-on-error/allow_failure, `|| true`, `|| exit 0`,
+     `set +e`, `if: false`, `--exit-zero`, `--no-verify`, or turns strictness off; an
+     entry added inside an existing ignore/exclude/disable list (seen through the diff's
+     context lines); any entry added to a scanner ignore file (.gitleaksignore,
+     .semgrepignore, .trivyignore, .eslintignore, .prettierignore); a removed threshold
+     or strictness setting that does not come back at least as strict;
+     a removed CI line (a workflow, .gitlab-ci.yml, Jenkinsfile, Makefile, package.json, tox
+     or nox file) that ran or used a test, lint or scan tool no added line of that file runs
+     again; a deleted config file; and a workflow renamed out of .github/workflows.
 
-Documentation files (.md, .rst, .txt, .adoc) are not checked for markers or skips: prose
-that names a marker is not a suppression.
+A line removed and added again counts as unchanged only occurrence for occurrence: in
+the same hunk for markers and skips, in the same file for config lines. Documentation
+files (.md, .rst, .txt, .adoc) are not checked for markers or skips. The exception record
+itself is not checked for markers (its "line" fields quote them); every entry a change
+adds to it is printed, so a reviewer sees it.
 
-EXCEPTION RECORD. `.bulletproof/suppression-exceptions.json` in the repository (or
-`--exceptions FILE`):
+EXCEPTION RECORD. `.bulletproof/suppression-exceptions.json`:
 
     {"exceptions": [
       {"path": "src/app.py", "line": "import plugin  # noqa: F401",
        "reason": "re-exported for the plugin loader; removing it breaks entry points"}
     ]}
 
-An entry allows the finding whose file is `path` and whose line, with surrounding white
-space removed, is exactly `line`. `reason` must say why in at least 8 characters. Matching
-the line's text rather than its number keeps a record valid when lines above it move. A
-malformed record is an error, never an empty list.
+An entry allows every finding in file `path` whose line, without surrounding white space,
+is exactly `line` (a deleted or renamed file's line is "(file deleted)" or "(file renamed
+to NEW)"). `reason` must be at least 8 characters. It is read from the side being checked:
+the --head commit with --head, the working tree otherwise, or --exceptions FILE (which
+must exist). A malformed record is an error, never an empty list. A change can add its
+own exception record, so protect `.bulletproof/` with CODEOWNERS: the record is how a
+person, not the change's author, accepts a suppression.
 
-Output: one line per finding, then a verdict line that starts `REFUSED` or `PASSED`. A
-finding prints at most 120 characters of the line.
+LIMITS. Markers are matched as text, so one inside a string or docstring of a code file
+counts. An entry added deep inside a long multi-line list is seen only when the list's key
+is within the diff's context (five lines in git mode). Config rules match words such as
+`exclude` and `skip`, so a routine exclusion needs an exception record: the guard errs on
+refusing.
 
-Exit codes: 0 passed, 1 refused, 2 could not check (bad arguments, git failure, a
-malformed exception record). It fails CLOSED: a check that cannot run is not a pass.
+Output: one line per finding (at most 120 characters of the line), then a verdict line
+that starts REFUSED or PASSED. Exit codes: 0 passed, 1 refused, 2 could not check (bad
+arguments, git failure, an unreadable or truncated diff, an unreadable file, a malformed
+exception record, any internal error). It fails CLOSED.
 
 Standard library only; Python 3.9+.
 """
@@ -60,51 +73,60 @@ import os
 import re
 import subprocess
 import sys
+from collections import Counter
 from pathlib import PurePosixPath
-from typing import Iterable, NamedTuple
+from typing import Iterable, NamedTuple, Optional
 
 EXCEPTIONS_FILE = ".bulletproof/suppression-exceptions.json"
 MIN_REASON = 8
 SHOW = 120
+MAX_FILE = 64 * 1024 * 1024
+CONTEXT = 5
 
 DOC_SUFFIXES = {".md", ".markdown", ".rst", ".txt", ".adoc"}
 
 SUPPRESSION_MARKERS = [
-    ("noqa", re.compile(r"#\s*noqa\b", re.IGNORECASE)),
+    ("noqa", re.compile(r"#\s*(?:(?:flake8|ruff)\s*:\s*)?noqa\b", re.I)),
     ("type: ignore", re.compile(r"#\s*type:\s*ignore\b")),
     ("nosec", re.compile(r"(?:#|//)\s*#?nosec\b")),
-    ("eslint-disable", re.compile(r"(?://|/\*)\s*eslint-disable\b")),
+    ("eslint-disable", re.compile(r"(?://|/\*|^)\s*\*?\s*eslint-disable\b")),
     ("@ts-ignore", re.compile(r"@ts-ignore\b")),
     ("@ts-nocheck", re.compile(r"@ts-nocheck\b")),
     ("@ts-expect-error", re.compile(r"@ts-expect-error\b")),
-    ("pylint: disable", re.compile(r"#\s*pylint:\s*disable\b")),
+    ("pylint: disable", re.compile(r"#\s*pylint:\s*(?:disable|skip-file)\b")),
+    ("pyright: ignore", re.compile(r"#\s*pyright:\s*ignore\b")),
+    ("mypy: ignore-errors", re.compile(r"#\s*mypy:\s*ignore-errors\b")),
     ("nosemgrep", re.compile(r"(?:#|//|/\*)\s*nosemgrep\b")),
     ("gitleaks:allow", re.compile(r"gitleaks:allow\b")),
+    ("pragma: allowlist secret", re.compile(r"pragma:\s*allowlist\s+secret\b")),
     ("NOSONAR", re.compile(r"(?:#|//|/\*)\s*NOSONAR\b")),
     ("nolint", re.compile(r"//\s*nolint\b")),
-    ("rubocop:disable", re.compile(r"#\s*rubocop:disable\b")),
+    ("rubocop:disable", re.compile(r"#\s*rubocop:\s*(?:disable|todo)\b")),
+    ("shellcheck disable", re.compile(r"#\s*shellcheck\s+disable\b")),
+    ("hadolint ignore", re.compile(r"#\s*hadolint\s+ignore\b")),
     ("pragma: no cover", re.compile(r"#\s*pragma:\s*no\s*cover\b")),
 ]
 
 SKIP_MARKERS = [
-    ("@pytest.mark.skip", re.compile(r"@pytest\.mark\.(?:skip|skipif|xfail)\b")),
-    ("pytest.skip()", re.compile(r"\bpytest\.(?:skip|xfail)\s*\(")),
-    ("unittest.skip", re.compile(r"@?\bunittest\.skip(?:If|Unless)?\b")),
+    ("pytest.mark.skip", re.compile(r"\b(?:pytest\.)?mark\.(?:skip|skipif|xfail)\b")),
+    ("pytest.skip()", re.compile(r"\bpytest\.(?:skip|xfail|importorskip)\s*\(")),
+    ("unittest.skip", re.compile(r"\bunittest\.skip(?:If|Unless)?\b")),
     ("skipTest()", re.compile(r"\.skipTest\s*\(")),
     ("raise SkipTest", re.compile(r"\braise\s+(?:unittest\.)?SkipTest\b")),
-    ("it/test/describe.skip()", re.compile(r"\b(?:it|test|describe|context|suite)\.skip\s*\(")),
+    ("it/test/describe.skip()", re.compile(r"\b(?:it|test|describe|context|suite)\.(?:skip|only)\b")),
     ("xit/xtest/xdescribe()", re.compile(r"\bx(?:it|test|describe)\s*\(")),
-    ("t.Skip()", re.compile(r"\bt\.Skip(?:f|Now)?\s*\(")),
+    ("t.Skip()", re.compile(r"\b[tb]\.Skip(?:f|Now)?\s*\(")),
     ("@Disabled", re.compile(r"@Disabled\b")),
     ("@Ignore", re.compile(r"@Ignore\b")),
-    ("#[ignore]", re.compile(r"#\[ignore\b")),
+    ("#[ignore]", re.compile(r"#\[\s*ignore\b")),
 ]
 
 CONFIG_NAMES = {
     "pyproject.toml", "setup.cfg", "tox.ini", "pytest.ini", ".flake8", ".pylintrc", "pylintrc",
     "mypy.ini", ".mypy.ini", "ruff.toml", ".ruff.toml", ".coveragerc", ".eslintrc", "tsconfig.json",
     ".golangci.yml", ".golangci.yaml", ".rubocop.yml", ".pre-commit-config.yaml", ".gitlab-ci.yml",
-    ".gitleaks.toml", ".bandit", "Jenkinsfile", "azure-pipelines.yml", ".travis.yml",
+    ".gitleaks.toml", ".bandit", "Jenkinsfile", "azure-pipelines.yml", ".travis.yml", "package.json",
+    "Makefile", "codecov.yml", ".codecov.yml", "sonar-project.properties", "noxfile.py",
 }
 CONFIG_PATTERNS = [
     re.compile(r"\.eslintrc\.(?:json|js|cjs|mjs|yml|yaml)$"),
@@ -114,37 +136,60 @@ CONFIG_PATTERNS = [
 ]
 IGNORE_FILES = {".gitleaksignore", ".semgrepignore", ".trivyignore", ".eslintignore", ".prettierignore"}
 
+LOOSEN_WORDS = re.compile(r"ignore|exclude|omit|disable|skip|allowlist|whitelist|baseline", re.I)
 LOOSEN_ADDED = [
-    ("adds an ignore", re.compile(r"\b(?:extend-ignore|per-file-ignores|ignore(?:_errors|-errors)?)\b", re.I)),
+    ("adds an ignore", re.compile(r"ignore", re.I)),
     ("adds an exclusion", re.compile(r"\b(?:extend-exclude|exclude|omit)\b", re.I)),
-    ("disables a rule", re.compile(r"\bdisable(?:d)?\b|[\"']off[\"']", re.I)),
-    ("skips a check", re.compile(r"\bskip(?:s|ped)?\b|SKIP=", re.I)),
+    ("disables a rule", re.compile(r"disable|[\"']off[\"']", re.I)),
+    ("skips a check", re.compile(r"\bskip|SKIP=", re.I)),
     ("continue-on-error: true", re.compile(r"continue-on-error:\s*true\b", re.I)),
     ("allow_failure: true", re.compile(r"allow_failure:\s*true\b", re.I)),
-    ("|| true", re.compile(r"\|\|\s*(?:true|:)\s*(?:$|[;)&|#])")),
+    ("|| true", re.compile(r"\|\|\s*(?:true|:|exit\s+0)\s*(?:$|[;)&|#\"'])")),
+    ("set +e", re.compile(r"\bset\s+\+e\b")),
+    ("if: false", re.compile(r"^\s*-?\s*if:\s*(?:false|\$\{\{\s*false\s*\}\})\s*$", re.I)),
     ("--exit-zero", re.compile(r"--exit-?zero\b", re.I)),
     ("--no-verify", re.compile(r"--no-verify\b")),
-    ("turns strictness off", re.compile(r"[\"']?(?:strict|noImplicitAny|strictNullChecks)[\"']?\s*[:=]\s*false\b",
-                                        re.I)),
+    ("turns strictness off", re.compile(
+        r"[\"']?(?:strict\w*|noImplicit\w*|noUnused\w*|disallow_\w+|warn_\w+)[\"']?\s*[:=]\s*false\b", re.I)),
+    ("skips library checks", re.compile(r"[\"']?skipLibCheck[\"']?\s*[:=]\s*true\b", re.I)),
 ]
+# Words that look like a loosening but are not one; removed from a line before it is matched.
+BENIGN = re.compile(r"--disable-pip-version-check|exclude-newer\b", re.I)
+ESLINT_OFF = re.compile(r"""[:=]\s*["']?(?:off|0)["']?\s*,?\s*$""", re.I)
+CI_NAMES = {".gitlab-ci.yml", "Jenkinsfile", "azure-pipelines.yml", ".travis.yml", "Makefile", "package.json",
+            "tox.ini", "noxfile.py"}
+# A removed setting that made a check stricter, its key, and which way is looser for a number.
 TIGHTEN_REMOVED = [
-    ("removes a coverage threshold", re.compile(r"fail_under|--cov-fail-under|fail-under", re.I)),
-    ("removes a strictness setting", re.compile(r"\bstrict\b|disallow_|warn_unused_ignores|--max-warnings", re.I)),
-    ("removes selected rules", re.compile(r"^\s*(?:extend-)?select\b", re.I)),
-    ("removes a warnings-as-errors setting", re.compile(r"filterwarnings|-W\s*error|-Werror", re.I)),
+    ("removes a coverage threshold", re.compile(r"(fail_under|--cov-fail-under|fail-under)", re.I), "lower"),
+    ("removes a warnings limit", re.compile(r"(--max-warnings)", re.I), "higher"),
+    ("removes a strictness setting", re.compile(r"(\bstrict\w*|disallow_\w+|warn_unused_ignores|noImplicit\w*)",
+                                                re.I), None),
+    ("removes selected rules", re.compile(r"^\s*((?:extend-)?select)\b", re.I), None),
+    ("removes a warnings-as-errors setting", re.compile(r"(filterwarnings|-W\s*error|-Werror)", re.I), None),
 ]
 CHECK_COMMAND = re.compile(
-    r"\b(?:pytest|unittest|tox|nox|ruff|flake8|pylint|mypy|pyright|eslint|tsc|jest|vitest|mocha|"
+    r"\b(pytest|unittest|tox|nox|ruff|flake8|pylint|mypy|pyright|eslint|tsc|jest|vitest|mocha|"
     r"go\s+test|go\s+vet|golangci-lint|cargo\s+(?:test|clippy)|rubocop|rspec|bandit|semgrep|gitleaks|trivy|"
     r"codeql|npm\s+(?:run\s+)?(?:test|lint)|yarn\s+(?:test|lint)|pnpm\s+(?:test|lint)|make\s+(?:test|lint|check))\b",
     re.I)
+LIST_ITEM = re.compile(r"""^\s*(?:-\s+\S.*|["']?[^\s=:\[\]{}]+["']?\s*,?\s*(?:#.*)?)$""")
+KEY_LINE = re.compile(r"""^\s*-?\s*["']?([\w.@/-]+)["']?\s*[:=]""")
 
 
 class Line(NamedTuple):
-    path: str
-    number: int  # line number on the side the line belongs to
+    path: str        # the file this line belongs to (the old path for a removed line)
+    number: int      # its line number on its own side
     text: str
-    added: bool
+    kind: str        # "+", "-" or " " (context)
+    section: int     # which file section of the diff
+    hunk: int        # which hunk (unique across the diff)
+
+
+class Section(NamedTuple):
+    old_path: Optional[str]
+    new_path: Optional[str]
+    renamed: bool
+    deleted: bool
 
 
 class Finding(NamedTuple):
@@ -161,17 +206,34 @@ class GuardError(Exception):
 
 # ---------- diff parsing ----------
 
-def _unquote(path: str) -> str:
-    path = path.strip()
-    if len(path) >= 2 and path[0] == '"' and path[-1] == '"':
-        path = path[1:-1].encode("latin-1", "backslashreplace").decode("unicode_escape").encode("latin-1").decode(
-            "utf-8", "replace")
-    return path
+def _c_unquote(text: str) -> str:
+    """A path as git writes it: C-quoted when it has to be ("a\\tb", octal escapes for raw bytes)."""
+    if not (len(text) >= 2 and text[0] == '"' and text[-1] == '"'):
+        return text
+    body, out, i = text[1:-1], bytearray(), 0
+    simple = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
+    while i < len(body):
+        ch = body[i]
+        if ch != "\\":
+            out += ch.encode("utf-8", "surrogateescape")
+            i += 1
+            continue
+        nxt = body[i + 1:i + 2]
+        if nxt in simple:
+            out.append(simple[nxt])
+            i += 2
+        elif re.fullmatch(r"[0-7]{3}", body[i + 1:i + 4]):
+            out.append(int(body[i + 1:i + 4], 8) & 0xFF)
+            i += 4
+        else:
+            raise GuardError(f"cannot read the quoted path {text!r}")
+    return out.decode("utf-8", "surrogateescape")
 
 
-def _side_path(raw: str, prefix: str) -> str | None:
-    raw = raw.split("\t", 1)[0]
-    raw = _unquote(raw)
+def _side_path(raw: str, prefix: str) -> Optional[str]:
+    raw = raw.rstrip("\r")
+    raw = raw.split("\t", 1)[0] if not raw.startswith('"') else raw
+    raw = _c_unquote(raw)
     if raw == "/dev/null":
         return None
     return raw[len(prefix):] if raw.startswith(prefix) else raw
@@ -180,49 +242,98 @@ def _side_path(raw: str, prefix: str) -> str | None:
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
-def parse_diff(text: str) -> list[Line]:
-    """The added and removed lines of a unified diff, each with its file and line number.
+def parse_diff(text: str) -> tuple[list[Section], list[Line]]:
+    """The file sections and the added, removed and context lines of a unified diff.
 
-    A hunk is read for exactly the number of lines its header announces, so a removed line that
-    itself starts with `--` (an SQL comment, say) is content, never a file header.
+    Lines are split on LF only (a form feed or U+2028 inside a source line is part of that line,
+    as git counts it). A hunk is read for exactly the number of lines its header announces; a
+    hunk that ends early, or input that holds text but no diff, is an error.
     """
+    sections: list[Section] = []
     lines: list[Line] = []
-    old_path = new_path = None
+    cur = {"old": None, "new": None, "renamed": False, "deleted": False, "rename_from": None, "rename_to": None,
+           "plus_seen": False}
+    open_section = False
     old_no = new_no = old_left = new_left = 0
-    for raw in text.splitlines():
+    hunk_id = -1
+    recognised = False
+
+    def close() -> None:
+        nonlocal open_section
+        if open_section:
+            old = cur["old"] if cur["old"] is not None or not cur["rename_from"] else cur["rename_from"]
+            new = cur["new"] if cur["new"] is not None or not cur["rename_to"] else cur["rename_to"]
+            sections.append(Section(old, new, cur["renamed"], cur["deleted"]))
+        open_section = False
+
+    def start() -> None:
+        nonlocal open_section
+        close()
+        cur.update(old=None, new=None, renamed=False, deleted=False, rename_from=None, rename_to=None,
+                   plus_seen=False)
+        open_section = True
+
+    raw_lines = text.split("\n")
+    if raw_lines and raw_lines[-1] == "":
+        raw_lines.pop()
+    for raw in raw_lines:
+        if raw.endswith("\r"):
+            raw = raw[:-1]
         if old_left > 0 or new_left > 0:
             if raw.startswith("\\"):
                 continue  # "\ No newline at end of file"
             tag, body = raw[:1], raw[1:]
+            sec = len(sections)
             if tag == "+" and new_left > 0:
-                if new_path is not None:
-                    lines.append(Line(new_path, new_no, body, True))
-                new_no += 1
-                new_left -= 1
+                lines.append(Line(cur["new"] or "", new_no, body, "+", sec, hunk_id))
+                new_no, new_left = new_no + 1, new_left - 1
                 continue
             if tag == "-" and old_left > 0:
-                if old_path is not None:
-                    lines.append(Line(new_path or old_path, old_no, body, False))
-                old_no += 1
-                old_left -= 1
+                lines.append(Line(cur["old"] or cur["new"] or "", old_no, body, "-", sec, hunk_id))
+                old_no, old_left = old_no + 1, old_left - 1
                 continue
             if tag in (" ", "") and old_left > 0 and new_left > 0:
+                lines.append(Line(cur["new"] or cur["old"] or "", new_no, body, " ", sec, hunk_id))
                 old_no, new_no, old_left, new_left = old_no + 1, new_no + 1, old_left - 1, new_left - 1
                 continue
-            old_left = new_left = 0  # a malformed hunk: stop reading it and look for the next header
-        if raw.startswith("diff --git "):
-            old_path = new_path = None
+            raise GuardError(f"the diff is truncated or malformed: a hunk of {cur['new'] or cur['old']} ends early")
+        if raw.startswith("diff --git ") or (raw.startswith("--- ") and not open_section):
+            recognised = True
+            start()
+            if raw.startswith("--- "):
+                cur["old"] = _side_path(raw[4:], "a/")
         elif raw.startswith("--- "):
-            old_path = _side_path(raw[4:], "a/")
+            recognised = True
+            if cur["plus_seen"]:
+                start()  # a plain `diff -u` concatenation: a new file without a `diff --git` line
+            cur["old"] = _side_path(raw[4:], "a/")
         elif raw.startswith("+++ "):
-            new_path = _side_path(raw[4:], "b/")
+            cur["new"] = _side_path(raw[4:], "b/")
+            cur["plus_seen"] = True
+        elif raw.startswith("rename from "):
+            cur["renamed"], cur["rename_from"] = True, _c_unquote(raw[len("rename from "):])
+        elif raw.startswith("rename to "):
+            cur["renamed"], cur["rename_to"] = True, _c_unquote(raw[len("rename to "):])
+            cur["new"] = cur["new"] or cur["rename_to"]
+            cur["old"] = cur["old"] or cur["rename_from"]
+        elif raw.startswith("deleted file mode"):
+            cur["deleted"] = True
         else:
             m = _HUNK.match(raw)
             if m:
+                recognised = True
+                if not open_section:
+                    start()
+                hunk_id += 1
                 old_no, new_no = int(m.group(1)), int(m.group(3))
                 old_left = 1 if m.group(2) is None else int(m.group(2))
                 new_left = 1 if m.group(4) is None else int(m.group(4))
-    return lines
+    if old_left > 0 or new_left > 0:
+        raise GuardError("the diff is truncated: its last hunk ends early")
+    close()
+    if text.strip() and not recognised:
+        raise GuardError("the input holds text but no unified diff")
+    return sections, lines
 
 
 # ---------- classification ----------
@@ -231,15 +342,25 @@ def _is_doc(path: str) -> bool:
     return PurePosixPath(path).suffix.lower() in DOC_SUFFIXES
 
 
-def _is_workflow(path: str) -> bool:
+def _is_workflow(path: Optional[str]) -> bool:
+    if not path:
+        return False
     p = PurePosixPath(path)
-    return len(p.parts) >= 3 and p.parts[-3] == ".github" and p.parts[-2] == "workflows" and \
-        p.suffix.lower() in (".yml", ".yaml")
+    in_workflows = len(p.parts) >= 3 and p.parts[-3] == ".github" and p.parts[-2] == "workflows"
+    in_circle = len(p.parts) >= 2 and p.parts[-2] == ".circleci"
+    action = p.name in ("action.yml", "action.yaml")
+    return (in_workflows or in_circle or action) and p.suffix.lower() in (".yml", ".yaml")
 
 
-def _is_config(path: str) -> bool:
+def _is_config(path: Optional[str]) -> bool:
+    if not path:
+        return False
     name = PurePosixPath(path).name
     return name in CONFIG_NAMES or any(p.search(name) for p in CONFIG_PATTERNS) or _is_workflow(path)
+
+
+def _is_ci(path: Optional[str]) -> bool:
+    return bool(path) and (_is_workflow(path) or PurePosixPath(path).name in CI_NAMES)
 
 
 def _comment_free(text: str) -> str:
@@ -247,83 +368,154 @@ def _comment_free(text: str) -> str:
     return re.sub(r"(^|\s)#.*$", "", text)
 
 
-def classify(lines: Iterable[Line]) -> list[Finding]:
-    lines = list(lines)
-    added_text: dict[str, set[str]] = {}
-    removed_text: dict[str, set[str]] = {}
-    for ln in lines:
-        (added_text if ln.added else removed_text).setdefault(ln.path, set()).add(ln.text.strip())
-    findings: list[Finding] = []
-    for ln in lines:
-        text = ln.text
-        stripped = text.strip()
-        if not stripped:
+def _number(text: str) -> Optional[float]:
+    m = re.search(r"[:=\s]\s*(-?\d+(?:\.\d+)?)\s*[,\"']?\s*$", text) or re.search(r"(-?\d+(?:\.\d+)?)", text)
+    return float(m.group(1)) if m else None
+
+
+def _pairs_cancel(lines: list[Line], scope) -> set[int]:
+    """Indexes of + and - lines that cancel occurrence for occurrence (same text, same scope)."""
+    plus: dict[tuple, list[int]] = {}
+    minus: dict[tuple, list[int]] = {}
+    for i, ln in enumerate(lines):
+        if ln.kind == " " or not ln.text.strip():
             continue
-        name = PurePosixPath(ln.path).name
-        if ln.added:
-            # A line that only moved (same text removed elsewhere in the file) was already there.
-            if stripped in removed_text.get(ln.path, ()):
+        key = (scope(ln), ln.text.strip())
+        (plus if ln.kind == "+" else minus).setdefault(key, []).append(i)
+    out: set[int] = set()
+    for key, adds in plus.items():
+        rems = minus.get(key, [])
+        n = min(len(adds), len(rems))
+        out.update(adds[:n])
+        out.update(rems[:n])
+    return out
+
+
+def classify(sections: list[Section], lines: Iterable[Line], exceptions_path: str) -> list[Finding]:
+    lines = list(lines)
+    findings: list[Finding] = []
+    same_hunk = _pairs_cancel(lines, lambda ln: ln.hunk)
+    same_file = _pairs_cancel(lines, lambda ln: ln.section)
+
+    for s in sections:
+        if s.deleted and _is_config(s.old_path):
+            findings.append(Finding(s.old_path, 0, "loosened config", "deletes a check config file",
+                                    "(file deleted)"))
+        elif s.renamed and _is_config(s.old_path) and (
+                not _is_config(s.new_path) or (_is_workflow(s.old_path) and not _is_workflow(s.new_path))):
+            findings.append(Finding(s.old_path, 0, "loosened config", "moves a check config file where it no "
+                                    "longer applies", f"(file renamed to {s.new_path})"))
+
+    # what an added line of each file adds back: check-command tools and threshold settings
+    readded_tools: dict[int, set[str]] = {}
+    readded_settings: dict[tuple[int, str], list[str]] = {}
+    for ln in lines:
+        if ln.kind != "+":
+            continue
+        body = _comment_free(ln.text)
+        for m in CHECK_COMMAND.finditer(body):
+            readded_tools.setdefault(ln.section, set()).add(re.sub(r"\s+", " ", m.group(1).lower()))
+        for _, rx, _ in TIGHTEN_REMOVED:
+            m = rx.search(body)
+            if m:
+                readded_settings.setdefault((ln.section, m.group(1).lower()), []).append(body)
+
+    governing: dict[int, Optional[str]] = {}  # hunk -> the list key the next item belongs to
+    for i, ln in enumerate(lines):
+        stripped = ln.text.strip()
+        path = ln.path
+        name = PurePosixPath(path).name
+        config = _is_config(path)
+        if config and ln.kind in (" ", "+"):
+            km = KEY_LINE.match(ln.text)
+            if km:
+                governing[ln.hunk] = km.group(1)
+            elif stripped.startswith(("]", "}")) or (stripped and not ln.text[:1].isspace() and
+                                                     not stripped.startswith(("-", "\"", "'"))):
+                governing[ln.hunk] = None
+        if ln.kind == " " or not stripped:
+            continue
+        if path == exceptions_path:
+            continue
+        if ln.kind == "+":
+            if name in IGNORE_FILES and not stripped.startswith("#") and i not in same_file:
+                findings.append(Finding(path, ln.number, "loosened config", "adds an entry to a scanner ignore file",
+                                        stripped))
                 continue
-            if name in IGNORE_FILES and not stripped.startswith("#"):
-                findings.append(Finding(ln.path, ln.number, "loosened config", "adds an entry to a scanner ignore "
-                                        "file", stripped))
-                continue
-            if not _is_doc(ln.path):
+            if not _is_doc(path) and i not in same_hunk:
                 for label, rx in SUPPRESSION_MARKERS:
-                    if rx.search(text):
-                        findings.append(Finding(ln.path, ln.number, "suppression", f"adds '{label}'", stripped))
+                    if rx.search(ln.text):
+                        findings.append(Finding(path, ln.number, "suppression", f"adds '{label}'", stripped))
                         break
                 for label, rx in SKIP_MARKERS:
-                    if rx.search(text):
-                        findings.append(Finding(ln.path, ln.number, "skipped test", f"skips a test ({label})",
-                                                stripped))
+                    if rx.search(ln.text):
+                        findings.append(Finding(path, ln.number, "skipped test", f"skips a test ({label})", stripped))
                         break
-            if _is_config(ln.path):
-                body = text if _is_workflow(ln.path) and "||" in text else _comment_free(text)
-                for label, rx in LOOSEN_ADDED:
-                    if rx.search(body):
-                        findings.append(Finding(ln.path, ln.number, "loosened config", label, stripped))
-                        break
+            if config and i not in same_file:
+                body = ln.text if "||" in ln.text or _is_workflow(path) and "#" in ln.text else _comment_free(ln.text)
+                body = BENIGN.sub("", body)
+                hit = next((label for label, rx in LOOSEN_ADDED if rx.search(body)), None)
+                if hit is None and "eslint" in name.lower() and ESLINT_OFF.search(body):
+                    hit = "disables a rule"
+                key = governing.get(ln.hunk)
+                if hit is None and key and LOOSEN_WORDS.search(key) and LIST_ITEM.match(ln.text) and \
+                        not KEY_LINE.match(ln.text):
+                    hit = f"adds an entry to `{key}`"
+                if hit:
+                    findings.append(Finding(path, ln.number, "loosened config", hit, stripped))
         else:
-            if stripped in added_text.get(ln.path, ()):
+            if not config or i in same_file:
                 continue
-            if not _is_config(ln.path):
-                continue
-            body = _comment_free(text)
-            hit = next((label for label, rx in TIGHTEN_REMOVED if rx.search(body)), None)
-            if hit is None and _is_workflow(ln.path) and CHECK_COMMAND.search(body) and \
-                    not re.match(r"\s*-?\s*(?:name|uses):", body):
-                hit = "removes a check command from CI"
+            body = _comment_free(ln.text)
+            hit = None
+            for label, rx, looser in TIGHTEN_REMOVED:
+                m = rx.search(body)
+                if not m:
+                    continue
+                back = readded_settings.get((ln.section, m.group(1).lower()), [])
+                if back and looser:
+                    old, new = _number(body), [_number(b) for b in back]
+                    if old is not None and all(n is not None and (n >= old if looser == "lower" else n <= old)
+                                               for n in new):
+                        break  # the same threshold came back at least as strict
+                elif back:
+                    break  # the setting came back; an added line that turns it off is caught on its own
+                hit = label
+                break
+            if hit is None and _is_ci(path) and not re.match(r"\s*-?\s*name:", body):
+                tools = {re.sub(r"\s+", " ", m.group(1).lower()) for m in CHECK_COMMAND.finditer(body)}
+                if tools - readded_tools.get(ln.section, set()):
+                    hit = "removes a check command from CI"
             if hit:
-                findings.append(Finding(ln.path, ln.number, "loosened config", hit, stripped))
+                findings.append(Finding(path, ln.number, "loosened config", hit, stripped))
     return findings
 
 
 # ---------- exception records ----------
 
-def load_exceptions(path: str) -> list[dict[str, str]]:
-    if not os.path.exists(path):
-        return []
+def parse_exceptions(raw: str, where: str) -> list[dict[str, str]]:
     try:
-        with open(path, encoding="utf-8") as fh:
-            data = json.load(fh)
-    except (OSError, ValueError) as exc:
-        raise GuardError(f"cannot read the exception record {path}: {exc}") from None
+        data = json.loads(raw)
+    except (ValueError, RecursionError) as exc:
+        raise GuardError(f"cannot read the exception record {where}: {exc}") from None
     entries = data.get("exceptions") if isinstance(data, dict) else None
     if not isinstance(entries, list):
-        raise GuardError(f"{path}: expected an object with an \"exceptions\" list")
+        raise GuardError(f"{where}: expected an object with an \"exceptions\" list")
     out = []
     for n, e in enumerate(entries, 1):
         if not isinstance(e, dict):
-            raise GuardError(f"{path}: exception {n} is not an object")
+            raise GuardError(f"{where}: exception {n} is not an object")
         p, line, reason = e.get("path"), e.get("line"), e.get("reason")
         if not (isinstance(p, str) and p.strip()):
-            raise GuardError(f"{path}: exception {n} names no file (\"path\")")
+            raise GuardError(f"{where}: exception {n} names no file (\"path\")")
         if not (isinstance(line, str) and line.strip()):
-            raise GuardError(f"{path}: exception {n} names no line (\"line\", the line's text)")
+            raise GuardError(f"{where}: exception {n} names no line (\"line\", the line's text)")
         if not (isinstance(reason, str) and len(reason.strip()) >= MIN_REASON):
-            raise GuardError(f"{path}: exception {n} gives no reason (\"reason\", at least {MIN_REASON} characters)")
-        out.append({"path": p.strip(), "line": line.strip(), "reason": reason.strip()})
+            raise GuardError(f"{where}: exception {n} gives no reason (\"reason\", at least {MIN_REASON} characters)")
+        path = p.strip()
+        while path.startswith("./"):
+            path = path[2:]
+        out.append({"path": path, "line": line.strip(), "reason": reason.strip()})
     return out
 
 
@@ -336,75 +528,109 @@ def split_allowed(findings: list[Finding], exceptions: list[dict[str, str]]) -> 
 
 # ---------- input ----------
 
-def _git(repo: str, *args: str) -> str:
+def _check_ref(ref: str) -> str:
+    if not ref or ref.startswith("-"):
+        raise GuardError(f"{ref!r} is not a git ref")
+    return ref
+
+
+def _git(repo: str, *args: str, ok_missing: bool = False) -> Optional[str]:
+    cmd = ["git", "-C", repo, "-c", "core.quotePath=false", "-c", "diff.noprefix=false",
+           "-c", "diff.mnemonicPrefix=false", *args]
     try:
-        proc = subprocess.run(["git", "-C", repo, "-c", "core.quotePath=false", *args], capture_output=True,
-                              timeout=300)
+        proc = subprocess.run(cmd, capture_output=True, timeout=300)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise GuardError(f"git {' '.join(args[:2])} could not run: {exc}") from None
     if proc.returncode != 0:
+        if ok_missing:
+            return None
         err = proc.stderr.decode("utf-8", "replace").strip().splitlines()
         raise GuardError(f"git {' '.join(args[:2])} failed: {err[-1] if err else 'exit ' + str(proc.returncode)}")
-    return proc.stdout.decode("utf-8", "replace")
+    return proc.stdout.decode("utf-8", "surrogateescape")
 
 
-def diff_from_git(repo: str, base: str, head: str | None) -> str:
-    common = ["diff", "--no-color", "--no-ext-diff", "-U0", "-M"]
+def diff_from_git(repo: str, base: str, head: Optional[str]) -> str:
+    common = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/",
+              f"-U{CONTEXT}", "-M"]
     if head:
-        return _git(repo, *common, f"{base}...{head}", "--")
-    text = _git(repo, *common, base, "--")
+        return _git(repo, *common, f"{_check_ref(base)}...{_check_ref(head)}", "--") or ""
+    text = _git(repo, *common, _check_ref(base), "--") or ""
     # The working tree against base misses files git does not track yet; they are added in full.
-    untracked = [p for p in _git(repo, "ls-files", "--others", "--exclude-standard", "-z").split("\0") if p]
-    for rel in untracked:
+    listed = _git(repo, "ls-files", "--others", "--exclude-standard", "-z") or ""
+    for rel in [p for p in listed.split("\0") if p]:
         full = os.path.join(repo, rel)
         try:
+            if os.path.islink(full) or not os.path.isfile(full):
+                continue
+            if os.path.getsize(full) > MAX_FILE:
+                raise GuardError(f"{rel} is over {MAX_FILE // 1024 // 1024} MiB, so it cannot be checked")
             with open(full, "rb") as fh:
-                raw = fh.read(8 * 1024 * 1024)
-        except OSError:
-            continue
+                raw = fh.read()
+        except OSError as exc:
+            raise GuardError(f"cannot read the untracked file {rel}: {exc}") from None
         if b"\0" in raw[:8192]:
-            continue  # binary
-        body = raw.decode("utf-8", "replace").splitlines()
-        text += f"diff --git a/{rel} b/{rel}\n--- /dev/null\n+++ b/{rel}\n@@ -0,0 +1,{len(body)} @@\n"
-        text += "".join(f"+{b}\n" for b in body)
+            continue  # binary, as git itself would show it
+        body = raw.decode("utf-8", "surrogateescape").split("\n")
+        if body and body[-1] == "":
+            body.pop()
+        quoted = '"' + rel.replace("\\", "\\\\").replace('"', '\\"').replace("\t", "\\t") + '"'
+        text += f"diff --git a/{rel} b/{rel}\nnew file mode 100644\n--- /dev/null\n+++ {quoted[0]}b/{quoted[1:]}\n"
+        text += f"@@ -0,0 +1,{len(body)} @@\n" + "".join(f"+{b}\n" for b in body)
     return text
 
 
-def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Refuse added suppressions, newly skipped tests and loosened check "
-                                             "config unless an exception record names the line and the reason.")
-    src = ap.add_mutually_exclusive_group(required=True)
-    src.add_argument("--base", help="git ref to compare with (the working tree, or --head, is the change)")
-    src.add_argument("--diff", help="a unified diff file to check, or - for stdin")
-    ap.add_argument("--head", help="with --base: compare base...head (merge base, as a pull request shows it)")
-    ap.add_argument("--repo", default=".", help="the repository (default: here)")
-    ap.add_argument("--exceptions", help=f"exception record (default: <repo>/{EXCEPTIONS_FILE})")
-    args = ap.parse_args(argv)
-    try:
-        if args.head and not args.base:
-            raise GuardError("--head needs --base")
-        if args.diff is not None:
-            try:
-                text = sys.stdin.read() if args.diff == "-" else open(args.diff, encoding="utf-8",
-                                                                      errors="replace").read()
-            except OSError as exc:
-                raise GuardError(f"cannot read the diff {args.diff}: {exc}") from None
-        else:
-            text = diff_from_git(args.repo, args.base, args.head)
-        exceptions = load_exceptions(args.exceptions or os.path.join(args.repo, EXCEPTIONS_FILE))
-    except GuardError as exc:
-        print(f"ERROR W2-7 suppression guard: {exc}", file=sys.stderr)
-        print("REFUSED W2-7 suppression guard: the check could not run, so the change is not passed")
-        return 2
-    lines = parse_diff(text)
-    findings = classify(lines)
+def _record_at(repo: str, ref: Optional[str]) -> Optional[str]:
+    if ref is None:
+        try:
+            with open(os.path.join(repo, EXCEPTIONS_FILE), encoding="utf-8") as fh:
+                return fh.read()
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise GuardError(f"cannot read {EXCEPTIONS_FILE}: {exc}") from None
+    return _git(repo, "show", f"{_check_ref(ref)}:{EXCEPTIONS_FILE}", ok_missing=True)
+
+
+def run(args: argparse.Namespace) -> int:
+    if args.head and not args.base:
+        raise GuardError("--head needs --base")
+    base_record = None
+    if args.diff is not None:
+        try:
+            raw = sys.stdin.buffer.read() if args.diff == "-" else open(args.diff, "rb").read()
+        except OSError as exc:
+            raise GuardError(f"cannot read the diff {args.diff}: {exc}") from None
+        text = raw.decode("utf-8", "surrogateescape")
+    else:
+        text = diff_from_git(args.repo, args.base, args.head)
+        base_record = _record_at(args.repo, args.base)
+    if args.exceptions:
+        try:
+            with open(args.exceptions, encoding="utf-8") as fh:
+                record = fh.read()
+        except OSError as exc:
+            raise GuardError(f"cannot read the exception record {args.exceptions}: {exc}") from None
+        where = args.exceptions
+    else:
+        record = _record_at(args.repo, args.head) if args.base else _record_at(args.repo, None)
+        where = f"{args.head + ':' if args.head else ''}{EXCEPTIONS_FILE}"
+    exceptions = parse_exceptions(record, where) if record is not None else []
+    old = parse_exceptions(base_record, f"{args.base}:{EXCEPTIONS_FILE}") if base_record is not None else []
+    new_entries = [e for e in exceptions if (e["path"], e["line"]) not in {(o["path"], o["line"]) for o in old}] \
+        if args.base and not args.exceptions else []
+
+    sections, lines = parse_diff(text)
+    findings = classify(sections, lines, EXCEPTIONS_FILE)
     refused, allowed = split_allowed(findings, exceptions)
-    files = len({ln.path for ln in lines})
+    files = len({ln.path for ln in lines if ln.kind != " "} | {s.old_path or s.new_path for s in sections})
     for f in refused:
         shown = f.text if len(f.text) <= SHOW else f.text[:SHOW - 3] + "..."
         print(f"  {f.path}:{f.number}: {f.kind}: {f.what}: {shown}")
     for f in allowed:
         print(f"  {f.path}:{f.number}: {f.kind}: {f.what}: allowed by exception record")
+    for e in new_entries:
+        print(f"  NEW exception record entry in this change: {e['path']}: {e['line'][:80]} (reason: "
+              f"{e['reason'][:80]})")
     if refused:
         print(f"REFUSED W2-7 suppression guard: {len(refused)} finding(s) in {files} changed file(s). To allow one, "
               f"add an exception record naming the file, the line and the reason to {EXCEPTIONS_FILE}")
@@ -413,6 +639,27 @@ def main(argv: list[str] | None = None) -> int:
     print(f"PASSED W2-7 suppression guard: {files} changed file(s), no added suppression, skipped test or loosened "
           f"check config{note}")
     return 0
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    ap = argparse.ArgumentParser(description="Refuse added suppressions, newly skipped tests and loosened check "
+                                             "config unless an exception record names the line and the reason.")
+    src = ap.add_mutually_exclusive_group(required=True)
+    src.add_argument("--base", help="git ref to compare with (the working tree, or --head, is the change)")
+    src.add_argument("--diff", help="a unified diff file to check, or - for stdin")
+    ap.add_argument("--head", help="with --base: compare base...head (merge base, as a pull request shows it)")
+    ap.add_argument("--repo", default=".", help="the repository (default: here)")
+    ap.add_argument("--exceptions", help=f"exception record (default: {EXCEPTIONS_FILE} on the checked side)")
+    args = ap.parse_args(argv)
+    try:
+        return run(args)
+    except GuardError as exc:
+        message = str(exc)
+    except Exception as exc:  # any surprise is "could not check", never a pass and never "refused"
+        message = f"internal error: {type(exc).__name__}: {exc}"
+    print(f"ERROR W2-7 suppression guard: {message}", file=sys.stderr)
+    print("REFUSED W2-7 suppression guard: the check could not run, so the change is not passed")
+    return 2
 
 
 if __name__ == "__main__":
