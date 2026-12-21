@@ -7,6 +7,7 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 ## Unreleased
 
 ### Added
+- **Suppression guard (W2-7)**, `guards/suppression_guard.py`: a deterministic diff check that refuses an added suppression marker, a newly skipped test or loosened lint, test, scan or CI configuration unless an exception record (`.bulletproof/suppression-exceptions.json`) names the file, the line and the reason. Runs on `--base REF [--head REF]` (the working tree, untracked files included, or a pull request's merge-base diff) or on a saved diff (`--diff`). Exit 0 passed, 1 refused, 2 could not check (fails closed). Standard library only. Not a hook: run it in CI or as a pre-commit step. `guards/tests/test_suppression_guard.py` covers every marker class with a passing twin (exception record, moved line, prose in a doc file).
 - **Five more opt-in guards** (none registered in `hooks/hooks.json`; see `guards/README.md`):
   `session_collision_guard.py` (a write to a file that changed since this session read it,
   or that another session wrote recently; shadow by default), `leftover_cleanup_gate.py`
