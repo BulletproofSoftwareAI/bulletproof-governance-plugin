@@ -21,6 +21,7 @@ guards/_vendor nor those two may be symlinks (guards/_vendor/stop_chain.py is ve
 validation-gate, separately).
 """
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -51,9 +52,32 @@ FILES = (
 LICENSE_NAME = "bulletproof_core/LICENSE"
 
 
+GIT = ["git", "--no-replace-objects"]   # provenance: the commit's own objects only
+
+
+def _git_env():
+    """The environment without variables that point git somewhere other than --core."""
+    return {k: v for k, v in os.environ.items()
+            if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+                         "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR")}
+
+
 def git(core, *args):
-    return subprocess.run(["git", "-C", core] + list(args), capture_output=True, text=True,
-                          check=True).stdout.strip()
+    return subprocess.run(GIT + ["-C", core] + list(args), capture_output=True, text=True,
+                          check=True, env=_git_env()).stdout.strip()
+
+
+def remove_tree(path):
+    """Remove the old copy, refusing when anything under it is another file system (a
+    mount carried along by the rename): that is left in place and reported."""
+    dev = os.lstat(path).st_dev
+    for current, dirs, files in os.walk(path):
+        for name in dirs + files:
+            if os.lstat(os.path.join(current, name)).st_dev != dev:
+                print("note: %s holds another file system; left in place" % path,
+                      file=sys.stderr)
+                return
+    shutil.rmtree(path)
 
 
 def refuse(msg):
@@ -67,8 +91,8 @@ def blob(core, commit, path):
     entry = git(core, "ls-tree", commit, "--", path).split()
     if len(entry) != 4 or entry[0] not in ("100644", "100755") or entry[1] != "blob":
         return None
-    return subprocess.run(["git", "-C", core, "cat-file", "blob", entry[2]],
-                          capture_output=True, check=True).stdout
+    return subprocess.run(GIT + ["-C", core, "cat-file", "blob", entry[2]],
+                          capture_output=True, check=True, env=_git_env()).stdout
 
 
 def main(argv=None):
@@ -109,6 +133,20 @@ def vendor(args):
 
     record = {"source": SOURCE, "commit": commit,
               "files": {rel: hashlib.sha256(data).hexdigest() for rel, data in contents.items()}}
+    # One refresh at a time: the package and the record are replaced as a pair.
+    # (a lock on the directory itself, so no lock file is left behind)
+    lock = os.open(VENDOR, os.O_RDONLY)
+    try:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return refuse("another refresh of %s is running" % VENDOR)
+        return install(contents, record, target, commit)
+    finally:
+        os.close(lock)
+
+
+def install(contents, record, target, commit):
     stage = tempfile.mkdtemp(prefix=".bulletproof_core.", dir=VENDOR)
     tmp_record = None
     try:
@@ -131,18 +169,23 @@ def vendor(args):
         if os.path.lexists(target):
             old = tempfile.mkdtemp(prefix=".bulletproof_core.old.", dir=VENDOR)
             os.rename(target, os.path.join(old, "bulletproof_core"))
+        installed = False
         try:
             os.rename(stage, target)
+            installed = True
+            os.replace(tmp_record, RECORD)
+            tmp_record = None
         except OSError:
-            if old is not None:   # put the old copy back; its record is still in place
+            # Put everything back as it was: the old package beside its own record.
+            if installed:
+                os.rename(target, stage)
+            if old is not None:
                 os.rename(os.path.join(old, "bulletproof_core"), target)
                 os.rmdir(old)
             raise
         stage = None
-        os.replace(tmp_record, RECORD)
-        tmp_record = None
         if old is not None:
-            shutil.rmtree(old)   # a file the core dropped must not linger
+            remove_tree(old)   # a file the core dropped must not linger
     finally:
         if stage is not None:
             shutil.rmtree(stage, ignore_errors=True)

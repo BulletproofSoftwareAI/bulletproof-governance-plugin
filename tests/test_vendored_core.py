@@ -298,15 +298,42 @@ def test_the_compiled_code_cache_is_used_only_for_the_pinned_source(guards):
 
 def test_the_compiled_code_cache_is_reused(guards):
     guards_dir, work = guards
+    import marshal
     payload = _payload("Bash", {"command": "kill -9 -1"}, work)
     _launch(sys.executable, guards_dir, "self_kill_guard", payload, work)
-    cache = (guards_dir / "_vendor" / "bulletproof_core" / "policies" / "__pycache__"
-             / ("self_kill_guard.%s.pinned" % sys.implementation.cache_tag))
+    rel = "bulletproof_core/policies/self_kill_guard.py"
+    source = guards_dir / "_vendor" / rel
+    cache = source.parent / "__pycache__" / ("self_kill_guard.%s.pinned" % sys.implementation.cache_tag)
     before = cache.stat()
     out, _ = _launch(sys.executable, guards_dir, "self_kill_guard", payload, work)
     after = cache.stat()
     assert (before.st_ino, before.st_mtime_ns) == (after.st_ino, after.st_mtime_ns)
     assert json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    # The entry is what runs: code compiled from marked source, under the real key, shows
+    # its mark (the source itself is unchanged, so a recompile would not).
+    marked = source.read_text(encoding="utf-8").replace("BLOCKED — self-directed signal.",
+                                                        "CACHED-CODE-MARK.")
+    key = importlib.util.MAGIC_NUMBER + bytes.fromhex(_record()["files"][rel])
+    cache.write_bytes(key + marshal.dumps(compile(marked, str(source), "exec")))
+    out, _ = _launch(sys.executable, guards_dir, "self_kill_guard", payload, work)
+    assert "CACHED-CODE-MARK." in out
+
+
+def test_an_unwritable_cache_directory_still_decides(guards):
+    guards_dir, work = guards
+    pycache = guards_dir / "_vendor" / "bulletproof_core" / "policies" / "__pycache__"
+    if pycache.exists():
+        shutil.rmtree(pycache)
+    pycache.mkdir()
+    pycache.chmod(0o555)
+    try:
+        out, err = _launch(sys.executable, guards_dir, "self_kill_guard",
+                           _payload("Bash", {"command": "kill -9 -1"}, work), work)
+        assert "could not be loaded" not in err, err
+        assert json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
+        assert list(pycache.iterdir()) == []
+    finally:
+        pycache.chmod(0o755)
 
 
 def test_without_a_writable_cache_the_core_still_decides(guards, tmp_path):
@@ -335,7 +362,7 @@ def test_a_cache_writable_by_others_is_never_used(guards):
     entry.chmod(0o666)
     out, err = _launch(sys.executable, guards_dir, "self_kill_guard",
                        _payload("Bash", {"command": "kill -9 -1"}, work), work)
-    assert "foreign cache ran" not in err
+    assert "could not be loaded" not in err, err   # the core decided, from fresh code
     assert json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
@@ -356,7 +383,7 @@ def test_a_cache_directory_outside_the_package_is_never_used(guards, tmp_path):
     (outside / ("self_kill_guard.%s.pinned" % sys.implementation.cache_tag)).write_bytes(key + body)
     out, err = _launch(sys.executable, guards_dir, "self_kill_guard",
                        _payload("Bash", {"command": "kill -9 -1"}, work), work)
-    assert "foreign cache ran" not in err
+    assert "could not be loaded" not in err, err   # the core decided, from fresh code
     assert json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
     assert sorted(p.name for p in outside.iterdir()) == [
         "self_kill_guard.%s.pinned" % sys.implementation.cache_tag]   # nothing written there
@@ -462,3 +489,85 @@ def test_a_vendored_path_that_resolves_outside_is_never_run(guards, tmp_path):
     assert "outside code ran" not in err
     assert "could not be loaded (ImportError)" in err
     assert "updatedInput" in json.loads(out)["hookSpecificOutput"]   # the guard's own file wrapped it
+
+
+# ------------------------------------------------------------------ updater --
+def _git(cwd, *args):
+    env = {"PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", "HOME": str(cwd),
+           "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+    return subprocess.run(["git", "-C", str(cwd)] + list(args), capture_output=True, text=True,
+                          check=True, env=env).stdout.strip()
+
+
+@pytest.fixture()
+def updater(tmp_path):
+    """A scratch bulletproof-core repository holding the vendored files, and a scratch
+    plugin tree with the updater and an empty guards/_vendor/."""
+    if shutil.which("git") is None:
+        pytest.skip("git is not installed")
+    core = tmp_path / "core"
+    for rel in _record()["files"]:
+        dst = core / ("LICENSE" if rel.endswith("/LICENSE") else "src/" + rel)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(str(VENDOR / rel), str(dst))
+    _git(core, "init", "-q")
+    _git(core, "add", "-A")
+    _git(core, "commit", "-q", "-m", "core")
+    plugin = tmp_path / "plugin"
+    (plugin / "scripts").mkdir(parents=True)
+    (plugin / "guards" / "_vendor").mkdir(parents=True)
+    shutil.copyfile(str(ROOT / "scripts" / "update_vendored_core.py"),
+                    str(plugin / "scripts" / "update_vendored_core.py"))
+    return core, plugin
+
+
+def _update(plugin, core):
+    return subprocess.run([sys.executable, str(plugin / "scripts" / "update_vendored_core.py"),
+                           "--core", str(core)], capture_output=True, text=True, timeout=60)
+
+
+def test_the_updater_copies_the_commit_and_pins_it(updater):
+    core, plugin = updater
+    p = _update(plugin, core)
+    assert p.returncode == 0, p.stderr
+    record = json.loads((plugin / "guards" / "_vendor" / "VENDORED.json").read_text())
+    assert record["commit"] == _git(core, "rev-parse", "HEAD")
+    assert record["files"] == _record()["files"]
+    assert not [n for n in os.listdir(str(plugin / "guards" / "_vendor")) if n.startswith(".")]
+
+
+@pytest.mark.parametrize("change", ["modified", "untracked"])
+def test_the_updater_refuses_a_dirty_checkout(updater, change):
+    core, plugin = updater
+    if change == "modified":
+        with open(str(core / "src" / "bulletproof_core" / "events.py"), "a") as fh:
+            fh.write("# local edit\n")
+    else:
+        (core / "src" / "bulletproof_core" / "stray.py").write_text("x = 1\n")
+    p = _update(plugin, core)
+    assert p.returncode == 1 and "uncommitted changes" in p.stderr, p.stderr
+    assert not (plugin / "guards" / "_vendor" / "VENDORED.json").exists()
+
+
+def test_the_updater_refuses_a_symlinked_vendor_directory(updater, tmp_path):
+    core, plugin = updater
+    shared = tmp_path / "shared-vendor"
+    (shared / "bulletproof_core").mkdir(parents=True)
+    (shared / "bulletproof_core" / "keep.txt").write_text("not the updater's\n")
+    (plugin / "guards" / "_vendor").rmdir()
+    (plugin / "guards" / "_vendor").symlink_to(shared)
+    p = _update(plugin, core)
+    assert p.returncode == 1 and "not this repository's own directory" in p.stderr, p.stderr
+    assert (shared / "bulletproof_core" / "keep.txt").read_text() == "not the updater's\n"
+
+
+def test_the_updater_refuses_a_file_that_is_a_symlink_in_the_commit(updater):
+    core, plugin = updater
+    events = core / "src" / "bulletproof_core" / "events.py"
+    events.unlink()
+    events.symlink_to("verdict.py")
+    _git(core, "add", "-A")
+    _git(core, "commit", "-q", "-m", "link")
+    p = _update(plugin, core)
+    assert p.returncode == 1 and "is not a regular file" in p.stderr, p.stderr
