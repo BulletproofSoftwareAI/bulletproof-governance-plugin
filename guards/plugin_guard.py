@@ -49,8 +49,11 @@ where it is stricter). Each vendored file is read once, checked against its pin,
 executed from those bytes (never searched for on sys.path); _vendor/
 must not be a symlink and no file in it may resolve outside it (the compiled code is
 cached in __pycache__, keyed by the source's pin). When the core cannot be
-loaded that way, or the policy cannot be imported, the guard's own file runs, as before,
-with a note on stderr. The guards' own files stay: they are
+loaded that way, does not know the policy, or gives no answer that can be used (it crashes,
+takes longer than CORE_SECONDS, prints something else, or passes the call with a note that
+something went wrong), the guard's own file decides, as before. A note on stderr names the
+core's version and what to update. LIMIT: code that blocks Python's signals can still hang
+until the hook's own time limit, and Claude Code then lets the call through. The guards' own files stay: they are
 what the second-workstation installer copies, and what a guard falls back to.
 """
 import importlib
@@ -61,6 +64,7 @@ import marshal
 import os
 import pwd
 import runpy
+import signal
 import stat
 import sys
 
@@ -351,6 +355,9 @@ class _PinnedCore(object):
 
 
 _MAX_VENDORED_BYTES = 4 * 1024 * 1024
+# How long the core may take. The hooks have 10 seconds or more (hooks/hooks.json), and the
+# guard's own file must still fit in when the core gives no answer.
+CORE_SECONDS = 4
 
 
 def _sha256(data):
@@ -441,6 +448,10 @@ def load_core_hook(name):
     try:
         hook = importlib.import_module("bulletproof_core.adapters.claude_code_hook")
         importlib.import_module("bulletproof_core.policies." + name)
+        # An older core can match its pins and still not be able to decide.
+        if not callable(getattr(hook, "main", None)):
+            raise ImportError("the core's hook has no main")
+        sys.modules["bulletproof_core.policies"].get_policy(name)   # KeyError: it does not know it
     except BaseException:
         sys.meta_path.remove(finder)   # leave nothing behind for the fallback run
         for m in [m for m in sys.modules
@@ -450,23 +461,89 @@ def load_core_hook(name):
     return hook
 
 
-def run_core(name):
-    """Decide with the vendored core policy ``name``; None when the core cannot be loaded
-    (the caller then runs the guard's own file)."""
+class _CoreTooSlow(BaseException):
+    pass
+
+
+def _usable(text):
+    """True for what the core prints: nothing (the call passes), a deny or ask, or a rewritten
+    input. It never prints an "allow", which would skip Claude Code's permission prompt."""
+    if not text.strip():
+        return True
+    try:
+        answer = json.loads(text)["hookSpecificOutput"]
+        return answer.get("permissionDecision") in ("deny", "ask") or (
+            "permissionDecision" not in answer and isinstance(answer.get("updatedInput"), dict))
+    except RecursionError:   # a rewritten input nested very deeply, which the core can print
+        return text.startswith('{"hookSpecificOutput": {')
+    except Exception:  # noqa: BLE001 - anything else is not an answer
+        return False
+
+
+def _core_identity():
+    """The vendored core's version and commit, as far as they can be read. Only for a note."""
+    import re
+
+    def find(rel, pattern):
+        try:
+            fd = os.open(os.path.join(_vendor_dir(), rel), os.O_RDONLY | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as fh:
+                if stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                    return re.search(pattern, fh.read(64 * 1024).decode("utf-8")).group(1)
+        except (OSError, ValueError, AttributeError):
+            pass
+        return "unknown"
+
+    return "version %s, commit %s" % (
+        find("bulletproof_core/__init__.py", r'(?m)^__version__ = "([\w.+-]{1,40})"'),
+        find("VENDORED.json", r'"commit": *"([0-9a-f]{7})'))
+
+
+def run_core(name, raw):
+    """Decide with the vendored core policy ``name`` on the hook input ``raw`` (bytes); None
+    when the core gives no usable answer (the caller then runs the guard's own file)."""
+    said, noted, late = io.StringIO(), io.StringIO(), []
+
+    def too_slow(_signum, _frame):
+        late.append(True)   # kept: the core turns an exception in a policy into a pass
+        raise _CoreTooSlow()
+
+    streams = sys.stdin, sys.stdout, sys.stderr
+    problem, step = None, "be loaded"
+    before = signal.signal(signal.SIGALRM, too_slow)
+    signal.setitimer(signal.ITIMER_REAL, CORE_SECONDS)
     try:
         hook = load_core_hook(name)
-    except BaseException as exc:  # noqa: BLE001 - a missing, broken or foreign core
-        _note("the vendored bulletproof-core could not be loaded (%s); running %s.py"
-              % (type(exc).__name__, name))
-        return None
-    args = [name]
-    if name == "secret_output_guard":
-        args += ["--redactor", os.path.join(HERE, "redact-secrets.py")]
-    try:
-        hook.main(args)
-    except BaseException as exc:  # noqa: BLE001 - the hook fails open on its own; so does this
-        _note("%s raised %s (passing)" % (name, type(exc).__name__))
-    return 0
+        step = "decide"
+        args = [name]
+        if name == "secret_output_guard":
+            args += ["--redactor", os.path.join(HERE, "redact-secrets.py")]
+        sys.stdin = io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8")
+        sys.stdout, sys.stderr = said, noted
+        code = hook.main(args)
+        if code != 0:
+            problem = "it returned %s" % type(code).__name__
+        elif not _usable(said.getvalue()):
+            problem = "its answer cannot be read"
+        elif noted.getvalue() and not said.getvalue():
+            problem = "it reported a problem"
+    except BaseException as exc:  # noqa: BLE001 - a missing, broken, foreign or older core
+        problem = type(exc).__name__
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
+        sys.stdin, sys.stdout, sys.stderr = streams
+    if late:
+        problem = "no answer in %d seconds" % CORE_SECONDS
+    if noted.getvalue():
+        sys.stderr.write(noted.getvalue()[:2000])
+    if problem is None:
+        sys.stdout.write(said.getvalue())
+        return 0
+    _note("the vendored bulletproof-core could not %s (%s); running %s.py. The core is %s. If this "
+          "note keeps coming, update the governance plugin: it brings the core it needs."
+          % (step, problem, name, _core_identity()))
+    return None
 
 
 def main(argv):
@@ -496,8 +573,14 @@ def main(argv):
         except Exception:
             pass
         return 0
-    if name in CORE_POLICIES and run_core(name) is not None:
-        return 0
+    if name in CORE_POLICIES:
+        try:
+            raw = sys.stdin.buffer.read()
+        except Exception:  # noqa: BLE001
+            raw = b""
+        if run_core(name, raw) is not None:
+            return 0
+        sys.stdin = io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8")  # the guard reads the same payload
     path = os.path.join(HERE, name + ".py")
     if not os.path.isfile(path):
         _note("%s is missing (passing)" % path)
