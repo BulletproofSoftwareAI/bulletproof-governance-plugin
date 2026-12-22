@@ -13,9 +13,6 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   shown**, for example `app.env_mycompany` (docs/CONFIGURATION.md, "Guards armed on install", has the list). That now
   holds for a few fixed file names too, which 0.5.0 masked with every ending. A name in code that looks like a file,
   such as `self.env_test`, is still rewritten.
-- **The folder with the guards' settings is protected as a whole.** A call that would replace, move or remove
-  `~/.claude/governance` or a folder above it is refused, as a write to `guards.json` already is. Unpacking an
-  archive straight into your home folder is refused too: unpack into a new folder, or name the files to unpack.
 - The self-kill guard no longer prints Python's warning about a nested set for a `pkill` pattern such as
   `[[:space:]]dev$`. The decision is the same.
 
