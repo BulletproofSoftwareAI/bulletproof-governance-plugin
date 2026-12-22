@@ -63,6 +63,7 @@ import json
 import marshal
 import os
 import pwd
+import re
 import runpy
 import signal
 import stat
@@ -187,7 +188,8 @@ def guard_enabled(name):
 # by hand. "deny", not "ask", for the reason destructive_action_guard.py gives (an "ask" is
 # auto-approved in some permission modes). Reading the file is not refused. This catches the
 # plain forms (a Write/Edit/MultiEdit/NotebookEdit or any tool given a path ending in
-# guards.json; a shell command naming guards.json that is not a plain read); an obfuscated
+# guards.json; a shell command naming guards.json that is not a plain read; and, in
+# switch_paths.py, one that would replace its folder or a folder above it); an obfuscated
 # command (the name built from parts, base64, a script file) can still get past it, which is
 # what hardened mode's root-owned file closes.
 SWITCH_PROTECTED_BY = "destructive_action_guard"
@@ -202,6 +204,13 @@ SWITCH_DENY_REASON = (
     "switches turn safety guards off, so only the operator changes them, by hand, outside "
     "this session. Do not retry it another way. Tell the operator what you were trying to "
     "do and why, and let them decide.")
+FOLDER_DENY_REASON = (
+    "Refused: this call would replace, move or remove the folder with the governance settings, or "
+    "unpack into it or a folder above it. Unpack into a new folder first and copy the files you "
+    "need from there, each by name. Do not retry it another way. If the settings themselves must "
+    "change, tell the operator what you were trying to do and why, and let them decide.")
+# Only a call with one of these can reach the folder without naming the file (switch_paths.py).
+_MOVES_FILES = re.compile(r"\b(?:cp|mv|ln|rsync|ditto|install|scp|rm|rmdir|unlink|trash|\w*tar|unzip)\b|\.claude|governance", re.I)
 
 
 _PATH_KEY = ("path", "file", "dest", "target", "source", "uri", "name", "dir")
@@ -260,6 +269,20 @@ def targets_switch_file(payload):
                 return True
         return False
     except Exception:  # noqa: BLE001 - never crash the hook; the guard itself still runs
+        return False
+
+
+def replaces_switch_folder(payload):
+    """True when this call would replace the folder that holds the switch file, or one above
+    it (guards/switch_paths.py). Only adds a refusal: any error here is a no."""
+    try:
+        tool_input = payload.get("tool_input")
+        text = tool_input.get("command") if payload.get("tool_name") in SHELL_TOOL_NAMES else payload["tool_name"][:5] == "mcp__"
+        if not text or (isinstance(text, str) and not _MOVES_FILES.search(text)):
+            return False
+        path = os.path.join(HERE, "switch_paths.py")
+        return runpy.run_path(path)["replaces_settings"](payload, _user_home())
+    except Exception:  # noqa: BLE001 - as without this check
         return False
 
 
@@ -572,11 +595,13 @@ def main(argv):
             payload = json.loads(raw)
         except (ValueError, RecursionError):
             payload = None
-        if targets_switch_file(payload):
+        reason = (SWITCH_DENY_REASON if targets_switch_file(payload)
+                  else FOLDER_DENY_REASON if replaces_switch_folder(payload) else None)
+        if reason is not None:
             print(json.dumps({"hookSpecificOutput": {
                 "hookEventName": "PreToolUse",
                 "permissionDecision": "deny",
-                "permissionDecisionReason": SWITCH_DENY_REASON}}))
+                "permissionDecisionReason": reason}}))
             return 0
         sys.stdin = io.StringIO(raw)  # the guard reads the same payload
     if not guard_enabled(name):

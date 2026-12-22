@@ -330,9 +330,15 @@ switch, so the refusal holds with that guard switched off: `Write`, `Edit`, `Mul
 command that names it, unless the command is a plain read (`cat`, `jq`, `grep` and
 similar, with no redirection, pipe, chaining or substitution). `Read`, `Grep`, `Glob`
 and `LS` are not refused. Only you change the file, by hand, outside the session. The
-refusal does not name the file's switches. This is a guard against the obvious ways, not
-a sandbox: commands that reach the file without naming it are not noticed. The
-administrator's root-owned file (1.) in hardened mode is the real answer.
+refusal does not name the file's switches.
+
+The same goes for its folder, `~/.claude/governance`, and for `~/.claude` and your home folder
+above it, when a call would replace, move or remove the settings as a whole. A single file with
+another name may still be copied there. Unpacking an archive straight into your home folder is
+refused too, because its content cannot be judged: unpack into a new folder first, or name the
+files to unpack. This is a guard against the obvious ways, not a sandbox: commands that reach
+the file in another way are not noticed. The administrator's root-owned file (1.) in hardened
+mode is the real answer.
 
 The switches apply to the copies the plugin arms. A guard you register yourself in
 `settings.json` (guards/README.md) runs whatever this file says; remove that registration
