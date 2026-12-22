@@ -4,6 +4,21 @@ All notable changes to this plugin. Versions follow semver; the version source i
 `.claude-plugin/plugin.json` (mirrored in `plugin.json`, `.claude-plugin/marketplace.json`
 and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
+## 0.6.1 — 2026-12-22
+
+### Fixed
+- **The secret-output guard leaves names in code alone.** A search for `self.env_name`, `config.env_file` or
+  `msg.envelope` runs unchanged again, also under a narrow allow rule such as `Bash(grep:*)`. Files such as `.envrc`
+  and `app.env_old` are still masked. The guard goes by a list of endings, and **an env file with another ending is
+  shown**, for example `app.env_mycompany` (docs/CONFIGURATION.md, "Guards armed on install", has the list). That now
+  holds for a few fixed file names too, which 0.5.0 masked with every ending. A name in code that looks like a file,
+  such as `self.env_test`, is still rewritten.
+- **The folder with the guards' settings is protected as a whole.** A call that would replace, move or remove
+  `~/.claude/governance` or a folder above it is refused, as a write to `guards.json` already is. Unpacking an
+  archive straight into your home folder is refused too: unpack into a new folder, or name the files to unpack.
+- The self-kill guard no longer prints Python's warning about a nested set for a `pkill` pattern such as
+  `[[:space:]]dev$`. The decision is the same.
+
 ## 0.6.0 — 2026-12-22
 
 **Upgrading from 0.5.0: what the guards armed on install decide differently.**

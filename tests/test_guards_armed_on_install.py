@@ -927,6 +927,34 @@ def test_the_rewrite_lets_what_follows_it_run(plugin):
         assert "rc=3" in p.stdout and "AFTER" in p.stdout, (shell, p.stdout, p.stderr)
 
 
+def _documented_endings():
+    text = (ROOT / "docs" / "CONFIGURATION.md").read_text()
+    listed = text.split("of these endings: ")[1].split("number (")[0]
+    return re.findall(r"`(\w+)`", listed)
+
+
+@pytest.mark.parametrize("name", [".envrc", ".env_mycompany", "app.env2", "app.env_*"]
+                         + ["app.env_" + e for e in _documented_endings()])
+def test_an_env_file_with_a_documented_ending_is_masked(plugin, name):
+    root, home, work = plugin
+    out = _run_guard("secret_output_guard", root, home, work, "Bash", {"command": "cat " + name})
+    assert _rewritten(out), out
+
+
+@pytest.mark.parametrize("cmd", [
+    "grep -rn self.env_name src", "grep -rn config.env_file src", "grep -rn msg.envelope src", "grep -rn env_test src",
+    "cat app.env_mycompany", "cat app.env_'old'"])
+def test_a_name_in_code_and_an_undocumented_ending_are_left_alone(plugin, cmd):
+    root, home, work = plugin
+    assert not _fired(_run_guard("secret_output_guard", root, home, work, "Bash", {"command": cmd}))
+
+
+def test_the_documented_endings_are_the_ones_of_the_vendored_core():
+    source = (ROOT / "guards/_vendor/bulletproof_core/policies/secret_output_guard.py").read_text()
+    listed = re.search(r"^ENV_FILE_ENDINGS = \((.*?)\)", source, re.M | re.S).group(1)
+    assert re.findall(r'"(\w+)"', listed) == _documented_endings()
+
+
 def test_no_environment_variable_can_switch_a_guard_off(plugin):
     """The off switches are config keys only. Any name a settings.json `env` block could
     plausibly use is ignored."""

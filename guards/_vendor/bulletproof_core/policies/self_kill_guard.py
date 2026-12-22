@@ -244,6 +244,28 @@ def _literal_runs(pat: str) -> List[str]:
     return runs
 
 
+_WARNS = re.compile(r"\\.|\[|([&|~])(?=\1)", re.DOTALL)
+
+
+def _quiet(pat: str) -> str:
+    """``pat`` with the characters escaped that make ``re`` print a FutureWarning inside a
+    class ("possible nested set", for one such as ``[[:space:]]``). It means the same: there
+    they are plain members. (Not for ``--``, where an escape could change a range.)"""
+    if "[" not in pat or "(?" in pat:   # (?x) reads a class differently
+        return pat
+    out, i = [], 0
+    while i < len(pat):
+        if pat[i] == "[":
+            end = _class_end(pat, i)
+            out.append("[" + _WARNS.sub(lambda m: m.group() if len(m.group()) > 1 else "\\" + m.group(), pat[i + 1:end]))
+            i = end
+        else:
+            step = 2 if pat[i] == "\\" else 1
+            out.append(pat[i:i + step])
+            i += step
+    return "".join(out)
+
+
 def _is_invalid_regex(pat: str) -> bool:
     """Compile ``pat`` (never match it), as the guard's ``re.search`` did first. True when
     it is not a valid regex (``re.error``): the guard then matched it as a plain
@@ -261,7 +283,7 @@ def _is_invalid_regex(pat: str) -> bool:
         # the same place (an earlier syntax error still comes first).
         pat = _short_counts(pat)
     try:
-        re.compile(pat)
+        re.compile(_quiet(pat))
     except re.error:
         return True
     return False
