@@ -61,8 +61,9 @@ Outside it the policies are stricter in places, never looser: each policy's modu
 docstring under `_vendor/bulletproof_core/policies/` says where (for example, the
 credential policy also scans the text-editor tool's `file_text` and `new_str`, and the
 self-kill policy matches a `pkill` pattern by its literal text without running the regex,
-erring toward denying). The guard files stay as they are, so
-manual registrations and the hardened installers' pinned copies are unchanged. Update the
+erring toward denying). The guard files stay as they are, apart
+from the wording of one refusal in `credential_write_guard.py`, so manual registrations need no change; the hardened
+installer's pin for that file is updated. Update the
 vendored copy with `python3 scripts/update_vendored_core.py --core <bulletproof-core checkout>`,
 never by hand.
 

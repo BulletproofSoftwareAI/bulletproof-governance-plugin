@@ -74,6 +74,14 @@ Edit that file by hand, outside the session: the session's own attempts to chang
 The self-kill guard has a known false alarm: text that contains `sh -c "kill 0"`. The secret-output guard also
 rewrites a search for a name in code that runs on after `.env`, such as `self.env_name`. The guards protect against
 accidents: not every way to print the environment, and not every way to end the session, is recognised.
+The guards need only a Python 3.9+ (stock `/usr/bin/python3` is enough); with none they
+pass. They never approve a call on your behalf, so Claude Code's own permission prompts
+are unchanged. The pre-tool check needs a Python 3.9+ (standard library only; PyYAML is optional). It
+tries `GOVERNANCE_PYTHON`, the governance venv, the `python3` on your PATH, then
+`/usr/bin/python3`; with none it says once per session that it is not evaluating and
+lets tool calls through. The other hooks ship on disk but are not registered — arming
+every hook at once once blocked all tool calls. See
+[Arming more hooks](docs/HOW-TO-USE.md#arming-more-hooks).
 
 ## Install (as a Claude Code plugin)
 

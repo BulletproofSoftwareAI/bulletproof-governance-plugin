@@ -21,6 +21,8 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   container. The refusal then wrongly says that the session is the target. Put the text into a file.
 - **The guards protect against accidents.** Not every way to print the environment, and not every way to end the
   session, is recognised.
+- **Rare further refusals:** a key in the field `file_text` or `new_str` of a write tool the guard covers, and a
+  `pkill` pattern with a character class that could fit the session.
 - The refusal of the credential guard no longer recommends one particular secret vault.
 - Each guard keeps its off switch in `~/.claude/governance/guards.json`; edit it by hand, outside the session
   (docs/CONFIGURATION.md, "Guards armed on install").
@@ -56,8 +58,9 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   cannot be loaded that way, does not know the policy, crashes, takes longer than 4 seconds or
   gives an answer that cannot be read, the guard's own file decides, as before, and a note on
   stderr names the core's version and what to update. Limit: a core that ignores this time
-  limit can hang until the hook's own, and the call then passes. The guard files and `hooks/hooks.json`
-  are unchanged.
+  limit can hang until the hook's own, and the call then passes. `hooks/hooks.json` is unchanged,
+  and so are the guard files, apart from the wording of one refusal in `credential_write_guard.py`; its pin in
+  `scripts/install-second-workstation-core-guards.sh` is updated.
 
 ### Added
 - **Suppression guard (W2-7)**, `guards/suppression_guard.py`: a deterministic diff check that refuses an added suppression marker, a newly skipped or focused test, or loosened lint, test, scan or CI configuration unless an exception record (`.bulletproof/suppression-exceptions.json`, read from the side being checked) names the file, the line and the reason; in `--base` mode the entries a change adds to the record are printed. Runs on `--base REF [--head REF]` (the working tree, untracked files included, or a pull request's merge-base diff) or on a saved diff (`--diff`). Exit 0 passed, 1 refused, 2 could not check (fails closed, also on a truncated or non-diff input). Standard library only, Python 3.9+. Not a hook: run it in CI or as a pre-commit step. `guards/tests/test_suppression_guard.py` pairs refusals with passing twins (exception record, a line re-added in the same hunk, prose in a doc file, a raised threshold).
