@@ -800,6 +800,8 @@ def test_settings_come_back_as_settings():
             ("as null", "tsconfig.json", '    "strict": true', '    "strict": null'),
             ("under an indented header", "pyproject.toml", "[tool.coverage.report]\nfail_under = 90",
              "[tool.coverage.report]\n  [tool.other]\nfail_under = 90"),
+            ("under a header with a comma", "mypy.ini", "[mypy]\ndisallow_untyped_defs = True",
+             "[mypy]\n[mypy-foo.*,bar.*]\ndisallow_untyped_defs = True"),
             ("under a header with a slash", "pyproject.toml", "[tool.coverage.report]\nfail_under = 90",
              '[tool.coverage.report]\n[tool."a/b"]\nfail_under = 90'),
             ("in another table of .coveragerc", ".coveragerc", "[report]\nfail_under = 90", "[report]\n[run]\nfail_under = 90")]:

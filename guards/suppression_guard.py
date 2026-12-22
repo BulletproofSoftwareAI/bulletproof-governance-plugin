@@ -72,20 +72,27 @@ cache key or step id that loses a tool's name, two jobs that trade their thresho
 JSON config that is only reformatted, a removed `extend-select` whose rules `select` still
 covers, a threshold moved to another table or written in another TOML spelling
 (`report.fail_under`), a selected rule that the tool has renamed, a routine exclusion (the rules
-match words such as `exclude` and `skip`), and a config file moved to another folder.
+match words such as `exclude` and `skip`), a step added to a job whose name holds such a word,
+and a config file moved to another folder.
 
 LIMITS. A check that is replaced by a line which only names its tool is NOT noticed: `pytest`
 changed to `echo pytest` or to `pip install pytest`, or moved into a step name. The same goes
 for a check dropped from one of two jobs, for one narrowed to fewer files, for an exemption
 (`continue-on-error: true`) moved from one job to another when the hunk shows `jobs:`, and for a
-threshold that comes back only in a printed text. A table is known only when the hunk shows its
-header. A warnings filter that comes back weaker (filterwarnings error to default) is not
-judged, unless the new line itself matches an added-line rule. package.json is not checked (its
-dependency names collide with the config words). Aliased imports (`from pytest import skip`) are
-not followed. Markers are matched as text, so one inside a string or docstring of a code file
-counts. An entry added deep inside a long multi-line list is seen only when the list's key is
-within the diff's context (five lines in git mode). A config line with thousands of blanks after
-a `[` takes minutes to read.
+threshold that comes back only in a printed text or a step name. A weaker threshold added next
+to one that stays is not noticed, nor is a strict mode that is a value (`typeCheckingMode =
+"strict"`) moved to another table, nor a `strict:` whose value is an expression and that is
+dropped from one of two jobs. A table is known only when the hunk shows its header, and a list
+only when it shows the list's key: a rule taken out far below `select` is not seen, nor are
+rules on unchanged lines that end up under another key. With --diff, a binary change to a file
+without a known code extension is not noticed. Changes inside a submodule are read only when git
+is set to show them (`diff.submodule=diff`). A warnings filter that comes back weaker
+(filterwarnings error to default) is not judged, unless the new line itself matches an
+added-line rule. package.json is not checked (its dependency names collide with the config
+words). Aliased imports (`from pytest import skip`) are not followed. Markers are matched as
+text, so one inside a string or docstring of a code file counts. An entry added deep inside a
+long multi-line list is seen only when the list's key is within the diff's context (five lines
+in git mode). A config line with thousands of blanks after a `[` takes minutes to read.
 
 Output: one line per finding (at most 120 characters of the line, control characters
 escaped), then a verdict line that starts REFUSED or PASSED; a check that could not run
@@ -749,7 +756,7 @@ SELECT_RULE = next(rx for label, rx, _ in TIGHTEN_REMOVED if label == "removes s
 def _header(text: str) -> Optional[str]:
     """The name in a table header (`[tool.ruff.lint]`), without quotes; None for any other line."""
     line = _comment_free(text).strip()
-    if not (line.startswith("[") and line.endswith("]")) or "," in line or line.strip("[ \t")[:1] in ("'", '"', "]", ""):
+    if not (line.startswith("[") and line.endswith("]")) or line.strip("[ \t")[:1] in ("'", '"', "]", ""):
         return None
     return re.sub(r"\s*\.\s*", ".", line.strip("[] \t").replace('"', "").replace("'", "")) or None
 
@@ -1028,8 +1035,7 @@ def _git(repo: str, *args: str, ok_missing: bool = False) -> Optional[str]:
 def diff_from_git(repo: str, base: str, head: Optional[str]) -> str:
     # --text: a file .gitattributes marks binary (or -diff) is still shown line by line, so a change cannot hide
     # its own markers by declaring the file binary.
-    common = ["diff", "--text", "--no-color", "--no-ext-diff", "--no-textconv", "--submodule=short",
-              "--src-prefix=a/", "--dst-prefix=b/",
+    common = ["diff", "--text", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/",
               f"-U{CONTEXT}", "-M"]
     if head:
         return _git(repo, *common, f"{_check_ref(base)}...{_check_ref(head)}", "--") or ""
