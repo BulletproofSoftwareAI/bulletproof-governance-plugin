@@ -1197,9 +1197,11 @@ def run(args: argparse.Namespace) -> int:
         print(f"  NEW exception record entry in this change: {_safe(e['path'])}: {_safe(e['line'][:80])} (reason: "
               f"{_safe(e['reason'][:80])})")
     if refused:
-        print(f"  If a change is harmless, add its entry to the \"exceptions\" list in {EXCEPTIONS_FILE} and write the reason:")
-        for path, line in dict.fromkeys((f.path, f.text) for f in refused):
-            print("    " + json.dumps({"path": path, "line": line, "reason": PLACEHOLDER}) + ",")
+        print(f"  If a change is harmless, add its entry to the list in {EXCEPTIONS_FILE} and write the reason "
+              '(a new file is {"exceptions": [ENTRY, ENTRY]}):')
+        entries = [json.dumps({"path": path, "line": line, "reason": PLACEHOLDER})
+                   for path, line in dict.fromkeys((f.path, f.text) for f in refused)]
+        print("    " + ",\n    ".join(entries))
         print(f"REFUSED W2-7 suppression guard: {len(refused)} finding(s) in {files} changed file(s). To allow one, "
               f"add an exception record naming the file, the line and the reason to {EXCEPTIONS_FILE}")
         return 1

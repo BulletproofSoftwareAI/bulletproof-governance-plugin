@@ -826,6 +826,9 @@ def test_the_message_holds_a_ready_exception_entry():
                                ("a reason", "the job moved to the nightly workflow", 0)]:
         rc, out, _ = guard_on(diff, {"exceptions": [{**entry, "reason": reason}]})
         check(f"the entry with {name} gives exit {code}", rc == code, out)
+    out = guard_on(_change(CI, line, "      - run: make") + _change("Makefile", "\tpytest", "\tmake"))[1]
+    block = out[out.index('    {"path"'):out.index("REFUSED W2-7")]
+    check("the entries can be pasted into a list as they are", len(json.loads(f"[{block}]")) == 2, out)
     twice = guard_on(_change(CI, line + "\n" + line, "      - run: make"))[1]
     check("the same line twice needs one entry", twice.count('{"path"') == 1, twice)
 
