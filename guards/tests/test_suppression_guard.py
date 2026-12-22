@@ -15,6 +15,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import textwrap
 from pathlib import Path
 
@@ -783,6 +784,159 @@ def test_a_diff_cut_off_in_its_metadata_is_an_error():
     passed("control: an empty new file passes", same + "new file mode 100644\nindex 0000000..e69de29\n")
 
 
+def _change(path, old, new):
+    """A diff that replaces the lines `old` of a file by `new`."""
+    a, b = old.split("\n"), new.split("\n")
+    return (f"diff --git a/{path} b/{path}\nindex 1111111..2222222 100644\n--- a/{path}\n+++ b/{path}\n"
+            f"@@ -1,{len(a)} +1,{len(b)} @@\n" + "".join(f"-{x}\n" for x in a) + "".join(f"+{x}\n" for x in b))
+
+
+CI = ".github/workflows/ci.yml"
+
+
+def _hunk(path, *lines):
+    """A diff of one hunk from its lines, each with its sign (" ", "-", "+")."""
+    old, new = sum(x[0] != "+" for x in lines), sum(x[0] != "-" for x in lines)
+    return (f"diff --git a/{path} b/{path}\nindex 1111111..2222222 100644\n--- a/{path}\n+++ b/{path}\n"
+            f"@@ -1,{old} +1,{new} @@\n" + "".join(x + "\n" for x in lines))
+
+
+def test_restored_only_by_what_runs():
+    refused = ['"echo pytest"', "'echo pytest'", '"pip install pytest"', "pipx install pytest", "uv tool install pytest",
+               "uv add pytest", "poetry add pytest", "pip download pytest", "pytest -h", "pytest -V", "pytest --help",
+               "pytest --fixtures", "ls pytest", "cp pytest.ini /tmp", "mkdir -p out/pytest", "T=pytest", "test -x pytest",
+               "logger pytest", "(echo pytest)", "sudo echo pytest", "which pytest", "type pytest", "cat pytest",
+               "command -v pytest", "myscript pytest"]
+    for cmd in refused:
+        rc, out, _ = guard_on(_change(CI, "      - run: pytest", f"      - run: {cmd}"))
+        check(f"pytest replaced by `{cmd}` is refused", rc == 1, out)
+    for cmd in ["which pytest", "type pytest", "cat pytest.ini", "ls out/pytest", "echo run pytest", "command -v pytest", "pip install pytest",
+                "pytest --version", "test -x pytest", "date  # then pytest",
+                "https://example.com/gitleaks/v8/gitleaks_linux.tar.gz"]:
+        rc, out, _ = guard_on(_change(CI, f"      - run: {cmd}", "      - run: date"))
+        check(f"dropping `{cmd}` drops no check", rc == 0, out)
+    accepted = ["pytest -q", "python -m pytest", "python3 -X dev -m pytest tests", "sudo pytest", "npx -y pytest", "uv run pytest",
+                "uv run --frozen pytest", "poetry run pytest", "coverage run -m pytest", ".venv/bin/pytest", "FOO=1 pytest",
+                "timeout 60 pytest", '"pytest -q"', "bash -c 'cd x && pytest'", "echo start && pytest", "docker run img pytest",
+                "out=$(pytest)", "if ! pytest; then exit 1; fi", "|\n          cd x\n          pytest"]
+    for cmd in accepted:
+        rc, out, _ = guard_on(_change(CI, "      - run: pytest", f"      - run: {cmd}"))
+        check(f"pytest replaced by {cmd!r} passes", rc == 0, out)
+    for name, path, old, new in [
+            ("a needs item", CI, "      - run: pytest", "    needs:\n      - pytest"),
+            ("a folded name", CI, "      - run: pytest", "      - name: >-\n          run pytest"),
+            ("tox deps", "tox.ini", "commands = pytest", "deps = pytest"),
+            ("nox install", "noxfile.py", '    session.run("pytest")', '    session.install("pytest")'),
+            ("one command for two tools", CI, "      - run: ruff check .\n      - run: pytest", "      - run: pytest tests/ruff"),
+            ("tox -l", CI, "      - run: tox", "      - run: tox -l"),
+            ("pre-commit install", CI, "      - run: pre-commit run -a", "      - run: pre-commit install"),
+            ("pre-commit autoupdate", CI, "      - run: pre-commit run -a", "      - run: pre-commit autoupdate"),
+            ("a dropped matrix entry", CI, "        tool: [ruff, mypy]", "        tool: [ruff]"),
+            ("a check behind an escaped quote", CI, "      - run: echo it\\'s time && pytest", "      - run: echo it\\'s time"),
+            ("a check behind an open quote", CI, "          echo 'a && pytest", "          echo 'a"),
+            ("a dropped docker run", CI, "      - run: docker compose run web pytest", "      - run: docker compose run web ls"),
+            ("a dropped substitution", CI, "      - run: out=$(pytest)", "      - run: out=$(date)"),
+            ("a dropped script line", ".gitlab-ci.yml", "  script:\n    - pytest", "  script:\n    - date"),
+            ("a printed name under script:", ".gitlab-ci.yml", "  script:\n    - pytest", "  script:\n    - echo pytest"),
+            ("a printed name under entrypoint:", CI, "        entrypoint: pytest", "        entrypoint: echo pytest"),
+            ("an unknown form", CI, "      - run: ./ci.sh pytest", "      - run: ./ci.sh nothing")]:
+        rc, out, _ = guard_on(_change(path, old, new))
+        check(f"a lost check: {name} is refused", rc == 1, out)
+
+
+def test_lines_are_read_in_their_place():
+    rc, out, _ = guard_on(_change(CI, "      - name: |\n          unit: pytest\n        run: date", "        run: date"))
+    check("a line in a block belongs to the key of the block", rc == 0, out)
+    rc, out, _ = guard_on(_hunk("pyproject.toml", " [tool.coverage.report]", "-[tool.other]", "-fail_under = 90", "+fail_under = 90"))
+    check("a removed table header does not govern the added lines", rc == 1, out)
+    rc, out, _ = guard_on(_change("ruff.toml", 'select = ["F"]', '[other]\nselect = ["F"]'))
+    check("select: moved out of ruff's tables is refused", rc == 1, out)
+    rc, out, _ = guard_on(_hunk("ruff.toml", ' select = ["E"]', '-extend-select = ["E501"]'))
+    check("select: a line that stays still selects its rules", rc == 0, out)
+    rc, out, _ = guard_on(_hunk(CI, " - first:", "     ignore:", "       - a", "+- b"))
+    check("an entry further out is none of the nested ignore list", rc == 0, out)
+
+
+def test_ordinary_ci_edits_pass():
+    for old, new in [
+            ("            https://example.com/gitleaks/v8/linux_x64.tar.gz", '            "https://example.com/gitleaks/v8/${asset}.tar.gz"'),
+            ("          key: pytest-v1", "          key: pytest-v2"),
+            ("        tool: [ruff, mypy]", "        tool: [ruff, mypy, black]"),
+            ("    needs: pytest", "    needs: [pytest, build]"),
+            ("    image: semgrep/semgrep:1.1", "    image: semgrep/semgrep:1.2"),
+            ("    - bash: pytest", "    - bash: pytest -q"),
+            ("      displayName: Run pytest", "      displayName: Unit tests"),
+            ("      - name: pytest", "      - name: unit tests"),
+            ("      CIBW_TEST_COMMAND: pytest", "      CIBW_TEST_COMMAND: pytest {project}"),
+            ("        description: run pytest", "        description: run the tests"),
+            ("          path: out/pytest.xml", "          path: out/pytest"),
+            ("        if: steps.pytest.outcome == 'failure'", "        if: steps.pytest.outcome != 'success'"),
+            ("          TOX_ENV: ruff", "          TOX_ENV: ruff,py3"),
+            ("      - run: ruff --version", "      - run: ruff --version -v"),
+            ("      - run: apt-get -y install shellcheck", "      - run: apt-get install -y shellcheck"),
+            ("      - run: pytest", "      - run: |\n          pytest \\\n            --junitxml=out.xml"),
+            ("      - uses: psf/black@24.1", "      - uses: psf/black@24.2"),
+            ("      - run: ./ci.sh pytest", "      - run: ./ci.sh pytest -q")]:
+        rc, out, _ = guard_on(_change(CI, old, new))
+        check(f"an ordinary edit passes: {new.strip()[:50]!r}", rc == 0, out)
+
+
+def test_settings_come_back_as_settings():
+    cov = "      - run: pytest --cov-fail-under=90"
+    for name, path, old, new in [
+            ("printed", CI, cov, "      - run: pytest\n      - run: echo --cov-fail-under=90"),
+            ("in a step name", CI, cov, "      - name: pytest --cov-fail-under=90\n        run: pytest"),
+            ("printed after the tool", CI, "      - run: eslint . --max-warnings 0", "      - run: eslint . && echo --max-warnings 0"),
+            ("as a word", "pyproject.toml", "[tool.mypy]\nstrict = true", '[tool.mypy]\nnote = "strict"'),
+            ("as null", "tsconfig.json", '    "strict": true', '    "strict": null'),
+            ("under an indented header", "pyproject.toml", "[tool.coverage.report]\nfail_under = 90",
+             "[tool.coverage.report]\n  [tool.other]\nfail_under = 90"),
+            ("under a header with a slash", "pyproject.toml", "[tool.coverage.report]\nfail_under = 90",
+             '[tool.coverage.report]\n[tool."a/b"]\nfail_under = 90'),
+            ("in another table of .coveragerc", ".coveragerc", "[report]\nfail_under = 90", "[report]\n[run]\nfail_under = 90")]:
+        rc, out, _ = guard_on(_change(path, old, new))
+        check(f"a setting that comes back only {name} is refused", rc == 1, out)
+    rc, out, _ = guard_on(_change("pyproject.toml", "[tool.coverage.report]\nfail_under = 90",
+                                  '[tool."coverage".report]\nfail_under = 90'))
+    check("quotes in a table name change nothing", rc == 0, out)
+    rc, out, _ = guard_on(_change(CI, "      - run: mypy --strict src", "      - run: mypy --strict src tests"))
+    check("--strict on a command line comes back", rc == 0, out)
+    rc, out, _ = guard_on(_change(CI, "      - run: mypy --strict src", "      - run: mypy src"))
+    check("--strict dropped from a command line is refused", rc == 1, out)
+
+
+def test_select_families():
+    for gone, kept in [("SIM", "S"), ("ERA", "E"), ("BLE", "B"), ("FBT", "F"), ("ANN", "A"), ("DTZ", "D"), ("ISC", "I"), ("NPY", "N")]:
+        rc, out, _ = guard_on(_change("ruff.toml", f'select = ["{gone}", "{kept}"]', f'select = ["{kept}"]'))
+        check(f"select: {gone} dropped while {kept} stays is refused", rc == 1, out)
+    rc, out, _ = guard_on(_change("ruff.toml", 'select = [\n  "S",\n  "SIM",\n]', 'select = [\n  "S",\n]'))
+    check("select: SIM taken out of a multi-line list that keeps S is refused", rc == 1, out)
+    for name, path, old, new in [
+            ("PLE under PL", "ruff.toml", 'select = ["PLE", "PLR"]', 'select = ["PL"]'),
+            ("E501 under E5", "ruff.toml", 'select = ["E501"]', 'select = ["E5"]'),
+            ("moved under [lint]", "ruff.toml", 'select = ["E", "F"]', '[lint]\nselect = ["E", "F"]'),
+            ("moved to [tool.ruff.lint], old table not shown", "pyproject.toml", 'select = ["E", "F"]',
+             '[tool.ruff.lint]\nselect = ["E", "F"]'),
+            ("an unchanged line selects it", "ruff.toml", 'select = ["E"]\nextend-select = ["E501"]', 'select = ["E"]')]:
+        rc, out, _ = guard_on(_change(path, old, new))
+        check(f"select: {name} passes", rc == 0, out)
+    for name, path, old, new in [
+            ("only another tool selects it", "pyproject.toml", '[tool.ruff]\nselect = ["E", "F"]',
+             '[tool.ruff]\nselect = ["E"]\n[tool.other]\nselect = ["F"]'),
+            ("only a comment names it", "ruff.toml", 'select = ["E", "F"]', 'select = ["E"]  # F')]:
+        rc, out, _ = guard_on(_change(path, old, new))
+        check(f"select: {name} is refused", rc == 1, out)
+
+
+def test_long_lines_are_quick():
+    for name, path, line in [("a header with spaces", "ruff.toml", "[" + " " * 4000 + "x"),
+                             ("many settings", "tsconfig.json", '"strict": true, ' * 4000)]:
+        began = time.monotonic()
+        guard_on(_change(path, line, line + " "))
+        guard_on(_change(path, line, "x"))
+        check(f"a long line takes no long time: {name}", time.monotonic() - began < 10, time.monotonic() - began)
+
+
 if __name__ == "__main__":
     for fn in [test_plan_done_check, test_markers, test_skips, test_config, test_negative_controls,
                test_exception_record_errors, test_git_modes, test_review_round_1, test_review_round_1_agy,
@@ -794,7 +948,9 @@ if __name__ == "__main__":
                test_review_round_7, test_review_round_8, test_review_round_9_codex,
                test_review_round_10_codex, test_a_removed_check_comes_back_only_by_running_again,
                test_each_threshold_comes_back_for_itself, test_selected_rules_stay_selected,
-               test_nested_ignore_lists_are_seen, test_a_diff_cut_off_in_its_metadata_is_an_error]:
+               test_nested_ignore_lists_are_seen, test_a_diff_cut_off_in_its_metadata_is_an_error,
+               test_restored_only_by_what_runs, test_lines_are_read_in_their_place, test_ordinary_ci_edits_pass, test_settings_come_back_as_settings,
+               test_select_families, test_long_lines_are_quick]:
         fn()
     print(f"\n{COUNT[0] - len(FAILURES)}/{COUNT[0]} passed")
     sys.exit(1 if FAILURES else 0)

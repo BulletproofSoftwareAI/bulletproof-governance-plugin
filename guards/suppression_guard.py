@@ -57,20 +57,26 @@ own exception record, so protect `.bulletproof/` with CODEOWNERS: the record is 
 person, not the change's author, accepts a suppression.
 
 WHAT COMES BACK. Each removed check command needs an added command of its own in the same
-file that runs the same tool. Printing its name, installing it, a comment, a step name, or
-`--version`, `--help` and `--collect-only` do not count. Each removed threshold or
-strictness setting needs an added one of its own, in the same file and table, at least as
-strict; a further added threshold weaker than the removed ones is refused. A rule taken out
-of `select` or `extend-select` must still be selected in that file, by its own code, a
-shorter one (`E` for `E501`) or `ALL`.
+file that runs the same tool: the tool in command position, also behind `sudo`, `npx`,
+`uv run`, `python -m`, `docker run` and the like. Printing or finding its name, installing
+it, a comment, a step name, or asking for its version, help or list of tests do not count.
+A tool named under a key that runs nothing itself (a cache key, a matrix, `needs`, `image`)
+has to stay under that key. Each removed threshold or strictness setting needs an added one
+of its own, in the same file and table, at least as strict; a further added threshold
+weaker than the removed ones is refused. A rule taken out of `select` or `extend-select`
+must still be selected for that tool in that file: by its own code, a shorter one of the
+same letters (`E` for `E501`; `S` does not cover `SIM`), `PL` for pylint's four, or `ALL`.
 
 REFUSED ALTHOUGH HARMLESS. Some honest edits are refused too, and need an exception record
 for the removed line: two check commands merged into one, a check moved to another file or
-into a matrix, a threshold moved to another table (also when the hunk shows the table's
-header on one side only), and a selected rule that the tool has renamed.
+into a script or matrix, a tool replaced by another one or dropped from `needs` or a cache
+key, a threshold moved to another table or written in another TOML spelling
+(`report.fail_under`), a selected rule that the tool has renamed, and in a flake8 file a
+code covered by a shorter one of other letters.
 
-LIMITS. Two jobs of one file that swap their thresholds are not told apart, and a table is
-known only where the hunk shows its header. A check command counts as run even where the
+LIMITS. Two jobs of one file that swap their thresholds are not told apart. A weaker
+threshold added beside one that stays is not judged. A table, and the `select` a list entry
+belongs to, are known only where the hunk shows them. A check command counts as run even where the
 shell would not reach it (`if false; then pytest; fi`). A warnings-as-errors setting that
 comes back weaker under the same key (filterwarnings error to default) is not judged,
 unless the new line itself matches an added-line rule. package.json is not checked (its dependency names
@@ -500,9 +506,11 @@ def _is_ci(path: Optional[str]) -> bool:
 
 def _comment_free(text: str) -> str:
     """A config line without a trailing `#` comment, so a comment that mentions `ignore` is not a loosening."""
-    quote = ""
+    quote, escaped = "", False
     for i, ch in enumerate(text):
-        if quote:
+        if escaped or ch == "\\" and quote != "'":
+            escaped = not escaped
+        elif quote:
             quote = "" if ch == quote else quote
         elif ch in "'\"":
             quote = ch
@@ -511,14 +519,24 @@ def _comment_free(text: str) -> str:
     return text
 
 
-_INSTALL_SEGMENT = re.compile(r"\s*(?:sudo\s+)?(?:(?:python3?\s+-m\s+)?pip3?\s+install|"
-                              r"uv\s+pip\s+install|npm\s+(?:install|ci|i)|pnpm\s+(?:install|add)|"
-                              r"yarn\s+(?:install|add)|apt(?:-get)?\s+install|brew\s+install|gem\s+install|"
-                              r"go\s+install)(?=\s|$)[^&|;`$()]*")
-_YAML_KEY = re.compile(r"""^\s*(?:-\s+)?["']?([\w.-]+)["']?\s*:(?:\s+|$)""")
-_RUN_KEYS = {"run", "script", "before_script", "after_script", "command", "commands", "entrypoint", "args", "uses"}
-_WORDS_ONLY = re.compile(r"\s*[@-]*(?:\w+=\S*\s+)*(?:echo|printf|cat|which|type|command\s+-v|true|:)(?=\s|$)")
-_RUNS_NOTHING = re.compile(r"\s--(?:version|help|collect-only)\b|\s--co\b")
+_YAML_KEY = re.compile(r"""^["']?([\w./-]+)["']?\s*:(?:\s+|$)""")
+_BLOCK = re.compile(r"[|>][+-]?\d?[+-]?\s*(?:#.*)?$")
+_RUN_KEYS = {"run", "script", "before_script", "after_script", "command", "commands", "entrypoint", "args", "bash", "sh",
+             "pwsh", "powershell"}
+_NAME_KEYS = {"name", "displayname", "description"}
+_INSTALLS = re.compile(r"(?:python[\d.]*\s+-m\s+)?(?:(?:pip[\d.]*|pipx|uv|uv\s+(?:pip|tool)|poetry|pdm|pipenv|conda|mamba|npm|pnpm|yarn|"
+                       r"bun|apt|apt-get|apk|dnf|yum|brew|gem|go|cargo|choco|pre-commit)\s+(?:-\S+\s+)*"
+                       r"(?:install|add|get|download|inject|sync)|(?:npm|pnpm|bun)\s+(?:-\S+\s+)*(?:ci|i)|session\.install)(?=\s|$)", re.I)
+_WORDS_ONLY = {"echo", "printf", "cat", "ls", "cp", "mv", "rm", "ln", "mkdir", "touch", "test", "[", "[[", "logger", "grep", "find",
+               "cd", "export", "which", "type", "true", "false", ":", "chmod", "tee", "head", "tail", "source", ".", "set"}
+_RUNS_NOTHING = re.compile(r"\s(?:--(?:version|help|collect-only|co|fixtures|markers|listenvs|list-envs)|-h|-V)(?=\s|$)")
+_SHELL_WORDS = {"if", "then", "elif", "else", "do", "while", "until", "!", "time", "exec", "command", "sudo", "env", "nohup",
+                "xvfb-run", "npx", "bunx", "uvx", "timeout", "nice", "@", "-", "&"}
+_RUNNERS = {"uv": {"run"}, "poetry": {"run"}, "pipenv": {"run"}, "pdm": {"run"}, "hatch": {"run"}, "rye": {"run"},
+            "coverage": {"run"}, "bundle": {"exec"}, "npm": {"exec"}, "pnpm": {"exec", "dlx"}, "yarn": {"exec", "dlx", "run"},
+            "pipx": {"run"}, "bun": {"run", "x"}}
+_CONTAINER = re.compile(r"(?:docker|podman|docker-compose|kubectl|nerdctl)\s(?:.*\s)?(?:run|exec)\s|(?:conda|mamba|micromamba)\s+run\s|"
+                        r"xargs\s", re.I)
 
 
 def _segments(text: str) -> list[str]:
@@ -526,7 +544,9 @@ def _segments(text: str) -> list[str]:
     out, start, quote, i = [], 0, "", 0
     while i < len(text):
         ch = text[i]
-        if quote:
+        if ch == "\\" and quote != "'":
+            i += 1  # what follows is escaped
+        elif quote:
             quote = "" if ch == quote else quote
         elif ch in "'\"":
             quote = ch
@@ -536,30 +556,155 @@ def _segments(text: str) -> list[str]:
             start = i
             continue
         i += 1
-    return [seg for seg in out + [text[start:]] if seg.strip()] if not quote else [text]
+    if quote:  # it closes on another line: split at every operator
+        return [seg for seg in re.split(r"&&|\|\|?|;", text) if seg.strip()]
+    return [seg for seg in out + [text[start:]] if seg.strip()]
 
 
-def _check_runs(path: str, text: str, added: bool) -> Counter:
-    """The check tools a CI line runs, one for each command that runs one. A command that only prints or finds a tool's
-    name, or installs the tool, runs no check. An added line has to prove more: not in a comment, not as the value of a
-    YAML key that runs nothing (`key: ruff-cache`), not with `--version`, `--help` or `--collect-only`."""
+def _tool_at(text: str) -> Optional[str]:
+    """The check tool a command starts with, if it starts one."""
+    m = CHECK_COMMAND.match(re.sub(r"^[\w.~${}/-]*/(?=\w)", "", text))
+    if not m or m.end() < len(m.string) and (m.string[m.end()] in "/." or m.string[m.end()] == "-" and " " not in m.group(1)):
+        return None
+    return re.sub(r"\s+", " ", m.group(1).lower())
+
+
+def _shell_runs(text: str, depth: int = 0) -> Counter:
+    """The check tools a shell line runs: ("run", tool) for a tool in command position, after wrappers such as `sudo`,
+    `npx` or `uv run`; ("in", first word, tool) for one named further on in a command this check does not know.
+    Printing or finding a tool's name, installing the tool, or asking it for its version or help runs no check."""
     found: Counter = Counter()
-    if text.strip().startswith("#"):
+    if depth > 3:
         return found
-    if PurePosixPath(path).suffix.lower() in (".yml", ".yaml"):
-        key = _YAML_KEY.match(text)
-        if key and (key.group(1) == "name" or added and key.group(1) not in _RUN_KEYS):
-            return found
-        text = text[key.end():] if key else re.sub(r"^\s*-\s+", "", text)
-    for seg in _segments(_comment_free(text) if added else text):
-        plain = re.sub(r"'[^']*'|\"[^\"$`]*\"", "Q", seg)  # a quoted argument is one word
-        substitutes = "$(" in seg or "`" in seg  # it runs what stands in the parentheses
-        if not substitutes and (_WORDS_ONLY.match(seg) or _INSTALL_SEGMENT.fullmatch(plain)):
+    for inner in re.findall(r"\$\(([^()]*)\)|`([^`]*)`", text):
+        found.update(_shell_runs(inner[0] or inner[1], depth + 1))
+    for seg in _segments(re.sub(r"\$\([^()]*\)|`[^`]*`", " ", text)):
+        words = seg.strip().lstrip("({@-").split()
+        first = None
+        while words:
+            word = words[0]
+            if re.match(r"\w+=", word):
+                words.pop(0)
+                continue
+            first = first or word
+            if word in _SHELL_WORDS:
+                words.pop(0)
+                if word == "command" and words[:1] == ["-v"]:
+                    words = []
+            elif re.fullmatch(r"(?:\S*/)?python[\d.]*", word) and "-m" in words[1:4]:
+                words = words[words.index("-m") + 1:]
+                continue
+            elif word in _RUNNERS and words[1:2] and words[1] in _RUNNERS[word] and not _tool_at(" ".join(words)):
+                words = words[2:]
+            elif word in ("yarn", "pnpm") and not _tool_at(" ".join(words)) and not _INSTALLS.match(" ".join(words)):
+                words.pop(0)
+            else:
+                break
+            while words and re.match(r"-\w|--\w|\d+[smh]?$", words[0]):  # the wrapper's own options
+                words.pop(0)
+        rest = " ".join(words)
+        inner_shell = re.match(r"""(?:\S*/)?(?:bash|sh|zsh|bat)\s+(?:-\w+\s+)*(['"])(.*)\1""", rest)
+        if inner_shell:
+            found.update(_shell_runs(inner_shell.group(2), depth + 1))
             continue
-        if added and _RUNS_NOTHING.search(seg):
+        if not words or re.match(r"""["']?\w+://""", words[0]):  # an address on a line of its own runs nothing
             continue
-        found.update({re.sub(r"\s+", " ", m.group(1).lower()) for m in CHECK_COMMAND.finditer(seg)})
+        if words[0] in _WORDS_ONLY or _INSTALLS.match(rest) or _RUNS_NOTHING.search(" " + rest):
+            continue
+        tool = _tool_at(rest)
+        if tool == "pre-commit" and " run" not in rest or tool == "tox" and re.search(r"\s-l\b", rest):
+            continue
+        named = {re.sub(r"\s+", " ", m.group(1).lower()) for m in CHECK_COMMAND.finditer(rest)}
+        if tool or _CONTAINER.match(rest + " "):
+            found.update({("run", x) for x in ({tool} if tool else named)})
+        else:
+            found.update({("in", str(first), x) for x in named})
     return found
+
+
+def _ci_keys(lines: list[Line]) -> list[tuple[Optional[str], str]]:
+    """For each line of a CI file (the key it belongs to, its text without that key), as far as the hunk shows it."""
+    out: list[tuple[Optional[str], str]] = []
+    stacks: dict[tuple[int, str], list[tuple[int, str, bool]]] = {}
+    for ln in lines:
+        name = PurePosixPath(ln.path or "")
+        ini, yaml = name.name == "tox.ini", name.suffix.lower() in (".yml", ".yaml")
+        if not (ini or yaml) or not _is_ci(ln.path) or not ln.text.strip():
+            out.append((None, ln.text))
+            continue
+        indent = len(ln.text) - len(ln.text.lstrip())
+        for side in "-+" if ln.kind == " " else ln.kind:
+            stack = stacks.setdefault((ln.hunk, side), [])
+            body, column, item = ln.text[indent:], indent, False
+            if yaml and stack and stack[-1][2] and indent > stack[-1][0]:  # inside a block (`run: |`)
+                entry = (stack[-1][1], ln.text)
+                continue
+            while yaml and re.match(r"-\s", body):
+                item, step = True, len(body) - len(body[1:].lstrip())
+                body, column = body[step:], column + step
+            while stack and (stack[-1][0] > indent or stack[-1][0] == indent and not item):
+                stack.pop()
+            m = _YAML_KEY.match(body) if yaml else re.match(r"([\w.-]+)\s*=\s*", body)
+            if m:
+                value = body[m.end():]
+                stack.append((column, m.group(1).lower(), bool(yaml and _BLOCK.match(value))))
+                entry = (m.group(1).lower(), value)
+            else:
+                entry = (stack[-1][1] if stack else None, body)
+        out.append(entry)
+    return out
+
+
+def _check_runs(path: str, key: Optional[str], text: str) -> Counter:
+    """The checks a CI line runs, the same for a removed and an added line. A tool named under a key that runs nothing
+    itself (a cache key, a matrix, `needs`, `image`) counts for that key only: ("key", key, tool)."""
+    name = PurePosixPath(path).name
+    text = _comment_free(text).strip()
+    if len(text) > 1 and text[0] in "'\"" and text[-1] == text[0] and text.count(text[0]) == 2:
+        text = text[1:-1]  # YAML's quotes, not the shell's
+    if not text or key in _NAME_KEYS:
+        return Counter()
+    if name == "noxfile.py":
+        m = re.search(r"\.(run\w*|install)\((.*)", text)
+        if m and m.group(1) != "install":
+            return _shell_runs(re.sub(r"""["'],\s*["']""", " ", m.group(2)).strip("\"')"))
+        key = "install" if m else "python"
+        if m:
+            return Counter()
+    elif name == "Jenkinsfile":
+        if re.match(r"(?:sh|bat)\b", text):
+            return _shell_runs(text)
+        key = "groovy"
+    if key == "uses" and "setup" not in text:
+        return Counter({("run", re.sub(r"\s+", " ", m.group(1).lower())): 1 for m in CHECK_COMMAND.finditer(text)})
+    if key is None or key in _RUN_KEYS or name == "tox.ini" and key.startswith("commands"):
+        return _shell_runs(text)
+    return Counter({("key", key, re.sub(r"\s+", " ", m.group(1).lower())): 1 for m in CHECK_COMMAND.finditer(text)})
+
+
+def _lost_checks(lines: list[Line], unchanged: set[int]) -> set[int]:
+    """The removed CI lines with a check that no added line of the file runs again, counted one for one. A check in a
+    form this script does not know comes back in that form or as a command it knows."""
+    keys = _ci_keys(lines)
+    added: Counter = Counter()
+    removed: list[tuple[int, tuple]] = []
+    for i, ln in enumerate(lines):
+        if ln.kind == " " or i in unchanged or not _is_ci(ln.path):
+            continue
+        for what, n in _check_runs(ln.path, *keys[i]).items():
+            if ln.kind == "+":
+                added[(ln.section, what)] += n
+            else:
+                removed += [(i, what)] * n
+    out = set()
+    for i, what in sorted(removed, key=lambda r: r[1][0] != "run"):  # what needs a known command first
+        section = lines[i].section
+        match = next((w for w in (what, ("run", what[-1])) if added[(section, w)] > 0), None)
+        if match:
+            added[(section, match)] -= 1
+        else:
+            out.add(i)
+    return out
 
 
 def _numbers(text: str, key: str) -> list[Optional[float]]:
@@ -590,10 +735,14 @@ def _pairs_cancel(lines: list[Line], scope) -> set[int]:
     return out
 
 
-_HEADER = re.compile(r"^\s*\[+\s*([^\]]+?)\s*\]+\s*$")
+def _header(text: str) -> Optional[str]:
+    """The name in a table header (`[tool.ruff.lint]`), without quotes; None for any other line."""
+    line = _comment_free(text).strip()
+    if not (line.startswith("[") and line.endswith("]")) or "," in line or line[:3].strip("[ ")[:1] in ("'", '"', ""):
+        return None
+    return re.sub(r"\s*\.\s*", ".", line.strip("[] \t").replace('"', "").replace("'", "")) or None
 
 
-_TABLE = re.compile(r"""^\[+\s*([\w.:"' -]+?)\s*\]+\s*(?:#.*)?$""")
 _TABLE_FILES = {".flake8", ".coveragerc", ".pylintrc", "pylintrc", ".bandit"}
 
 
@@ -607,41 +756,55 @@ def _tables(lines: list[Line]) -> list[Optional[str]]:
             out.append(None)
             continue
         sides = "-+" if ln.kind == " " else ln.kind
-        m = _TABLE.match(ln.text)
-        if m:
+        header = _header(ln.text)
+        if header:
             for side in sides:
-                state[(ln.hunk, side)] = m.group(1)
+                state[(ln.hunk, side)] = header
         out.append(state.get((ln.hunk, sides[-1])))
     return out
 
 
-def _tool_of(table: Optional[str]) -> Optional[str]:
-    """`tool.ruff` for `tool.ruff` and `tool.ruff.lint`: rules may move between the tables of one tool."""
-    return ".".join(table.split(".")[:2]) if table else table
+def _select_place(path: str, table: Optional[str]) -> Optional[str]:
+    """Where a `select` applies: the tool of its table, since rules may move between the tables of one tool
+    (`tool.ruff` and `tool.ruff.lint`). None: the hunk does not show the table."""
+    if PurePosixPath(path).name in ("ruff.toml", ".ruff.toml"):
+        return "ruff" if table in (None, "lint") else table
+    return ".".join(table.split(".")[:2]) if table else None
+
+
+# ruff's families are told apart by their letters: S does not cover SIM. Pylint's four are one family.
+_PARENT_CODES = {"PLC": "PL", "PLE": "PL", "PLR": "PL", "PLW": "PL"}
+
+
+def _covers(kept: str, code: str) -> bool:
+    letters = re.match(r"[A-Z]*", code).group(0)
+    return kept == "ALL" or code.startswith(kept) and (kept[-1:].isdigit() or letters in (kept, "")
+                                                       or _PARENT_CODES.get(letters) == kept)
 
 
 def _codes(text: str) -> set[str]:
     """The rule codes a `select` line or an entry of its list names."""
     body = _comment_free(text)
     body = re.sub(r"""^\s*["']?(?:extend-)?select["']?\s*[:=]""", "", body, flags=re.I)
-    return {c for c in re.split(r"""[\s,\[\]"']+""", body) if re.fullmatch(r"[A-Za-z]+\d*", c)}
+    codes = {c.upper() for c in re.split(r"""[\s,\[\]"']+""", body) if re.fullmatch(r"[A-Za-z]+\d*", c)}
+    return codes or ({body.strip()} if body.strip(" \t[]") else set())  # `select = CODES`: comes back as it was
 
 
-def _lost_codes(lines: list[Line], gov_at: list[Optional[str]]) -> dict[int, set[str]]:
-    """For each removed line the selected rules that no line of the same file still selects. A family covers its rules
-    (`E` covers `E501`), `ALL` covers everything."""
+def _lost_codes(lines: list[Line], gov_at: list[Optional[str]], table_at: list[Optional[str]]) -> dict[int, set[str]]:
+    """For each removed line the selected rules that no line of the same file and tool still selects."""
     def selects(i: int) -> bool:
-        return bool(_is_config(lines[i].path) and (re.match(r"\s*(?:extend-)?select\b", lines[i].text, re.I)
-                                                   or (gov_at[i] or "").lower() in ("select", "extend-select")))
-    kept: dict[int, set[str]] = {}
+        return bool(_is_config(lines[i].path) and (SELECT_RULE.match(lines[i].text) or
+                                                   (gov_at[i] or "").lower() in ("select", "extend-select")))
+    kept: dict[int, set[tuple[Optional[str], str]]] = {}
     for i, ln in enumerate(lines):
         if ln.kind != "-" and selects(i):
-            kept.setdefault(ln.section, set()).update(_codes(ln.text))
+            kept.setdefault(ln.section, set()).update((_select_place(ln.path, table_at[i]), c) for c in _codes(ln.text))
     out = {}
     for i, ln in enumerate(lines):
         if ln.kind == "-" and selects(i):
-            have = kept.get(ln.section, set())
-            out[i] = {c for c in _codes(ln.text) if "ALL" not in have and not any(c.startswith(h) for h in have)}
+            place = _select_place(ln.path, table_at[i])
+            have = {c for where, c in kept.get(ln.section, ()) if where == place or None in (where, place)}
+            out[i] = {c for c in _codes(ln.text) if not any(_covers(k, c) for k in have)}
     return out
 
 
@@ -663,11 +826,11 @@ def _governing_keys(lines: list[Line]) -> list[Optional[str]]:
         text, stripped = ln.text, ln.text.strip()
         indent = len(text) - len(text.lstrip())
         new = cur
-        hm = _HEADER.match(text)
+        header = _header(text)
         km = KEY_LINE.match(text)
-        if hm and not km:
-            new = (hm.group(1), -1, True)
-            name = hm.group(1)
+        if header and not km:
+            new = (header, -1, True)
+            name = header
         elif km:
             # an entry of the loosening table, of the key it is indented under, or a YAML list item written at
             # the key's own indent (`exclude:` then `- os: ubuntu-latest`)
@@ -696,15 +859,18 @@ def _governing_keys(lines: list[Line]) -> list[Optional[str]]:
 def _settings(text: str) -> list[tuple["re.Pattern[str]", str, Optional[float]]]:
     """Every threshold and strictness setting on a line: (its rule, its key, its number if the rule compares numbers)."""
     body, out = _comment_free(text), []
-    for _, rx, looser in TIGHTEN_REMOVED:
+    for label, rx, looser in TIGHTEN_REMOVED:
         numbers: dict[str, list[Optional[float]]] = {}
-        for m in rx.finditer(body):
+        for m in rx.finditer(body) if rx is not SELECT_RULE else ():
             key = re.sub(r"\s+", " ", m.group(1).lower())
-            if looser is None and re.search(re.escape(m.group(1)) + r"""["']?\s*[:=]\s*["']?(?:false|0)\b""", body, re.I):
+            after = re.match(r"""["']?\s*([:=]?)\s*["']?(false|off|no|none|null|0)?\b""", body[m.end(1):m.end(1) + 80], re.I)
+            if looser is None and after and after.group(1) and after.group(2):
                 continue  # the check is off on this line: removing it loosens nothing, adding it restores nothing
+            if label.endswith("strictness setting") and not (after and after.group(1)) and body[:m.start(1)][-2:] != "--":
+                continue  # the word, not the setting: `note = "strict"`
             value = None
             if looser:
-                if key not in numbers:
+                if key not in numbers:  # once for all occurrences of the key on the line
                     numbers[key] = _numbers(body[m.start():], m.group(1))
                 value = numbers[key].pop(0)
                 if value is not None:  # as a strictness: higher is stricter; --max-warnings -1 means no limit
@@ -713,20 +879,41 @@ def _settings(text: str) -> list[tuple["re.Pattern[str]", str, Optional[float]]]
     return out
 
 
-def _weaker_settings(lines: list[Line], unchanged: set[int], place, settings: dict) -> dict[int, str]:
+def _setting_text(path: str, key: Optional[str], text: str, line: str) -> str:
+    """The part of a config line that can set something: in a CI file no step name and no command that only prints."""
+    if not _is_ci(path):
+        return line
+    if key in _NAME_KEYS:
+        return ""
+    kept = []
+    for seg in _segments(_comment_free(text)):
+        words = seg.strip().lstrip("({@-\"'").split()
+        if seg.strip().startswith("--") or not words or not (words[0] in _WORDS_ONLY or _INSTALLS.match(" ".join(words))):
+            kept.append(seg)
+    return line if len(kept) == len(_segments(_comment_free(text))) else " ; ".join(kept)
+
+
+def _weaker_settings(lines: list[Line], unchanged: set[int], table_at: list[Optional[str]], texts: list[str]
+                     ) -> dict[int, str]:
     """The removed lines whose threshold or strictness setting does not come back, and why. Each removed setting needs
     an added one of its own, in the same file and table and at least as strict; an added one weaker than every removed
     one is a loosening too."""
     label_of = {rx: label for label, rx, _ in TIGHTEN_REMOVED}
     compared = {rx for _, rx, looser in TIGHTEN_REMOVED if looser}
     gone: dict[tuple, list[tuple[Optional[float], int]]] = {}
+    settings: dict[tuple, list[Optional[float]]] = {}
     out: dict[int, str] = {}
     for i, ln in enumerate(lines):
-        if ln.kind == "-" and i not in unchanged and _is_config(ln.path):
-            for rx, key, value in _settings(ln.text):
-                gone.setdefault((ln.section, place(i, rx), key, rx), []).append((value, i))
+        if ln.kind == " " or i in unchanged or not _is_config(ln.path):
+            continue
+        for rx, key, value in _settings(texts[i]):
+            where = (ln.section, table_at[i], key, rx)
+            if ln.kind == "-":
+                gone.setdefault(where, []).append((value, i))
+            else:
+                settings.setdefault(where, []).append(value)
     for (section, table, key, rx), removed in gone.items():
-        back = list(settings.get((section, table, key), []))
+        back = settings.get((section, table, key, rx), [])
         if rx not in compared:
             for _, i in removed[len(back):]:
                 out[i] = label_of[rx]
@@ -754,11 +941,8 @@ def classify(sections: list[Section], lines: Iterable[Line], exceptions_path: st
     # to `ignore` is an addition to `ignore`; a threshold or strictness setting also only in its own table
     table_at = _tables(lines)
 
-    def place(i: int, rx: "re.Pattern[str]") -> Optional[str]:
-        return _tool_of(table_at[i]) if rx is SELECT_RULE else table_at[i]
-    rule_at = [next((rx for _, rx, _ in TIGHTEN_REMOVED if rx.search(ln.text)), None) for ln in lines]
-    keyed = [ln._replace(section=(ln.section, gov_at[i], place(i, rule_at[i]) if rule_at[i] else None))
-             for i, ln in enumerate(lines)]
+    keyed = [ln._replace(section=(ln.section, gov_at[i], table_at[i] if any(
+        rx.search(ln.text) for _, rx, _ in TIGHTEN_REMOVED) else None)) for i, ln in enumerate(lines)]
     same_file = _pairs_cancel(keyed, lambda ln: ln.section)
 
     deleted_sections = {n for n, s in enumerate(sections) if s.deleted}
@@ -786,18 +970,11 @@ def classify(sections: list[Section], lines: Iterable[Line], exceptions_path: st
             findings.append(Finding(s.old_path, 0, "loosened config", "moves a check config file where it no "
                                     "longer applies", f"(file renamed to {s.new_path})"))
 
-    # what the added lines of each file add back: check commands, and every threshold or strictness setting
-    running: dict[tuple[int, str], int] = {}
-    settings: dict[tuple, list[Optional[float]]] = {}
-    for i, ln in enumerate(lines):
-        if ln.kind != "+" or i in same_file:
-            continue
-        for tool, n in _check_runs(ln.path, ln.text, added=True).items() if _is_ci(ln.path) else ():
-            running[(ln.section, tool)] = running.get((ln.section, tool), 0) + n
-        for rx, setting, value in _settings(ln.text):
-            settings.setdefault((ln.section, place(i, rx), setting), []).append(value)
-    weaker = _weaker_settings(lines, same_file, place, settings)
-    lost_codes = _lost_codes(lines, gov_at)
+    texts = [_setting_text(ln.path, key, text, ln.text) if ln.path else ln.text
+             for ln, (key, text) in zip(lines, _ci_keys(lines))]
+    weaker = _weaker_settings(lines, same_file, table_at, texts)
+    lost_checks = _lost_checks(lines, same_file)
+    lost_codes = _lost_codes(lines, gov_at, table_at)
 
     for i, ln in enumerate(lines):
         stripped = ln.text.strip()
@@ -838,7 +1015,7 @@ def classify(sections: list[Section], lines: Iterable[Line], exceptions_path: st
                 key = gov_at[i]
                 own = KEY_LINE.match(ln.text)
                 if hit is None and key and LOOSEN_WORDS.search(key) and not stripped.startswith(("#", "]", "}")) \
-                        and not _HEADER.match(ln.text) and not ENABLING.search(body) and \
+                        and not _header(ln.text) and not ENABLING.search(body) and \
                         not (own and own.group(1) == key):
                     hit = f"adds an entry to `{key}`"
                 if hit:
@@ -849,12 +1026,8 @@ def classify(sections: list[Section], lines: Iterable[Line], exceptions_path: st
             hit = weaker.get(i)
             if hit is None and lost_codes.get(i):
                 hit = "removes selected rules"
-            if hit is None and _is_ci(path):
-                for tool, n in _check_runs(path, ln.text, added=False).items():
-                    left = running.get((ln.section, tool), 0)
-                    running[(ln.section, tool)] = left - n
-                    if left < n:
-                        hit = "removes a check command from CI"
+            if hit is None and i in lost_checks:
+                hit = "removes a check command from CI"
             if hit:
                 findings.append(Finding(path, ln.number, "loosened config", hit, stripped))
     return findings
@@ -921,7 +1094,8 @@ def _git(repo: str, *args: str, ok_missing: bool = False) -> Optional[str]:
 def diff_from_git(repo: str, base: str, head: Optional[str]) -> str:
     # --text: a file .gitattributes marks binary (or -diff) is still shown line by line, so a change cannot hide
     # its own markers by declaring the file binary.
-    common = ["diff", "--text", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/",
+    common = ["diff", "--text", "--no-color", "--no-ext-diff", "--no-textconv", "--submodule=short",
+              "--src-prefix=a/", "--dst-prefix=b/",
               f"-U{CONTEXT}", "-M"]
     if head:
         return _git(repo, *common, f"{_check_ref(base)}...{_check_ref(head)}", "--") or ""
