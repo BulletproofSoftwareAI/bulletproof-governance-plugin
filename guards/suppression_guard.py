@@ -56,24 +56,43 @@ must exist; it is then the record whose quoted lines are exempt from the marker 
 own exception record, so protect `.bulletproof/` with CODEOWNERS: the record is how a
 person, not the change's author, accepts a suppression.
 
-LIMITS. A removed threshold counts as restored when every added line of the same file
-that sets it keeps every occurrence at least as strict; two jobs' thresholds in one file
-are not told apart. A removed line that only installs a tool is not a removed check. A key
-nested under an ordinary mapping (an `ignore` list inside codecov's
-`coverage:`) is attributed to the outer key. A setting moved to another table of the same file under the same key counts as
-unchanged. A removed CI command counts as restored when an added line of the same file names
-the same tool, whatever that line does with it. A non-numeric setting that comes back weaker under the same key (select = ["ALL"]
-to select = ["E"], filterwarnings error to default) is not judged, unless the new line
-itself matches an added-line rule. package.json is not checked (its dependency names
-collide with the config words). Aliased imports (`from pytest import skip`) are not
-followed. Markers are matched as text, so one inside a string or docstring of a code file
-counts. An entry added deep inside a long multi-line list is seen only when the list's key
-is within the diff's context (five lines in git mode). A saved --diff cut off right after a
-`new file mode` or `deleted file mode` line is not told from an empty file (--base mode
-makes its own diff and is not affected). A config file moved to another folder, a monorepo
-move included, is refused: it may no longer apply where it did. Config rules match words such as
-`exclude` and `skip`, so a routine exclusion needs an exception record: the guard errs on
-refusing.
+TWO PARTS. `classify` holds the rules above. `additions` refuses more and never less: what
+`classify` refuses stays refused. It adds:
+  - a threshold or strictness setting that does not come back for itself: each removed one needs
+    an added one of its own, in the same file and table, at least as strict, and a further added
+    threshold weaker than the removed ones is refused;
+  - a rule taken out of `select` or `extend-select` that is no longer selected for that tool in
+    that file: by its own code, a shorter one of the same letters (`E` for `E501`; `S` does not
+    cover `SIM`), `PL` for pylint's four, or `ALL`;
+  - an entry added to an ignore list nested under another key (codecov's `coverage:` `ignore:`).
+
+REFUSED ALTHOUGH HARMLESS. Some honest edits are refused too, and need an exception record for
+the line: a check moved to another file or into a script, a tool replaced by another one, a
+cache key or step id that loses a tool's name, two jobs that trade their thresholds, a one-line
+JSON config that is only reformatted, a removed `extend-select` whose rules `select` still
+covers, a threshold moved to another table or written in another TOML spelling
+(`report.fail_under`), a selected rule that the tool has renamed, a routine exclusion (the rules
+match words such as `exclude` and `skip`), a step added to a job whose name holds such a word,
+and a config file moved to another folder.
+
+LIMITS. A check that is replaced by a line which only names its tool is NOT noticed: `pytest`
+changed to `echo pytest` or to `pip install pytest`, or moved into a step name. The same goes
+for a check dropped from one of two jobs, for one narrowed to fewer files, for an exemption
+(`continue-on-error: true`) moved from one job to another when the hunk shows `jobs:`, and for a
+threshold that comes back only in a printed text or a step name. A weaker threshold added next
+to one that stays is not noticed, nor is a strict mode that is a value (`typeCheckingMode =
+"strict"`) moved to another table, nor a `strict:` whose value is an expression and that is
+dropped from one of two jobs. A table is known only when the hunk shows its header, and a list
+only when it shows the list's key: a rule taken out far below `select` is not seen, nor are
+rules on unchanged lines that end up under another key. With --diff, a binary change to a file
+without a known code extension is not noticed. Changes inside a submodule are read only when git
+is set to show them (`diff.submodule=diff`). A warnings filter that comes back weaker
+(filterwarnings error to default) is not judged, unless the new line itself matches an
+added-line rule. package.json is not checked (its dependency names collide with the config
+words). Aliased imports (`from pytest import skip`) are not followed. Markers are matched as
+text, so one inside a string or docstring of a code file counts. An entry added deep inside a
+long multi-line list is seen only when the list's key is within the diff's context (five lines
+in git mode). A config line with thousands of blanks after a `[` takes minutes to read.
 
 Output: one line per finding (at most 120 characters of the line, control characters
 escaped), then a verdict line that starts REFUSED or PASSED; a check that could not run
@@ -283,6 +302,9 @@ CODE_SUFFIXES = {".py", ".pyi", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
+METADATA = ("new file mode", "deleted file mode", "old mode", "new mode", "rename from", "rename to", "copy from", "copy to")
+METADATA_PAIRS = (("new file mode", "index"), ("deleted file mode", "index"), ("old mode", "new mode"),
+                  ("rename from", "rename to"), ("copy from", "copy to"), ("changed content", "index"))
 PARSED_COPIES: list[str] = []  # whole-file copies the last parse_diff saw, whose lines the diff does not show
 
 
@@ -298,7 +320,7 @@ def parse_diff(text: str) -> tuple[list[Section], list[Line]]:
     copies: list[str] = []
     cur = {"old": None, "new": None, "renamed": False, "deleted": False, "rename_from": None, "rename_to": None,
            "plus_seen": False, "minus_header": False, "hunks": 0, "meta": False, "copied_to": None,
-           "new_blob": False, "similarity": False}
+           "new_blob": False, "similarity": False, "seen": set()}
     open_section = False
     old_no = new_no = old_left = new_left = 0
     hunk_id = -1
@@ -313,6 +335,9 @@ def parse_diff(text: str) -> tuple[list[Section], list[Line]]:
             raise GuardError(f"the diff is truncated: {_safe(cur['rename_to'] or '?')} names content it does not show")
         if open_section and not cur["minus_header"] and cur["similarity"] and not (cur["renamed"] or cur["copied_to"]):
             raise GuardError("the diff is truncated: a similarity line with no rename or copy after it")
+        half = next((one for one, other in METADATA_PAIRS if one in cur["seen"] and other not in cur["seen"]), None)
+        if open_section and not cur["minus_header"] and half:
+            raise GuardError(f"the diff is truncated: a `{half}` line without the line git writes after it")
         if open_section and not cur["minus_header"] and not cur["meta"]:
             raise GuardError("the diff is truncated: a `diff --git` line with nothing after it")
         if open_section and cur["plus_seen"] and cur["hunks"] == 0:
@@ -332,7 +357,7 @@ def parse_diff(text: str) -> tuple[list[Section], list[Line]]:
         close()
         cur.update(old=None, new=None, renamed=False, deleted=False, rename_from=None, rename_to=None,
                    plus_seen=False, minus_header=False, hunks=0, meta=False, copied_to=None, new_blob=False,
-                   similarity=False)
+                   similarity=False, seen=set())
         open_section = True
 
     raw_lines = text.split("\n")
@@ -363,6 +388,7 @@ def parse_diff(text: str) -> tuple[list[Section], list[Line]]:
             raise GuardError("the diff is a combined (merge) diff, which this guard cannot read; check each parent")
         if raw.startswith("Binary files ") or raw.startswith("GIT binary patch"):
             cur["new_blob"] = False  # the binary notice is the content git shows for it
+            cur["seen"].add("index")
             m = re.match(r"Binary files (.+) and (.+) differ$", raw)
             target = cur["new"] or cur["old"] or (_side_path(m.group(2), "b/") or _side_path(m.group(1), "a/")
                                                   if m else None) or ""
@@ -375,8 +401,13 @@ def parse_diff(text: str) -> tuple[list[Section], list[Line]]:
                                             "similarity index ", "dissimilarity index ", "rename from ",
                                             "rename to ", "copy from ", "copy to ")):
             cur["meta"] = True
+            cur["seen"].update(k for k in METADATA if raw.startswith(k + " "))
+            if raw.startswith(("similarity index ", "dissimilarity index ")) and not raw.endswith(" 100%"):
+                cur["seen"].add("changed content")  # its index line and hunk follow
             cur["similarity"] = cur["similarity"] or raw.startswith(("similarity index ", "dissimilarity index "))
         idx = re.match(r"index ([0-9a-f]+)\.\.([0-9a-f]+)", raw) if open_section else None
+        if idx:
+            cur["seen"].add("index")
         if idx and idx.group(1) != idx.group(2):
             empty = ("e69de29", "473a0f4c")  # the empty blob (SHA-1, SHA-256): nothing to show
             a, b = idx.group(1), idx.group(2)
@@ -717,6 +748,232 @@ def classify(sections: list[Section], lines: Iterable[Line], exceptions_path: st
     return findings
 
 
+# ---------- added checks: they only add refusals, `classify` above is never overruled ----------
+
+SELECT_RULE = next(rx for label, rx, _ in TIGHTEN_REMOVED if label == "removes selected rules")
+
+
+def _header(text: str) -> Optional[str]:
+    """The name in a table header (`[tool.ruff.lint]`), without quotes; None for any other line."""
+    line = _comment_free(text).strip()
+    if not (line.startswith("[") and line.endswith("]")) or line.strip("[ \t")[:1] in ("'", '"', "]", ""):
+        return None
+    return re.sub(r"\s*\.\s*", ".", line.strip("[] \t").replace('"', "").replace("'", "")) or None
+
+
+_TABLE_FILES = {".flake8", ".coveragerc", ".pylintrc", "pylintrc", ".bandit"}
+
+
+def _tables(lines: list[Line]) -> list[Optional[str]]:
+    """For each line of a TOML or INI file the table it is in, None where the hunk does not show the table's header."""
+    out: list[Optional[str]] = []
+    state: dict[tuple[int, str], Optional[str]] = {}
+    for ln in lines:
+        name = PurePosixPath(ln.path)
+        if name.suffix.lower() not in (".toml", ".cfg", ".ini") and name.name not in _TABLE_FILES:
+            out.append(None)
+            continue
+        sides = "-+" if ln.kind == " " else ln.kind
+        header = _header(ln.text)
+        if header:
+            for side in sides:
+                state[(ln.hunk, side)] = header
+        out.append(state.get((ln.hunk, sides[-1])))
+    return out
+
+
+def _select_place(path: str, table: Optional[str]) -> Optional[str]:
+    """Where a `select` applies: the tool of its table, since rules may move between the tables of one tool
+    (`tool.ruff` and `tool.ruff.lint`). None: the hunk does not show the table."""
+    if PurePosixPath(path).name in ("ruff.toml", ".ruff.toml"):
+        return "ruff" if table in (None, "lint") else table
+    return ".".join(table.split(".")[:2]) if table else None
+
+
+# ruff's families are told apart by their letters: S does not cover SIM. Pylint's four are one family.
+_PARENT_CODES = {"PLC": "PL", "PLE": "PL", "PLR": "PL", "PLW": "PL"}
+
+
+def _covers(kept: str, code: str) -> bool:
+    letters = re.match(r"[A-Z]*", code).group(0)
+    return kept in ("ALL", code) or code.startswith(kept) and (kept[-1:].isdigit() or letters in (kept, "")
+                                                       or _PARENT_CODES.get(letters) == kept)
+
+
+def _codes(text: str) -> set[str]:
+    """The rule codes a `select` line or an entry of its list names."""
+    body = _comment_free(text)
+    body = re.sub(r"""^\s*["']?(?:extend-)?select["']?\s*[:=]""", "", body, flags=re.I)
+    codes = {c.upper() for c in re.split(r"""[\s,\[\]"']+""", body) if re.fullmatch(r"[A-Za-z]+\d*|[A-Za-z\d]+(?:-[A-Za-z\d]+)+", c)}
+    return codes or ({body.strip()} if body.strip(" \t[]") else set())  # `select = CODES`: comes back as it was
+
+
+def _lost_codes(lines: list[Line], gov_at: list[Optional[str]], table_at: list[Optional[str]]) -> dict[int, set[str]]:
+    """For each removed line the selected rules that no line of the same file and tool still selects."""
+    def selects(i: int) -> bool:
+        return bool(_is_config(lines[i].path) and (SELECT_RULE.match(lines[i].text) or
+                                                   (gov_at[i] or "").lower() in ("select", "extend-select")))
+    kept: dict[int, set[tuple[Optional[str], str]]] = {}
+    for i, ln in enumerate(lines):
+        if ln.kind != "-" and selects(i):
+            kept.setdefault(ln.section, set()).update((_select_place(ln.path, table_at[i]), c) for c in _codes(ln.text))
+    out = {}
+    for i, ln in enumerate(lines):
+        if ln.kind == "-" and selects(i):
+            place = _select_place(ln.path, table_at[i])
+            have = {c for where, c in kept.get(ln.section, ()) if where == place or None in (where, place)}
+            out[i] = {c for c in _codes(ln.text) if not any(_covers(k, c) for k in have)}
+    return out
+
+
+def _nested_keys(lines: list[Line]) -> list[Optional[str]]:
+    """As `_governing_keys`, but a key nested under an ordinary one governs its own entries.
+
+    A table header (`[tool.ruff.lint.per-file-ignores]`) governs every line under it when its name holds a
+    loosening word; otherwise a key governs the lines indented under it (`per-file-ignores =` then
+    `    src/b.py: E501`) and the items of the list it opens (`ignore = [` ... `]`).
+    """
+    out: list[Optional[str]] = []
+    state: dict[tuple[int, str], Optional[tuple[str, int, bool]]] = {}
+    for ln in lines:
+        sides = ("-", "+") if ln.kind == " " else (("-",) if ln.kind == "-" else ("+",))
+        cur = state.get((ln.hunk, sides[-1]))
+        if not _is_config(ln.path):
+            out.append(None)
+            continue
+        text, stripped = ln.text, ln.text.strip()
+        indent = len(text) - len(text.lstrip())
+        new = cur
+        header = _header(text)
+        km = KEY_LINE.match(text)
+        if header and not km:
+            new = (header, -1, True)
+            name = header
+        elif km:
+            # an entry of the loosening table, of the key it is indented under, or a YAML list item written at
+            # the key's own indent (`exclude:` then `- os: ubuntu-latest`)
+            if cur and ((cur[2] and LOOSEN_WORDS.search(cur[0])) or (not cur[2] and indent > cur[1])
+                        or (not cur[2] and stripped.startswith("- ") and indent >= cur[1])):
+                name = cur[0]  # an entry of the loosening table, or of the key it is indented under
+                if not cur[2] and indent > cur[1] and not LOOSEN_WORDS.search(cur[0]):
+                    new = (km.group(1), indent, False)  # a key nested under an ordinary one governs what follows it
+            else:
+                new = (km.group(1), indent, False)
+                name = km.group(1)
+        elif stripped.startswith("- ") and cur and not cur[2] and indent < cur[1]:
+            name, new = None, None  # back in a list further out
+        elif stripped.startswith(("]", "}")) and cur and not cur[2] and indent <= cur[1]:
+            name, new = cur[0], None
+        elif stripped and indent == 0 and not stripped.startswith(("-", "\"", "'", "#")) and cur and not cur[2]:
+            name, new = None, None
+        else:
+            name = cur[0] if cur else None
+        for side in sides:
+            state[(ln.hunk, side)] = new
+        out.append(name)
+    return out
+
+
+def _settings(text: str) -> list[tuple["re.Pattern[str]", str, Optional[float]]]:
+    """Every threshold and strictness setting on a line: (its rule, its key, its number if the rule compares numbers)."""
+    body, out = _comment_free(text), []
+    for label, rx, looser in TIGHTEN_REMOVED:
+        numbers: dict[str, list[Optional[float]]] = {}
+        for m in rx.finditer(body) if rx is not SELECT_RULE else ():
+            key = re.sub(r"\s+", " ", m.group(1).lower())
+            after = re.match(r"""["']?\s*([:=]?)\s*["']?(false|off|no|none|null|0)?\b""", body[m.end(1):m.end(1) + 80], re.I)
+            if looser is None and after and after.group(1) and after.group(2):
+                continue  # the check is off on this line: removing it loosens nothing, adding it restores nothing
+            if looser is None and body[:m.start(1)][-2:] == "--" and re.match(r"\s+false\b", body[m.end(1):], re.I):
+                continue  # `tsc --strict false`
+            if label.endswith("strictness setting") and not (after and after.group(1)) and body[:m.start(1)][-2:] != "--":
+                continue  # the word, not the setting: `note = "strict"`
+            value = None
+            if looser:
+                if key not in numbers:  # once for all occurrences of the key on the line
+                    numbers[key] = _numbers(body[m.start():], m.group(1))
+                value = numbers[key].pop(0)
+                if value is not None:  # as a strictness: higher is stricter; --max-warnings -1 means no limit
+                    value = value if looser == "lower" else float("-inf") if value < 0 else -value
+            out.append((rx, key, value))
+    return out
+
+
+def _weaker_settings(lines: list[Line], unchanged: set[int], table_at: list[Optional[str]]
+                     ) -> dict[int, str]:
+    """The removed lines whose threshold or strictness setting does not come back, and why. Each removed setting needs
+    an added one of its own, in the same file and table and at least as strict; an added one weaker than every removed
+    one is a loosening too."""
+    label_of = {rx: label for label, rx, _ in TIGHTEN_REMOVED}
+    compared = {rx for _, rx, looser in TIGHTEN_REMOVED if looser}
+    gone: dict[tuple, list[tuple[Optional[float], int]]] = {}
+    settings: dict[tuple, list[Optional[float]]] = {}
+    out: dict[int, str] = {}
+    for i, ln in enumerate(lines):
+        if ln.kind == " " or i in unchanged or not _is_config(ln.path):
+            continue
+        for rx, key, value in _settings(ln.text):
+            where = (ln.section, table_at[i], key, rx)
+            if ln.kind == "-":
+                gone.setdefault(where, []).append((value, i))
+            else:
+                settings.setdefault(where, []).append(value)
+    for (section, table, key, rx), removed in gone.items():
+        back = settings.get((section, table, key, rx), [])
+        if rx not in compared:
+            for _, i in removed[len(back):]:
+                out[i] = label_of[rx]
+            continue
+        left = sorted(b for b in back if b is not None)
+        removed.sort(key=lambda r: float("inf") if r[0] is None else r[0], reverse=True)
+        for value, i in removed:  # the strictest first, each takes the weakest one that is strict enough
+            fit = next((b for b in left if value is not None and b >= value), None)
+            if fit is None:
+                out[i] = label_of[rx]
+            else:
+                left.remove(fit)
+        value, i = removed[-1]
+        if len(back) > len(removed) and (None in back or value is None or min(left, default=value) < value):
+            out[i] = label_of[rx]
+    return out
+
+
+def additions(sections: list[Section], lines: list[Line], exceptions_path: str) -> list[Finding]:
+    """Loosenings `classify` does not see: a threshold or strictness setting that does not come back for itself in
+    its own table, a rule taken out of `select`, an entry of an ignore list nested under another key."""
+    key_at, table_at = _nested_keys(lines), _tables(lines)
+    keyed = [ln._replace(section=(ln.section, key_at[i], table_at[i] if any(
+        rx.search(ln.text) for _, rx, _ in TIGHTEN_REMOVED) else None)) for i, ln in enumerate(lines)]
+    unchanged = _pairs_cancel(keyed, lambda ln: ln.section)
+    weaker = _weaker_settings(lines, unchanged, table_at)
+    lost = _lost_codes(lines, key_at, table_at)
+    out = []
+    for i, ln in enumerate(lines):
+        stripped = ln.text.strip()
+        if ln.kind == " " or not stripped or i in unchanged or ln.path == exceptions_path or not _is_config(ln.path):
+            continue
+        hit = None
+        if ln.kind == "-":
+            if not sections[ln.section].deleted:  # a deleted file is one finding of `classify`
+                hit = weaker.get(i) or ("removes selected rules" if lost.get(i) else None)
+        elif key_at[i] and LOOSEN_WORDS.search(key_at[i]) and not stripped.startswith(("#", "]", "}")):
+            own = KEY_LINE.match(ln.text)
+            if not _header(ln.text) and not ENABLING.search(BENIGN.sub("", _comment_free(ln.text))) \
+                    and not (own and own.group(1) == key_at[i]):
+                hit = f"adds an entry to `{key_at[i]}`"
+        if hit:
+            out.append(Finding(ln.path, ln.number, "loosened config", hit, stripped))
+    return out
+
+
+def judge(sections: list[Section], lines: Iterable[Line], exceptions_path: str) -> list[Finding]:
+    """Every finding of `classify`, and those of `additions` on lines it did not report."""
+    lines = list(lines)
+    findings = classify(sections, lines, exceptions_path)
+    known = {(f.path, f.number, f.text) for f in findings}
+    return findings + [f for f in additions(sections, lines, exceptions_path) if (f.path, f.number, f.text) not in known]
+
+
 # ---------- exception records ----------
 
 def parse_exceptions(raw: str, where: str) -> list[dict[str, str]]:
@@ -882,7 +1139,7 @@ def run(args: argparse.Namespace) -> int:
             record_path = os.path.relpath(os.path.abspath(args.exceptions), os.path.abspath(args.repo or "."))
         except ValueError:
             record_path = EXCEPTIONS_FILE
-    findings = classify(sections, lines, PurePosixPath(record_path).as_posix())
+    findings = judge(sections, lines, PurePosixPath(record_path).as_posix())
     findings += [Finding(c, 0, "suppression", "copies a file whose lines the diff does not show (git diff -C)",
                          "(file copied)") for c in PARSED_COPIES]
     refused, allowed = split_allowed(findings, exceptions)

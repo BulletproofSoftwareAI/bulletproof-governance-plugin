@@ -10,6 +10,7 @@ change with an exception record, a moved line, prose in a doc file, a comment.
 Run: python3 guards/tests/test_suppression_guard.py
 """
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -659,6 +660,225 @@ def test_git_modes():
         check("git: bad ref fails closed", rc == 2 and "REFUSED" in out, f"rc={rc} err={err!r}")
 
 
+CI = ".github/workflows/ci.yml"
+
+
+def shown(path, body):
+    """A one-hunk diff from its body lines (" ", "+" or "-" first), so context can be given."""
+    old = sum(1 for b in body if b[0] in " -")
+    new = sum(1 for b in body if b[0] in " +")
+    return f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1,{old} +1,{new} @@\n" + \
+        "".join(b + "\n" for b in body)
+
+
+def test_each_threshold_comes_back_for_itself():
+    cov = "removes a coverage threshold"
+    two = ["      - run: pytest a --cov-fail-under=90", "      - run: pytest b --cov-fail-under=90"]
+    refused("two jobs have a threshold and one loses it",
+            diff_of(CI, two, ["      - run: pytest a -q --cov-fail-under=90", "      - run: pytest b -q"]), cov)
+    passed("control: both thresholds come back",
+           diff_of(CI, two, ["      - run: pytest a -q --cov-fail-under=90",
+                             "      - run: pytest b -q --cov-fail-under=95"]))
+    refused("a weaker threshold behind another key on its line is seen",
+            diff_of("Makefile", ["\tpytest a --cov-fail-under=90", "\tpytest b --cov-fail-under=90"],
+                    ["\tpytest a --cov-fail-under=90 -q", "\tcat fail_under; pytest b --cov-fail-under=10"]), cov)
+    refused("a further, weaker threshold next to the restored one is refused",
+            diff_of("Makefile", ["\tpytest --cov-fail-under=90"],
+                    ["\tpytest -q --cov-fail-under=90", "\tpytest c --cov-fail-under=10"]), cov)
+    refused("harmless, but refused as before: two different thresholds in another order",
+            diff_of("Makefile", ["\tpytest a --cov-fail-under=90", "\tpytest b --cov-fail-under=70"],
+                    ["\tpytest b -q --cov-fail-under=70", "\tpytest a -q --cov-fail-under=90"]), cov)
+    refused("harmless, but refused as before: a one-line tsconfig that is only reformatted",
+            diff_of("tsconfig.json", ['{"strict": true, "noImplicitAny": true}'],
+                    ['{ "strict": true, "noImplicitAny": true }']), "removes a strictness setting")
+    refused("a threshold moved to a table where it has no effect is refused",
+            shown("pyproject.toml", [" [tool.coverage.report]", "-fail_under = 90", " [tool.other]",
+                                     "+fail_under = 90"]), cov)
+    refused("a threshold with another value in another table is refused",
+            shown("pyproject.toml", [" [tool.coverage.report]", "-fail_under = 90", " [tool.other]",
+                                     "+fail_under = 95"]), cov)
+    passed("control: a threshold moved inside its table passes",
+           shown("pyproject.toml", [" [tool.coverage.report]", "-fail_under = 90", " show_missing = true",
+                                    "+fail_under = 90"]))
+    refused("a strictness setting moved to another table is refused",
+            shown("pyproject.toml", [" [tool.mypy]", "-strict = true", " [tool.other]", "+strict = true"]),
+            "removes a strictness setting")
+
+
+def test_selected_rules_stay_selected():
+    lost = "removes selected rules"
+    for name, path, old, new in [
+            ("one family dropped", "ruff.toml", 'select = ["E", "F"]', 'select = ["E"]'),
+            ("ALL narrowed", "ruff.toml", 'select = ["ALL"]', 'select = ["E"]'),
+            ("a family narrowed to one rule", "ruff.toml", 'select = ["E"]', 'select = ["E501"]'),
+            ("flake8 style", ".flake8", "select = E,F,W", "select = E,F"),
+            ("extend-select", "ruff.toml", 'extend-select = ["B", "S"]', 'extend-select = ["B"]')]:
+        refused(f"select: {name} is refused", diff_of(path, [old], [new]), lost)
+    refused("select: an item taken out of a multi-line list is refused",
+            shown("ruff.toml", [" select = [", '     "E",', '-    "F",', " ]"]), lost)
+    for name, old, new in [("reordered", ['select = ["E", "F"]'], ['select = ["F", "E"]']),
+                           ("widened to ALL", ['select = ["E", "F"]'], ['select = ["ALL"]']),
+                           ("a rule widened to its family", ['select = ["E501"]'], ['select = ["E"]']),
+                           ("split over lines", ['select = ["E", "F"]'], ["select = [", '    "E",', '    "F",', "]"]),
+                           ("joined from lines", ["select = [", '    "E",', '    "F",', "]"], ['select = ["E", "F"]'])]:
+        passed(f"select: {name} passes", diff_of("ruff.toml", old, new))
+    passed("select: moved from [tool.ruff] to [tool.ruff.lint] passes",
+           shown("pyproject.toml", [" [tool.ruff]", '-select = ["E"]', "+[tool.ruff.lint]", '+select = ["E"]']))
+
+
+def test_nested_ignore_lists_are_seen():
+    d = [" coverage:", "   ignore:", "     - src/a", "+    - src/b"]
+    refused("an entry in codecov's nested ignore list is refused", shown("codecov.yml", d), "adds an entry to `ignore`")
+    refused("an entry in a workflow's nested paths-ignore is refused",
+            shown(CI, [" on:", "   push:", "     paths-ignore:", "       - docs/**", "+      - src/**"]),
+            "adds an entry to `paths-ignore`")
+    passed("control: an entry in a nested list of another kind passes",
+           shown("codecov.yml", [" coverage:", "   ignore:", "     - src/a", "   notify:", "     - x", "+    - y"]))
+    passed("control: a list item back at the outer level passes",
+           shown(CI, [" jobs:", "   steps:", "     - run: make", "       disable_x:", "         a: b", "+    - run: make b"]))
+
+
+def test_a_diff_cut_off_in_its_metadata_is_an_error():
+    head = "diff --git a/x.py b/y.py\n"
+    same = "diff --git a/x.py b/x.py\n"
+    for name, text in [("new file mode", same + "new file mode 100644\n"),
+                       ("deleted file mode", same + "deleted file mode 100644\n"),
+                       ("old mode", same + "old mode 100644\n"),
+                       ("rename from", head + "similarity index 100%\nrename from x.py\n"),
+                       ("copy from", head + "similarity index 100%\ncopy from x.py\n"),
+                       ("rename to, content changed", head + "similarity index 90%\nrename from x.py\nrename to y.py\n")]:
+        rc, out, err = guard_on(text)
+        check(f"a diff cut off after `{name}` fails closed", rc == 2 and "truncated" in err, f"rc={rc} err={err!r}")
+    passed("control: a pure rename passes", head + "similarity index 100%\nrename from x.py\nrename to y.py\n")
+    passed("control: a mode change passes", same + "old mode 100644\nnew mode 100755\n")
+    passed("control: an empty new file passes", same + "new file mode 100644\nindex 0000000..e69de29\n")
+
+
+def _change(path, old, new):
+    """A diff that replaces the lines `old` of a file by `new`."""
+    a, b = old.split("\n"), new.split("\n")
+    return (f"diff --git a/{path} b/{path}\nindex 1111111..2222222 100644\n--- a/{path}\n+++ b/{path}\n"
+            f"@@ -1,{len(a)} +1,{len(b)} @@\n" + "".join(f"-{x}\n" for x in a) + "".join(f"+{x}\n" for x in b))
+
+
+CI = ".github/workflows/ci.yml"
+
+
+def _hunk(path, *lines):
+    """A diff of one hunk from its lines, each with its sign (" ", "-", "+")."""
+    old, new = sum(x[0] != "+" for x in lines), sum(x[0] != "-" for x in lines)
+    return (f"diff --git a/{path} b/{path}\nindex 1111111..2222222 100644\n--- a/{path}\n+++ b/{path}\n"
+            f"@@ -1,{old} +1,{new} @@\n" + "".join(x + "\n" for x in lines))
+
+
+def test_a_check_that_is_only_named_is_not_noticed():
+    """The gap the docstring's LIMITS name. When it closes, this test and the docs change together."""
+    for new in ("      - run: echo pytest", "      - run: pip install pytest", "      - name: pytest"):
+        rc, out, _ = guard_on(_change(CI, "      - run: pytest", new))
+        check(f"known gap: pytest replaced by {new.strip()!r} passes", rc == 0, out)
+    rc, out, _ = guard_on(_change(CI, "      - run: pytest", "      - run: make build  # pytest later"))
+    check("control: a comment does not bring a check back", rc == 1, out)
+
+
+def test_lines_are_read_in_their_place():
+    rc, out, _ = guard_on(_hunk("pyproject.toml", " [tool.coverage.report]", "-[tool.other]", "-fail_under = 90", "+fail_under = 90"))
+    check("a removed table header does not govern the added lines", rc == 1, out)
+    rc, out, _ = guard_on(_change("ruff.toml", 'select = ["F"]', '[other]\nselect = ["F"]'))
+    check("select: moved out of ruff's tables is refused", rc == 1, out)
+    rc, out, _ = guard_on(_hunk("ruff.toml", ' select = ["E"]', '-extend-select = ["E501"]'))
+    check("select: a removed extend-select is refused as before, though `select` covers it", rc == 1, out)
+    rc, out, _ = guard_on(_hunk(CI, " - first:", "     ignore:", "       - a", "+- b"))
+    check("an entry further out is none of the nested ignore list", rc == 0, out)
+
+
+def test_settings_come_back_as_settings():
+    for name, path, old, new in [
+            ("turned off", CI, "      - run: tsc --strict", "      - run: tsc --strict false"),
+            ("under a header with blanks", "pyproject.toml", "[tool.coverage.report]\nfail_under = 90",
+             "[tool.coverage.report]\n[  tool.other ]\nfail_under = 90"),
+            ("as a word", "pyproject.toml", "[tool.mypy]\nstrict = true", '[tool.mypy]\nnote = "strict"'),
+            ("as null", "tsconfig.json", '    "strict": true', '    "strict": null'),
+            ("under an indented header", "pyproject.toml", "[tool.coverage.report]\nfail_under = 90",
+             "[tool.coverage.report]\n  [tool.other]\nfail_under = 90"),
+            ("under a header with a comma", "mypy.ini", "[mypy]\ndisallow_untyped_defs = True",
+             "[mypy]\n[mypy-foo.*,bar.*]\ndisallow_untyped_defs = True"),
+            ("under a header with a slash", "pyproject.toml", "[tool.coverage.report]\nfail_under = 90",
+             '[tool.coverage.report]\n[tool."a/b"]\nfail_under = 90'),
+            ("in another table of .coveragerc", ".coveragerc", "[report]\nfail_under = 90", "[report]\n[run]\nfail_under = 90")]:
+        rc, out, _ = guard_on(_change(path, old, new))
+        check(f"a setting that comes back only {name} is refused", rc == 1, out)
+    rc, out, _ = guard_on(_change("pyproject.toml", "[tool.coverage.report]\nfail_under = 90",
+                                  '[tool."coverage".report]\nfail_under = 90'))
+    check("quotes in a table name change nothing", rc == 0, out)
+    rc, out, _ = guard_on(_change(CI, "      - run: mypy --strict src", "      - run: mypy --strict src tests"))
+    check("--strict on a command line comes back", rc == 0, out)
+    rc, out, _ = guard_on(_change(CI, "      - run: mypy --strict src", "      - run: mypy src"))
+    check("--strict dropped from a command line is refused", rc == 1, out)
+
+
+def test_select_families():
+    for old, new, code in [('["E", "unused-import"]', '["E"]', 1), ('["unused-import"]', '["unused-import", "E"]', 0)]:
+        rc, out, _ = guard_on(_change("ruff.toml", f"select = {old}", f"select = {new}"))
+        check(f"select: {old} to {new} is {'refused' if code else 'passed'}", rc == code, out)
+    for gone, kept in [("SIM", "S"), ("ERA", "E"), ("BLE", "B"), ("FBT", "F"), ("ANN", "A"), ("DTZ", "D"), ("ISC", "I"), ("NPY", "N")]:
+        rc, out, _ = guard_on(_change("ruff.toml", f'select = ["{gone}", "{kept}"]', f'select = ["{kept}"]'))
+        check(f"select: {gone} dropped while {kept} stays is refused", rc == 1, out)
+    rc, out, _ = guard_on(_change("ruff.toml", 'select = [\n  "S",\n  "SIM",\n]', 'select = [\n  "S",\n]'))
+    check("select: SIM taken out of a multi-line list that keeps S is refused", rc == 1, out)
+    for name, path, old, new in [
+            ("PLE under PL", "ruff.toml", 'select = ["PLE", "PLR"]', 'select = ["PL"]'),
+            ("E501 under E5", "ruff.toml", 'select = ["E501"]', 'select = ["E5"]'),
+            ("moved under [lint]", "ruff.toml", 'select = ["E", "F"]', '[lint]\nselect = ["E", "F"]'),
+            ("moved to [tool.ruff.lint], old table not shown", "pyproject.toml", 'select = ["E", "F"]',
+             '[tool.ruff.lint]\nselect = ["E", "F"]')]:
+        rc, out, _ = guard_on(_change(path, old, new))
+        check(f"select: {name} passes", rc == 0, out)
+    for name, path, old, new in [
+            ("only another tool selects it", "pyproject.toml", '[tool.ruff]\nselect = ["E", "F"]',
+             '[tool.ruff]\nselect = ["E"]\n[tool.other]\nselect = ["F"]'),
+            ("only a comment names it", "ruff.toml", 'select = ["E", "F"]', 'select = ["E"]  # F')]:
+        rc, out, _ = guard_on(_change(path, old, new))
+        check(f"select: {name} is refused", rc == 1, out)
+
+
+
+def test_a_preset_an_exemption_and_a_list_keep_their_place():
+    for name, path, old, new in [
+            ("pyright's strict mode", "pyproject.toml", 'typeCheckingMode = "strict"', 'typeCheckingMode = "basic"'),
+            ("an eslint preset", "eslint.config.js", "  ...tseslint.configs.strict,", "  ...tseslint.configs.recommended,"),
+            ("an extended tsconfig", "tsconfig.json", '  "extends": "@tsconfig/strictest/tsconfig.json",',
+             '  "extends": "@tsconfig/node20/tsconfig.json",'),
+            ("an eslint rule with options", ".eslintrc.json", '    "strict": ["error", "global"],', '    "x": 1,')]:
+        refused(f"{name} replaced by a weaker one", diff_of(path, [old], [new]), "removes a strictness setting")
+    refused("an exemption moved to another job",
+            shown(".gitlab-ci.yml", [" docs:", "   stage: a", "-  allow_failure: true", " test:", "   stage: b",
+                                     "+  allow_failure: true"]), "allow_failure: true")
+    refused("`|| true` moved to another job",
+            shown(".gitlab-ci.yml", [" docs:", "   script:", "-    - pytest || true", " test:", "   script:",
+                                     "+    - pytest || true"]), "|| true")
+    refused("a `select` list renamed to another key",
+            shown("ruff.toml", ["-select = [", "+fixable = [", '     "E",', '     "F",', " ]"]), "removes selected rules")
+
+
+def test_nothing_refused_before_the_added_checks_passes_now():
+    """suppression_verdicts.json holds what the guard refused before `additions` existed. The guard may refuse more,
+    never less: each finding must still be there, with its line number, reason and text."""
+    spec = importlib.util.spec_from_file_location("suppression_guard_under_test", GUARD)
+    guard = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = guard
+    spec.loader.exec_module(guard)
+    frozen = json.loads((Path(__file__).resolve().parent / "suppression_verdicts.json").read_text())["cases"]
+    findings = 0
+    for case in frozen:
+        sections, lines = guard.parse_diff(shown(case["path"], case["lines"]))
+        now = {(f.number, f.what, f.text) for f in guard.judge(sections, lines, guard.EXCEPTIONS_FILE)}
+        gone = [f for f in case["refused"] if tuple(f) not in now]
+        findings += len(case["refused"])
+        if gone:
+            check(f"still refused in {case['path']}: {gone[0]}", False, str(case["lines"]))
+    check("the frozen verdicts are there", len(frozen) >= 544 and findings >= 805, f"{len(frozen)} {findings}")
+
+
 if __name__ == "__main__":
     for fn in [test_plan_done_check, test_markers, test_skips, test_config, test_negative_controls,
                test_exception_record_errors, test_git_modes, test_review_round_1, test_review_round_1_agy,
@@ -668,7 +888,11 @@ if __name__ == "__main__":
                test_review_round_5, test_review_round_5_codex,
                test_review_round_6_codex, test_install_exemption_is_anchored,
                test_review_round_7, test_review_round_8, test_review_round_9_codex,
-               test_review_round_10_codex]:
+               test_review_round_10_codex,
+               test_each_threshold_comes_back_for_itself, test_selected_rules_stay_selected,
+               test_nested_ignore_lists_are_seen, test_a_diff_cut_off_in_its_metadata_is_an_error, test_a_check_that_is_only_named_is_not_noticed, test_lines_are_read_in_their_place, test_settings_come_back_as_settings,
+               test_select_families, test_a_preset_an_exemption_and_a_list_keep_their_place,
+               test_nothing_refused_before_the_added_checks_passes_now]:
         fn()
     print(f"\n{COUNT[0] - len(FAILURES)}/{COUNT[0]} passed")
     sys.exit(1 if FAILURES else 0)
