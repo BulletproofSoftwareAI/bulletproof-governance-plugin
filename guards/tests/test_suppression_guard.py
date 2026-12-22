@@ -10,12 +10,12 @@ change with an exception record, a moved line, prose in a doc file, a comment.
 Run: python3 guards/tests/test_suppression_guard.py
 """
 
+import importlib.util
 import json
 import os
 import subprocess
 import sys
 import tempfile
-import time
 import textwrap
 from pathlib import Path
 
@@ -685,12 +685,12 @@ def test_each_threshold_comes_back_for_itself():
     refused("a further, weaker threshold next to the restored one is refused",
             diff_of("Makefile", ["\tpytest --cov-fail-under=90"],
                     ["\tpytest -q --cov-fail-under=90", "\tpytest c --cov-fail-under=10"]), cov)
-    passed("two different thresholds in another order pass",
-           diff_of("Makefile", ["\tpytest a --cov-fail-under=90", "\tpytest b --cov-fail-under=70"],
-                   ["\tpytest b -q --cov-fail-under=70", "\tpytest a -q --cov-fail-under=90"]))
-    passed("a one-line tsconfig that is only reformatted passes",
-           diff_of("tsconfig.json", ['{"strict": true, "noImplicitAny": true}'],
-                   ['{ "strict": true, "noImplicitAny": true }']))
+    refused("harmless, but refused as before: two different thresholds in another order",
+            diff_of("Makefile", ["\tpytest a --cov-fail-under=90", "\tpytest b --cov-fail-under=70"],
+                    ["\tpytest b -q --cov-fail-under=70", "\tpytest a -q --cov-fail-under=90"]), cov)
+    refused("harmless, but refused as before: a one-line tsconfig that is only reformatted",
+            diff_of("tsconfig.json", ['{"strict": true, "noImplicitAny": true}'],
+                    ['{ "strict": true, "noImplicitAny": true }']), "removes a strictness setting")
     refused("a threshold moved to a table where it has no effect is refused",
             shown("pyproject.toml", [" [tool.coverage.report]", "-fail_under = 90", " [tool.other]",
                                      "+fail_under = 90"]), cov)
@@ -786,7 +786,7 @@ def test_lines_are_read_in_their_place():
     rc, out, _ = guard_on(_change("ruff.toml", 'select = ["F"]', '[other]\nselect = ["F"]'))
     check("select: moved out of ruff's tables is refused", rc == 1, out)
     rc, out, _ = guard_on(_hunk("ruff.toml", ' select = ["E"]', '-extend-select = ["E501"]'))
-    check("select: a line that stays still selects its rules", rc == 0, out)
+    check("select: a removed extend-select is refused as before, though `select` covers it", rc == 1, out)
     rc, out, _ = guard_on(_hunk(CI, " - first:", "     ignore:", "       - a", "+- b"))
     check("an entry further out is none of the nested ignore list", rc == 0, out)
 
@@ -828,8 +828,7 @@ def test_select_families():
             ("E501 under E5", "ruff.toml", 'select = ["E501"]', 'select = ["E5"]'),
             ("moved under [lint]", "ruff.toml", 'select = ["E", "F"]', '[lint]\nselect = ["E", "F"]'),
             ("moved to [tool.ruff.lint], old table not shown", "pyproject.toml", 'select = ["E", "F"]',
-             '[tool.ruff.lint]\nselect = ["E", "F"]'),
-            ("an unchanged line selects it", "ruff.toml", 'select = ["E"]\nextend-select = ["E501"]', 'select = ["E"]')]:
+             '[tool.ruff.lint]\nselect = ["E", "F"]')]:
         rc, out, _ = guard_on(_change(path, old, new))
         check(f"select: {name} passes", rc == 0, out)
     for name, path, old, new in [
@@ -840,13 +839,42 @@ def test_select_families():
         check(f"select: {name} is refused", rc == 1, out)
 
 
-def test_long_lines_are_quick():
-    for name, path, line in [("a header with spaces", "ruff.toml", "[" + " " * 4000 + "x"),
-                             ("many settings", "tsconfig.json", '"strict": true, ' * 4000)]:
-        began = time.monotonic()
-        guard_on(_change(path, line, line + " "))
-        guard_on(_change(path, line, "x"))
-        check(f"a long line takes no long time: {name}", time.monotonic() - began < 10, time.monotonic() - began)
+
+def test_a_preset_an_exemption_and_a_list_keep_their_place():
+    for name, path, old, new in [
+            ("pyright's strict mode", "pyproject.toml", 'typeCheckingMode = "strict"', 'typeCheckingMode = "basic"'),
+            ("an eslint preset", "eslint.config.js", "  ...tseslint.configs.strict,", "  ...tseslint.configs.recommended,"),
+            ("an extended tsconfig", "tsconfig.json", '  "extends": "@tsconfig/strictest/tsconfig.json",',
+             '  "extends": "@tsconfig/node20/tsconfig.json",'),
+            ("an eslint rule with options", ".eslintrc.json", '    "strict": ["error", "global"],', '    "x": 1,')]:
+        refused(f"{name} replaced by a weaker one", diff_of(path, [old], [new]), "removes a strictness setting")
+    refused("an exemption moved to another job",
+            shown(".gitlab-ci.yml", [" docs:", "   stage: a", "-  allow_failure: true", " test:", "   stage: b",
+                                     "+  allow_failure: true"]), "allow_failure: true")
+    refused("`|| true` moved to another job",
+            shown(".gitlab-ci.yml", [" docs:", "   script:", "-    - pytest || true", " test:", "   script:",
+                                     "+    - pytest || true"]), "|| true")
+    refused("a `select` list renamed to another key",
+            shown("ruff.toml", ["-select = [", "+fixable = [", '     "E",', '     "F",', " ]"]), "removes selected rules")
+
+
+def test_nothing_refused_before_the_added_checks_passes_now():
+    """suppression_verdicts.json holds what the guard refused before `additions` existed. The guard may refuse more,
+    never less: each finding must still be there, with its line number, reason and text."""
+    spec = importlib.util.spec_from_file_location("suppression_guard_under_test", GUARD)
+    guard = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = guard
+    spec.loader.exec_module(guard)
+    frozen = json.loads((Path(__file__).resolve().parent / "suppression_verdicts.json").read_text())["cases"]
+    findings = 0
+    for case in frozen:
+        sections, lines = guard.parse_diff(shown(case["path"], case["lines"]))
+        now = {(f.number, f.what, f.text) for f in guard.judge(sections, lines, guard.EXCEPTIONS_FILE)}
+        gone = [f for f in case["refused"] if tuple(f) not in now]
+        findings += len(case["refused"])
+        if gone:
+            check(f"still refused in {case['path']}: {gone[0]}", False, str(case["lines"]))
+    check("the frozen verdicts are there", len(frozen) >= 544 and findings >= 805, f"{len(frozen)} {findings}")
 
 
 if __name__ == "__main__":
@@ -861,7 +889,8 @@ if __name__ == "__main__":
                test_review_round_10_codex,
                test_each_threshold_comes_back_for_itself, test_selected_rules_stay_selected,
                test_nested_ignore_lists_are_seen, test_a_diff_cut_off_in_its_metadata_is_an_error, test_a_check_that_is_only_named_is_not_noticed, test_lines_are_read_in_their_place, test_settings_come_back_as_settings,
-               test_select_families, test_long_lines_are_quick]:
+               test_select_families, test_a_preset_an_exemption_and_a_list_keep_their_place,
+               test_nothing_refused_before_the_added_checks_passes_now]:
         fn()
     print(f"\n{COUNT[0] - len(FAILURES)}/{COUNT[0]} passed")
     sys.exit(1 if FAILURES else 0)

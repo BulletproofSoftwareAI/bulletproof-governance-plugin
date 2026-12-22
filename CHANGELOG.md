@@ -11,9 +11,10 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   from one of two jobs, or weakened behind another key on its line; a threshold or strictness setting
   moved to a table where it has no effect; a rule taken out of `select`; an entry in a nested ignore
   list such as codecov's; and a saved diff that ends inside its metadata, which is now an error (exit 2).
-  Some honest edits are refused with them, for example a threshold moved to another table or a selected
-  rule the tool has renamed. The guard's docstring lists them, and an exception record for the removed
-  line lets them pass.
+  These checks only add refusals: everything the guard refused before is still refused, and a test keeps
+  544 of those verdicts. Some honest edits are refused with them, for example a threshold moved to
+  another table or a selected rule the tool has renamed. The guard's docstring lists them, and an
+  exception record for the line lets them pass.
 - **Still open: a check command that is only named.** `pytest` replaced by `echo pytest` or
   `pip install pytest` is not noticed, as before. The guard's docstring and `guards/README.md` now say so.
 

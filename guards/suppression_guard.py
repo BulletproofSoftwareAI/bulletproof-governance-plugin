@@ -56,36 +56,36 @@ must exist; it is then the record whose quoted lines are exempt from the marker 
 own exception record, so protect `.bulletproof/` with CODEOWNERS: the record is how a
 person, not the change's author, accepts a suppression.
 
-WHAT COMES BACK. Each removed threshold or strictness setting needs an added one of its own, in
-the same file and table, at least as strict; a further added threshold weaker than the removed
-ones is refused. A rule taken out of `select` or `extend-select` must still be selected for that
-tool in that file: by its own code, a shorter one of the same letters (`E` for `E501`; `S` does
-not cover `SIM`), `PL` for pylint's four, or `ALL`. For a removed check command an added line of
-the same file that names the tool is enough.
+TWO PARTS. `classify` holds the rules above. `additions` refuses more and never less: what
+`classify` refuses stays refused. It adds:
+  - a threshold or strictness setting that does not come back for itself: each removed one needs
+    an added one of its own, in the same file and table, at least as strict, and a further added
+    threshold weaker than the removed ones is refused;
+  - a rule taken out of `select` or `extend-select` that is no longer selected for that tool in
+    that file: by its own code, a shorter one of the same letters (`E` for `E501`; `S` does not
+    cover `SIM`), `PL` for pylint's four, or `ALL`;
+  - an entry added to an ignore list nested under another key (codecov's `coverage:` `ignore:`).
 
 REFUSED ALTHOUGH HARMLESS. Some honest edits are refused too, and need an exception record for
-the removed line: a check moved to another file or into a script, a tool replaced by another
-one, a threshold moved to another table or written in another TOML spelling
-(`report.fail_under`), a selected rule that the tool has renamed, a renamed tox environment that
-names a tool, and in a flake8 file a code covered by a shorter one of other letters.
+the line: a check moved to another file or into a script, a tool replaced by another one, a
+cache key or step id that loses a tool's name, two jobs that trade their thresholds, a one-line
+JSON config that is only reformatted, a removed `extend-select` whose rules `select` still
+covers, a threshold moved to another table or written in another TOML spelling
+(`report.fail_under`), a selected rule that the tool has renamed, a routine exclusion (the rules
+match words such as `exclude` and `skip`), and a config file moved to another folder.
 
 LIMITS. A check that is replaced by a line which only names its tool is NOT noticed: `pytest`
 changed to `echo pytest` or to `pip install pytest`, or moved into a step name. The same goes
-for a check dropped from one of two jobs, for one narrowed to fewer files, and for a threshold
-or strictness setting that comes back only in a printed text or a step name of the same file.
-Read such changes yourself. A binary change in a saved diff (`--diff`) to a file without a known
-extension is not read; make the diff with `git diff --text`, as `--base` mode does. Two jobs of
-one file that swap their thresholds are not told apart. A weaker threshold added beside one that
-stays is not judged. A table, and the `select` a list entry belongs to, are known only where the
-hunk shows them. A warnings-as-errors setting that comes back weaker under the same key
-(filterwarnings error to default) is not judged, unless the new line itself matches an
-added-line rule. package.json is not checked (its dependency names collide with the config
-words). Aliased imports (`from pytest import skip`) are not followed. Markers are matched as
-text, so one inside a string or docstring of a code file counts. An entry added deep inside a
-long multi-line list is seen only when the list's key is within the diff's context (five lines
-in git mode). A config file moved to another folder, a monorepo move included, is refused: it
-may no longer apply where it did. Config rules match words such as `exclude` and `skip`, so a
-routine exclusion needs an exception record: the guard errs on refusing.
+for a check dropped from one of two jobs, for one narrowed to fewer files, for an exemption
+(`continue-on-error: true`) moved from one job to another when the hunk shows `jobs:`, and for a
+threshold that comes back only in a printed text. A table is known only when the hunk shows its
+header. A warnings filter that comes back weaker (filterwarnings error to default) is not
+judged, unless the new line itself matches an added-line rule. package.json is not checked (its
+dependency names collide with the config words). Aliased imports (`from pytest import skip`) are
+not followed. Markers are matched as text, so one inside a string or docstring of a code file
+counts. An entry added deep inside a long multi-line list is seen only when the list's key is
+within the diff's context (five lines in git mode). A config line with thousands of blanks after
+a `[` takes minutes to read.
 
 Output: one line per finding (at most 120 characters of the line, control characters
 escaped), then a verdict line that starts REFUSED or PASSED; a check that could not run
@@ -202,14 +202,13 @@ ROOT_SCOPED = {"Makefile", "noxfile.py", ".gitlab-ci.yml", ".travis.yml", "azure
                "ruff.toml", ".ruff.toml", ".eslintrc", "tsconfig.json"}
 FLAG_RULES = {"continue-on-error: true", "allow_failure: true", "|| true", "set +e", "if: false", "--exit-zero",
               "--no-verify", "fail_ci_if_error: false", "exit-code: 0", "deselects tests"}
-SELECT_RULE = re.compile(r"^\s*((?:extend-)?select)\b", re.I)
 # A removed setting that made a check stricter, its key, and which way is looser for a number.
 TIGHTEN_REMOVED = [
     ("removes a coverage threshold", re.compile(r"(fail_under|--cov-fail-under|fail-under)", re.I), "lower"),
     ("removes a warnings limit", re.compile(r"(--max-warnings)", re.I), "higher"),
     ("removes a strictness setting", re.compile(r"(\bstrict\w*|disallow_\w+|warn_unused_ignores|check_untyped_defs|noImplicit\w*)",
                                                 re.I), None),
-    ("removes selected rules", SELECT_RULE, None),
+    ("removes selected rules", re.compile(r"^\s*((?:extend-)?select)\b", re.I), None),
     ("removes a warnings-as-errors setting", re.compile(r"(filterwarnings|-W\s*error|-Werror)", re.I), None),
 ]
 CHECK_COMMAND = re.compile(
@@ -539,6 +538,11 @@ def _numbers(text: str, key: str) -> list[Optional[float]]:
     return out
 
 
+def _number(text: str, key: str) -> Optional[float]:
+    nums = _numbers(text, key)
+    return nums[0] if nums else None
+
+
 def _pairs_cancel(lines: list[Line], scope) -> set[int]:
     """Indexes of + and - lines that cancel occurrence for occurrence (same text, same scope)."""
     plus: dict[tuple, list[int]] = {}
@@ -555,6 +559,191 @@ def _pairs_cancel(lines: list[Line], scope) -> set[int]:
         out.update(adds[:n])
         out.update(rems[:n])
     return out
+
+
+_HEADER = re.compile(r"^\s*\[+\s*([^\]]+?)\s*\]+\s*$")
+
+
+def _governing_keys(lines: list[Line]) -> list[Optional[str]]:
+    """For each line of a config file, the key or table it is an entry of, as far as the hunk shows it.
+
+    A table header (`[tool.ruff.lint.per-file-ignores]`) governs every line under it when its name holds a
+    loosening word; otherwise a key governs the lines indented under it (`per-file-ignores =` then
+    `    src/b.py: E501`) and the items of the list it opens (`ignore = [` ... `]`).
+    """
+    out: list[Optional[str]] = []
+    state: dict[tuple[int, str], Optional[tuple[str, int, bool]]] = {}
+    for ln in lines:
+        sides = ("-", "+") if ln.kind == " " else (("-",) if ln.kind == "-" else ("+",))
+        cur = state.get((ln.hunk, sides[-1]))
+        if not _is_config(ln.path):
+            out.append(None)
+            continue
+        text, stripped = ln.text, ln.text.strip()
+        indent = len(text) - len(text.lstrip())
+        new = cur
+        hm = _HEADER.match(text)
+        km = KEY_LINE.match(text)
+        if hm and not km:
+            new = (hm.group(1), -1, True)
+            name = hm.group(1)
+        elif km:
+            # an entry of the loosening table, of the key it is indented under, or a YAML list item written at
+            # the key's own indent (`exclude:` then `- os: ubuntu-latest`)
+            if cur and ((cur[2] and LOOSEN_WORDS.search(cur[0])) or (not cur[2] and indent > cur[1])
+                        or (not cur[2] and stripped.startswith("- ") and indent >= cur[1])):
+                name = cur[0]  # an entry of the loosening table, or of the key it is indented under
+            else:
+                new = (km.group(1), indent, False)
+                name = km.group(1)
+        elif stripped.startswith(("]", "}")) and cur and not cur[2] and indent <= cur[1]:
+            name, new = cur[0], None
+        elif stripped and indent == 0 and not stripped.startswith(("-", "\"", "'", "#")) and cur and not cur[2]:
+            name, new = None, None
+        else:
+            name = cur[0] if cur else None
+        for side in sides:
+            state[(ln.hunk, side)] = new
+        out.append(name)
+    return out
+
+
+def classify(sections: list[Section], lines: Iterable[Line], exceptions_path: str) -> list[Finding]:
+    lines = list(lines)
+    findings: list[Finding] = []
+    same_hunk = _pairs_cancel(lines, lambda ln: ln.hunk)
+    gov_at = _governing_keys(lines)
+    # a config line cancels only within its file AND under the same list key: an entry moved from `select`
+    # to `ignore` is an addition to `ignore`
+    keyed = [ln._replace(section=(ln.section, gov_at[i])) for i, ln in enumerate(lines)]
+    same_file = _pairs_cancel(keyed, lambda ln: ln.section)
+
+    deleted_sections = {n for n, s in enumerate(sections) if s.deleted}
+    for s in sections:
+        if s.renamed and s.old_path and s.new_path and _is_doc(s.old_path) and not _is_doc(s.new_path):
+            findings.append(Finding(s.new_path, 0, "suppression", "renames a document (not checked for markers) "
+                                    "into a checked file", f"(file renamed from {s.old_path})"))
+        if s.deleted and _is_config(s.old_path):
+            findings.append(Finding(s.old_path, 0, "loosened config", "deletes a check config file",
+                                    "(file deleted)"))
+        elif s.renamed and s.old_path and PurePosixPath(s.old_path).name in ROOT_SCOPED and \
+                PurePosixPath(s.old_path).parent != PurePosixPath(s.new_path or "").parent:
+            findings.append(Finding(s.old_path, 0, "loosened config", "moves a check config file where it no "
+                                    "longer applies", f"(file renamed to {s.new_path})"))
+        elif s.renamed and s.new_path and (_is_config(s.new_path) or PurePosixPath(s.new_path).name in IGNORE_FILES) \
+                and not _is_config(s.old_path):
+            findings.append(Finding(s.new_path, 0, "loosened config", "renames a file into a check config file "
+                                    "(its lines are not shown)", f"(file renamed from {s.old_path})"))
+        elif s.renamed and _is_config(s.old_path) and (
+                not _is_config(s.new_path) or _gh_workflow(s.old_path) != _gh_workflow(s.new_path)
+                or _is_workflow(s.old_path) and not _is_workflow(s.new_path)
+                or (PurePosixPath(s.old_path).name != PurePosixPath(s.new_path or "").name
+                    and not _gh_workflow(s.old_path))
+                or PurePosixPath(s.old_path).parent != PurePosixPath(s.new_path or "").parent):  # mypy.ini -> pytest.ini: the tool no longer finds it
+            findings.append(Finding(s.old_path, 0, "loosened config", "moves a check config file where it no "
+                                    "longer applies", f"(file renamed to {s.new_path})"))
+
+    # what an added line of each file adds back: check-command tools and threshold settings
+    readded_tools: dict[int, set[str]] = {}
+    readded_settings: dict[tuple[int, str], list[str]] = {}
+    for ln in lines:
+        if ln.kind != "+":
+            continue
+        body = _comment_free(ln.text)
+        for m in CHECK_COMMAND.finditer(body):
+            readded_tools.setdefault(ln.section, set()).add(re.sub(r"\s+", " ", m.group(1).lower()))
+        for _, rx, _ in TIGHTEN_REMOVED:
+            m = rx.search(body)
+            if m:
+                readded_settings.setdefault((ln.section, m.group(1).lower()), []).append(body)
+
+    for i, ln in enumerate(lines):
+        stripped = ln.text.strip()
+        path = ln.path
+        name = PurePosixPath(path).name
+        config = _is_config(path)
+        if ln.kind == " " or not stripped:
+            continue
+        if path == exceptions_path:
+            continue
+        if ln.kind == "+":
+            if name in IGNORE_FILES and not stripped.startswith("#") and i not in same_file:
+                findings.append(Finding(path, ln.number, "loosened config", "adds an entry to a scanner ignore file",
+                                        stripped))
+                continue
+            if not _is_doc(path) and i not in same_hunk:
+                for label, rx in SUPPRESSION_MARKERS:
+                    if rx.search(ln.text):
+                        findings.append(Finding(path, ln.number, "suppression", f"adds '{label}'", stripped))
+                        break
+                for label, rx in SKIP_MARKERS:
+                    if rx.search(ln.text):
+                        findings.append(Finding(path, ln.number, "skipped test", f"skips a test ({label})", stripped))
+                        break
+            if config and i not in same_file and not stripped.startswith("#"):
+                body = ln.text if "||" in ln.text or _is_workflow(path) and "#" in ln.text else _comment_free(ln.text)
+                body = BENIGN.sub("", body)
+                # word rules read the line without its comment; flag rules (|| true, --exit-zero, set +e...) read
+                # all of it, so a quoted '#' cannot hide them
+                hit = None if ENABLING.search(body) else next((label for label, rx in LOOSEN_ADDED
+                                                                if rx.search(body)), None)
+                if hit is None:
+                    raw_body = BENIGN.sub("", ln.text)
+                    hit = next((label for label, rx in LOOSEN_ADDED if label in FLAG_RULES and rx.search(raw_body)),
+                               None)
+                if hit is None and "eslint" in name.lower() and ESLINT_OFF.search(body):
+                    hit = "disables a rule"
+                key = gov_at[i]
+                own = KEY_LINE.match(ln.text)
+                if hit is None and key and LOOSEN_WORDS.search(key) and not stripped.startswith(("#", "]", "}")) \
+                        and not _HEADER.match(ln.text) and not ENABLING.search(body) and \
+                        not (own and own.group(1) == key):
+                    hit = f"adds an entry to `{key}`"
+                if hit:
+                    findings.append(Finding(path, ln.number, "loosened config", hit, stripped))
+        else:
+            if not config or i in same_file or ln.section in deleted_sections:
+                continue  # a deleted file is one finding ("(file deleted)"), not one per line
+            body = _comment_free(ln.text)
+            hit = None
+            for label, rx, looser in TIGHTEN_REMOVED:
+                for m in rx.finditer(body):  # every setting on the line: one restored threshold hides no other
+                    setting = m.group(1).lower()
+                    if looser is None and re.search(re.escape(m.group(1)) + r"""["']?\s*[:=]\s*["']?(?:false|0)\b""",
+                                                    body, re.I):
+                        continue  # the removed line had the check off; removing it is not a loosening
+                    back = readded_settings.get((ln.section, setting), [])
+                    if back and looser:
+                        def norm(v):  # --max-warnings -1 means no limit
+                            return float("inf") if looser == "higher" and v is not None and v < 0 else v
+                        olds = [norm(v) for v in _numbers(body, setting)]
+
+                        def as_strict(line: str) -> bool:  # every occurrence, position by position
+                            news = [norm(v) for v in _numbers(line, setting)]
+                            return len(news) == len(olds) and all(
+                                o is not None and n is not None and (n >= o if looser == "lower" else n <= o)
+                                for o, n in zip(olds, news))
+                        if olds and all(as_strict(b) for b in back):
+                            continue  # the same thresholds came back at least as strict
+                    elif back:
+                        continue  # the setting came back; an added line that turns it off is caught on its own
+                    hit = label
+                    break
+                if hit:
+                    break
+            whole = ln.text
+            if hit is None and _is_ci(path) and not stripped.startswith("#") and not re.match(r"\s*-?\s*name:", whole) and not _install_only(whole):
+                tools = {re.sub(r"\s+", " ", m.group(1).lower()) for m in CHECK_COMMAND.finditer(whole)}
+                if tools - readded_tools.get(ln.section, set()):
+                    hit = "removes a check command from CI"
+            if hit:
+                findings.append(Finding(path, ln.number, "loosened config", hit, stripped))
+    return findings
+
+
+# ---------- added checks: they only add refusals, `classify` above is never overruled ----------
+
+SELECT_RULE = next(rx for label, rx, _ in TIGHTEN_REMOVED if label == "removes selected rules")
 
 
 def _header(text: str) -> Optional[str]:
@@ -630,8 +819,8 @@ def _lost_codes(lines: list[Line], gov_at: list[Optional[str]], table_at: list[O
     return out
 
 
-def _governing_keys(lines: list[Line]) -> list[Optional[str]]:
-    """For each line of a config file, the key or table it is an entry of, as far as the hunk shows it.
+def _nested_keys(lines: list[Line]) -> list[Optional[str]]:
+    """As `_governing_keys`, but a key nested under an ordinary one governs its own entries.
 
     A table header (`[tool.ruff.lint.per-file-ignores]`) governs every line under it when its name holds a
     loosening word; otherwise a key governs the lines indented under it (`per-file-ignores =` then
@@ -742,112 +931,40 @@ def _weaker_settings(lines: list[Line], unchanged: set[int], table_at: list[Opti
     return out
 
 
-def classify(sections: list[Section], lines: Iterable[Line], exceptions_path: str) -> list[Finding]:
-    lines = list(lines)
-    findings: list[Finding] = []
-    same_hunk = _pairs_cancel(lines, lambda ln: ln.hunk)
-    gov_at = _governing_keys(lines)
-    # a config line cancels only within its file AND under the same list key: an entry moved from `select`
-    # to `ignore` is an addition to `ignore`; a threshold or strictness setting also only in its own table
-    table_at = _tables(lines)
-
-    keyed = [ln._replace(section=(ln.section, gov_at[i], table_at[i] if any(
+def additions(sections: list[Section], lines: list[Line], exceptions_path: str) -> list[Finding]:
+    """Loosenings `classify` does not see: a threshold or strictness setting that does not come back for itself in
+    its own table, a rule taken out of `select`, an entry of an ignore list nested under another key."""
+    key_at, table_at = _nested_keys(lines), _tables(lines)
+    keyed = [ln._replace(section=(ln.section, key_at[i], table_at[i] if any(
         rx.search(ln.text) for _, rx, _ in TIGHTEN_REMOVED) else None)) for i, ln in enumerate(lines)]
-    same_file = _pairs_cancel(keyed, lambda ln: ln.section)
-
-    deleted_sections = {n for n, s in enumerate(sections) if s.deleted}
-    for s in sections:
-        if s.renamed and s.old_path and s.new_path and _is_doc(s.old_path) and not _is_doc(s.new_path):
-            findings.append(Finding(s.new_path, 0, "suppression", "renames a document (not checked for markers) "
-                                    "into a checked file", f"(file renamed from {s.old_path})"))
-        if s.deleted and _is_config(s.old_path):
-            findings.append(Finding(s.old_path, 0, "loosened config", "deletes a check config file",
-                                    "(file deleted)"))
-        elif s.renamed and s.old_path and PurePosixPath(s.old_path).name in ROOT_SCOPED and \
-                PurePosixPath(s.old_path).parent != PurePosixPath(s.new_path or "").parent:
-            findings.append(Finding(s.old_path, 0, "loosened config", "moves a check config file where it no "
-                                    "longer applies", f"(file renamed to {s.new_path})"))
-        elif s.renamed and s.new_path and (_is_config(s.new_path) or PurePosixPath(s.new_path).name in IGNORE_FILES) \
-                and not _is_config(s.old_path):
-            findings.append(Finding(s.new_path, 0, "loosened config", "renames a file into a check config file "
-                                    "(its lines are not shown)", f"(file renamed from {s.old_path})"))
-        elif s.renamed and _is_config(s.old_path) and (
-                not _is_config(s.new_path) or _gh_workflow(s.old_path) != _gh_workflow(s.new_path)
-                or _is_workflow(s.old_path) and not _is_workflow(s.new_path)
-                or (PurePosixPath(s.old_path).name != PurePosixPath(s.new_path or "").name
-                    and not _gh_workflow(s.old_path))
-                or PurePosixPath(s.old_path).parent != PurePosixPath(s.new_path or "").parent):  # mypy.ini -> pytest.ini: the tool no longer finds it
-            findings.append(Finding(s.old_path, 0, "loosened config", "moves a check config file where it no "
-                                    "longer applies", f"(file renamed to {s.new_path})"))
-
-    weaker = _weaker_settings(lines, same_file, table_at)
-    lost_codes = _lost_codes(lines, gov_at, table_at)
-
-    # the check-command tools an added line of each file names
-    readded_tools: dict[int, set[str]] = {}
-    for ln in lines:
-        if ln.kind == "+":
-            for m in CHECK_COMMAND.finditer(_comment_free(ln.text)):
-                readded_tools.setdefault(ln.section, set()).add(re.sub(r"\s+", " ", m.group(1).lower()))
-
+    unchanged = _pairs_cancel(keyed, lambda ln: ln.section)
+    weaker = _weaker_settings(lines, unchanged, table_at)
+    lost = _lost_codes(lines, key_at, table_at)
+    out = []
     for i, ln in enumerate(lines):
         stripped = ln.text.strip()
-        path = ln.path
-        name = PurePosixPath(path).name
-        config = _is_config(path)
-        if ln.kind == " " or not stripped:
+        if ln.kind == " " or not stripped or i in unchanged or ln.path == exceptions_path or not _is_config(ln.path):
             continue
-        if path == exceptions_path:
-            continue
-        if ln.kind == "+":
-            if name in IGNORE_FILES and not stripped.startswith("#") and i not in same_file:
-                findings.append(Finding(path, ln.number, "loosened config", "adds an entry to a scanner ignore file",
-                                        stripped))
-                continue
-            if not _is_doc(path) and i not in same_hunk:
-                for label, rx in SUPPRESSION_MARKERS:
-                    if rx.search(ln.text):
-                        findings.append(Finding(path, ln.number, "suppression", f"adds '{label}'", stripped))
-                        break
-                for label, rx in SKIP_MARKERS:
-                    if rx.search(ln.text):
-                        findings.append(Finding(path, ln.number, "skipped test", f"skips a test ({label})", stripped))
-                        break
-            if config and i not in same_file and not stripped.startswith("#"):
-                body = ln.text if "||" in ln.text or _is_workflow(path) and "#" in ln.text else _comment_free(ln.text)
-                body = BENIGN.sub("", body)
-                # word rules read the line without its comment; flag rules (|| true, --exit-zero, set +e...) read
-                # all of it, so a quoted '#' cannot hide them
-                hit = None if ENABLING.search(body) else next((label for label, rx in LOOSEN_ADDED
-                                                                if rx.search(body)), None)
-                if hit is None:
-                    raw_body = BENIGN.sub("", ln.text)
-                    hit = next((label for label, rx in LOOSEN_ADDED if label in FLAG_RULES and rx.search(raw_body)),
-                               None)
-                if hit is None and "eslint" in name.lower() and ESLINT_OFF.search(body):
-                    hit = "disables a rule"
-                key = gov_at[i]
-                own = KEY_LINE.match(ln.text)
-                if hit is None and key and LOOSEN_WORDS.search(key) and not stripped.startswith(("#", "]", "}")) \
-                        and not _header(ln.text) and not ENABLING.search(body) and \
-                        not (own and own.group(1) == key):
-                    hit = f"adds an entry to `{key}`"
-                if hit:
-                    findings.append(Finding(path, ln.number, "loosened config", hit, stripped))
-        else:
-            if not config or i in same_file or ln.section in deleted_sections:
-                continue  # a deleted file is one finding ("(file deleted)"), not one per line
-            hit = weaker.get(i)
-            if hit is None and lost_codes.get(i):
-                hit = "removes selected rules"
-            whole = ln.text
-            if hit is None and _is_ci(path) and not stripped.startswith("#") and not re.match(r"\s*-?\s*name:", whole) and not _install_only(whole):
-                tools = {re.sub(r"\s+", " ", m.group(1).lower()) for m in CHECK_COMMAND.finditer(whole)}
-                if tools - readded_tools.get(ln.section, set()):
-                    hit = "removes a check command from CI"
-            if hit:
-                findings.append(Finding(path, ln.number, "loosened config", hit, stripped))
-    return findings
+        hit = None
+        if ln.kind == "-":
+            if not sections[ln.section].deleted:  # a deleted file is one finding of `classify`
+                hit = weaker.get(i) or ("removes selected rules" if lost.get(i) else None)
+        elif key_at[i] and LOOSEN_WORDS.search(key_at[i]) and not stripped.startswith(("#", "]", "}")):
+            own = KEY_LINE.match(ln.text)
+            if not _header(ln.text) and not ENABLING.search(BENIGN.sub("", _comment_free(ln.text))) \
+                    and not (own and own.group(1) == key_at[i]):
+                hit = f"adds an entry to `{key_at[i]}`"
+        if hit:
+            out.append(Finding(ln.path, ln.number, "loosened config", hit, stripped))
+    return out
+
+
+def judge(sections: list[Section], lines: Iterable[Line], exceptions_path: str) -> list[Finding]:
+    """Every finding of `classify`, and those of `additions` on lines it did not report."""
+    lines = list(lines)
+    findings = classify(sections, lines, exceptions_path)
+    known = {(f.path, f.number, f.text) for f in findings}
+    return findings + [f for f in additions(sections, lines, exceptions_path) if (f.path, f.number, f.text) not in known]
 
 
 # ---------- exception records ----------
@@ -1016,7 +1133,7 @@ def run(args: argparse.Namespace) -> int:
             record_path = os.path.relpath(os.path.abspath(args.exceptions), os.path.abspath(args.repo or "."))
         except ValueError:
             record_path = EXCEPTIONS_FILE
-    findings = classify(sections, lines, PurePosixPath(record_path).as_posix())
+    findings = judge(sections, lines, PurePosixPath(record_path).as_posix())
     findings += [Finding(c, 0, "suppression", "copies a file whose lines the diff does not show (git diff -C)",
                          "(file copied)") for c in PARSED_COPIES]
     refused, allowed = split_allowed(findings, exceptions)
