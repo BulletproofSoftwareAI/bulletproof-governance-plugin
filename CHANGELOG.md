@@ -4,7 +4,18 @@ All notable changes to this plugin. Versions follow semver; the version source i
 `.claude-plugin/plugin.json` (mirrored in `plugin.json`, `.claude-plugin/marketplace.json`
 and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
-## Unreleased
+## 0.6.0 — 2026-12-22
+
+**Upgrading from 0.5.0: what the guards armed on install decide differently.**
+- **Rewritten instead of passed:** a command that prints something and contains a name that runs on after `.env`, such
+  as `os.environ`, `.envrc` or `notes.environment`. It still runs, with secrets masked in its output.
+- **Refused instead of passed:** the same commands with `&` at the end or under `nohup`. Run them without the
+  background part, or pipe them through the redactor as the refusal shows.
+- **Refused instead of passed:** `kill ${PPID:-0}`, `p=$PPID; kill $p`, `kill $(ps -o ppid= -p $$)`,
+  `sh -c 'kill $PPID'` and `bash -c 'kill 0'`, which signal the session itself. Name the process id you mean.
+- **Known false alarm:** `echo sh -c "kill 0"` is refused although it only prints text.
+- Each guard keeps its off switch in `~/.claude/governance/guards.json`; edit it by hand, outside the session
+  (docs/CONFIGURATION.md, "Guards armed on install").
 
 ### Fixed
 - **The suppression guard refuses loosenings it let pass.** A coverage or warnings threshold dropped
@@ -33,12 +44,14 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   `guards/plugin_guard.py` with zero unlisted differences. Outside it the policies are
   stricter in places, never looser, as each policy's docstring says: some inputs the guards
   passed are now refused, and the scans are linear where the guards' had quadratic inputs.
-  The launcher checks every vendored file against its pin before running any; if the core
-  cannot be loaded that way, the guard's own file runs, as before. The guard files and
-  `hooks/hooks.json` are unchanged.
+  The launcher checks every vendored file against its pin before running any. If the core
+  cannot be loaded that way, does not know the policy, crashes, takes longer than 4 seconds or
+  gives an answer that cannot be read, the guard's own file decides, as before, and a note on
+  stderr names the core's version and what to update. The guard files and `hooks/hooks.json`
+  are unchanged.
 
 ### Added
-- **Suppression guard (W2-7)**, `guards/suppression_guard.py`: a deterministic diff check that refuses an added suppression marker, a newly skipped or focused test, or loosened lint, test, scan or CI configuration unless an exception record (`.bulletproof/suppression-exceptions.json`, read from the side being checked) names the file, the line and the reason; in `--base` mode the entries a change adds to the record are printed. Runs on `--base REF [--head REF]` (the working tree, untracked files included, or a pull request's merge-base diff) or on a saved diff (`--diff`). Exit 0 passed, 1 refused, 2 could not check (fails closed, also on a truncated or non-diff input). Standard library only, Python 3.9+. Not a hook: run it in CI or as a pre-commit step. `guards/tests/test_suppression_guard.py` (216 checks) pairs refusals with passing twins (exception record, a line re-added in the same hunk, prose in a doc file, a raised threshold).
+- **Suppression guard (W2-7)**, `guards/suppression_guard.py`: a deterministic diff check that refuses an added suppression marker, a newly skipped or focused test, or loosened lint, test, scan or CI configuration unless an exception record (`.bulletproof/suppression-exceptions.json`, read from the side being checked) names the file, the line and the reason; in `--base` mode the entries a change adds to the record are printed. Runs on `--base REF [--head REF]` (the working tree, untracked files included, or a pull request's merge-base diff) or on a saved diff (`--diff`). Exit 0 passed, 1 refused, 2 could not check (fails closed, also on a truncated or non-diff input). Standard library only, Python 3.9+. Not a hook: run it in CI or as a pre-commit step. `guards/tests/test_suppression_guard.py` pairs refusals with passing twins (exception record, a line re-added in the same hunk, prose in a doc file, a raised threshold).
 - **Five more opt-in guards** (none registered in `hooks/hooks.json`; see `guards/README.md`):
   `session_collision_guard.py` (a write to a file that changed since this session read it,
   or that another session wrote recently; shadow by default), `leftover_cleanup_gate.py`
