@@ -11,8 +11,8 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   a file such as `.envrc` or `app.env_old`, but also a name in code such as `msg.envelope` or `self.env_name`.
   Secrets are masked in its output. Not affected are `os.environ` and names that end in `.environment`.
   Claude Code no longer treats a rewritten command as a plain search, and it matches no narrow allow rule such as
-  `Bash(grep:*)`: you may get a prompt, and a non-interactive `-p` run is denied. The way out: allow `Bash` more broadly, or search for a part of the name
-  (`env_name` instead of `self.env_name`).
+  `Bash(grep:*)`: you may get a prompt, and a non-interactive `-p` run is denied. The way out: allow
+  `Bash` more broadly, or search for a part of the name (`env_name` instead of `self.env_name`).
 - **Refused instead of passed:** the same commands with `&` at the end or under `nohup`. Run them without the
   background part, or pipe them through the redactor as the refusal shows.
 - **Refused instead of passed:** `kill ${PPID:-0}`, `p=$PPID; kill $p`, `sh -c 'kill $PPID'` and `bash -c 'kill 0'`,
