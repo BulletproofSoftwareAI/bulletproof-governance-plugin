@@ -15,8 +15,13 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   544 of those verdicts. Some honest edits are refused with them, for example a threshold moved to
   another table or a selected rule the tool has renamed. The guard's docstring lists them, and an
   exception record for the line lets them pass.
-- **Still open: a check command that is only named.** `pytest` replaced by `echo pytest` or
-  `pip install pytest` is not noticed, as before. The guard's docstring and `guards/README.md` now say so.
+- **The suppression guard refuses every change to a CI line that names a check tool.** `pytest` replaced by
+  `echo pytest` or `pip install pytest`, a check dropped from one of two jobs, a check narrowed to one folder: the
+  line must come back word for word. Honest changes to such a line are refused too and need an exception entry.
+  Not compared are the values of `needs`, `key`, `restore-keys`, `name` and `id`, install lines and the version of
+  an action.
+- **The guard prints the exception entry to add,** with file and line filled in. An entry whose reason is empty or
+  still the placeholder is refused.
 
 ### Changed
 - **Three armed guards decide with bulletproof-core.** `secret_output_guard`,

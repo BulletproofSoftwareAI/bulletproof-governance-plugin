@@ -21,6 +21,7 @@ from pathlib import Path
 
 GUARD = Path(os.environ.get("GUARD") or Path(__file__).resolve().parent.parent / "suppression_guard.py")
 FAILURES = []
+CHANGED = "changes a line that runs or names a check tool"
 COUNT = [0]
 
 
@@ -64,6 +65,13 @@ def refused(name, diff_text, needle, exceptions=None):
 def passed(name, diff_text, exceptions=None, needle="PASSED W2-7"):
     rc, out, err = guard_on(diff_text, exceptions)
     check(name, rc == 0 and needle in out, f"rc={rc} out={out!r} err={err!r}")
+
+
+def only_the_line_rule(name, diff_text):
+    """A harmless edit of a CI line that names a check tool: the line rule reports it, no other rule does."""
+    rc, out, _ = guard_on(diff_text)
+    found = [x for x in out.splitlines() if ": loosened config: " in x]
+    check(name, rc == 1 and found and all(CHANGED in x for x in found), out)
 
 
 NOQA_LINE = "import os  # noqa: F401"
@@ -204,7 +212,7 @@ def test_review_round_1():
                                                           removed=["      - run: npx eslint . --max-warnings 0"],
                                                           added=["      - run: npx eslint . --max-warnings 50"]),
             "warnings limit")
-    passed("editing a CI test command passes", diff_of(".github/workflows/ci.yml", removed=["      - run: pytest"],
+    only_the_line_rule("an option added to a CI test command: only the line rule", diff_of(".github/workflows/ci.yml", removed=["      - run: pytest"],
                                                         added=["      - run: pytest -q"]))
     # Entries inside an existing ignore list, seen through context lines.
     d = ("diff --git a/pyproject.toml b/pyproject.toml\n--- a/pyproject.toml\n+++ b/pyproject.toml\n"
@@ -262,7 +270,7 @@ def test_review_round_1_agy():
             "--exit-zero")
     passed("adding rules to select passes", diff_of("pyproject.toml", removed=['select = ["E", "F"]'],
                                                      added=['select = ["E", "F", "B", "S"]']))
-    passed("pytest -q --strict-markers passes", diff_of(".github/workflows/ci.yml", removed=["      - run: pytest -q"],
+    only_the_line_rule("pytest -q --strict-markers: only the line rule", diff_of(".github/workflows/ci.yml", removed=["      - run: pytest -q"],
                                                          added=["      - run: pytest -q --strict-markers"]))
     passed("pip --disable-pip-version-check passes",
            diff_of(".github/workflows/ci.yml", added=["      - run: pip install --disable-pip-version-check -r r.txt"]))
@@ -316,7 +324,7 @@ def test_review_round_2_codex():
     refused("a lowered --cov-fail-under next to another number is refused",
             diff_of(".github/workflows/ci.yml", removed=["      - run: pytest --cov-fail-under=90 --maxfail=1"],
                     added=["      - run: pytest --cov-fail-under=50 --maxfail=1"]), "coverage threshold")
-    passed("a raised --cov-fail-under passes",
+    only_the_line_rule("a raised --cov-fail-under: only the line rule",
            diff_of(".github/workflows/ci.yml", removed=["      - run: pytest --cov-fail-under=80 --maxfail=1"],
                    added=["      - run: pytest --cov-fail-under=90 --maxfail=1"]))
     d = ("diff --git a/pyproject.toml b/pyproject.toml\n--- a/pyproject.toml\n+++ b/pyproject.toml\n"
@@ -415,7 +423,7 @@ def test_review_round_4_codex():
     refused("--max-warnings 0 -> -1 (unlimited) is refused",
             diff_of(".github/workflows/ci.yml", removed=["      - run: npx eslint . --max-warnings 0"],
                     added=["      - run: npx eslint . --max-warnings -1"]), "warnings limit")
-    passed("--max-warnings -1 -> 0 passes",
+    only_the_line_rule("--max-warnings -1 -> 0: only the line rule",
            diff_of(".github/workflows/ci.yml", removed=["      - run: npx eslint . --max-warnings -1"],
                    added=["      - run: npx eslint . --max-warnings 0"]))
     d = "diff --git a/.gitlab-ci.yml b/archive/.gitlab-ci.yml\nsimilarity index 100%\nrename from .gitlab-ci.yml\n" \
@@ -676,7 +684,7 @@ def test_each_threshold_comes_back_for_itself():
     two = ["      - run: pytest a --cov-fail-under=90", "      - run: pytest b --cov-fail-under=90"]
     refused("two jobs have a threshold and one loses it",
             diff_of(CI, two, ["      - run: pytest a -q --cov-fail-under=90", "      - run: pytest b -q"]), cov)
-    passed("control: both thresholds come back",
+    only_the_line_rule("control: both thresholds come back: only the line rule",
            diff_of(CI, two, ["      - run: pytest a -q --cov-fail-under=90",
                              "      - run: pytest b -q --cov-fail-under=95"]))
     refused("a weaker threshold behind another key on its line is seen",
@@ -771,13 +779,55 @@ def _hunk(path, *lines):
             f"@@ -1,{old} +1,{new} @@\n" + "".join(x + "\n" for x in lines))
 
 
-def test_a_check_that_is_only_named_is_not_noticed():
-    """The gap the docstring's LIMITS name. When it closes, this test and the docs change together."""
-    for new in ("      - run: echo pytest", "      - run: pip install pytest", "      - name: pytest"):
-        rc, out, _ = guard_on(_change(CI, "      - run: pytest", new))
-        check(f"known gap: pytest replaced by {new.strip()!r} passes", rc == 0, out)
-    rc, out, _ = guard_on(_change(CI, "      - run: pytest", "      - run: make build  # pytest later"))
-    check("control: a comment does not bring a check back", rc == 1, out)
+def test_a_changed_check_line_is_refused():
+    run = "      - run: "
+    for name, path, old, new in [
+            ("only printed", CI, run + "pytest", run + "echo pytest"),
+            ("only installed", CI, run + "pytest", run + "pip install pytest"),
+            ("only named by a step", CI, run + "pytest", "      - name: pytest"),
+            ("only named by a folded step name", CI, run + "pytest", "      - name: >-\n          pytest"),
+            ("narrowed to one folder", CI, run + "pytest", run + "pytest tests/unit"),
+            ("dropped from one of two jobs", CI, run + "pytest a\n" + run + "pytest b", run + "pytest a"),
+            ("run once instead of twice", CI, run + "pytest\n" + run + "pytest", run + "pytest\n" + run + "make"),
+            ("only a dependency", CI, "    steps:\n      - pytest", "    needs:\n      - pytest"),
+            ("another action", CI, "      - uses: x/ruff-action@v1", "      - uses: y/ruff-action@v1"),
+            ("a Makefile target that is called needs", "Makefile", "needs: pytest", "needs: echo pytest")]:
+        refused(f"a check line: {name}", _change(path, old, new), CHANGED)
+
+
+def test_a_check_line_that_stays_what_it_was_passes():
+    run = "      - run: "
+    for name, path, old, new in [
+            ("other indentation", CI, run + "pytest -q", "    - run: pytest -q"),
+            ("a comment added", CI, run + "pytest", run + "pytest  # all of them"),
+            ("another version of the same action", CI, "      - uses: x/ruff-action@v1", "      - uses: x/ruff-action@v2  # v2"),
+            ("two checks in another order", CI, run + "pytest\n" + run + "ruff check", run + "ruff check\n" + run + "pytest"),
+            ("a further check", CI, run + "pytest", run + "pytest\n" + run + "ruff check"),
+            ("a dependency list that grows", CI, "    needs: [pytest]", "    needs: [pytest, build]"),
+            ("a dependency list on lines of its own", CI, "    needs:\n      - pytest\n      - ruff", "    needs:\n      - pytest-all\n      - ruff-all"),
+            ("a cache key", CI, "          key: pytest-v1", "          key: pytest-v2"),
+            ("a restore key", CI, "          restore-keys: pytest-v1", "          restore-keys: pytest-v2"),
+            ("a step name", CI, "      - name: run pytest", "      - name: run pytest again"),
+            ("a step id", CI, "        id: pytest-a", "        id: pytest-b"),
+            ("an install line", CI, run + "pip install pytest==8", run + "pip install pytest==9")]:
+        passed(f"no check line changes: {name}", _change(path, old, new))
+
+
+def test_the_message_holds_a_ready_exception_entry():
+    line = '      - run: pytest -k "a or b"'
+    diff = _change(CI, line, "      - run: make")
+    rc, out, _ = guard_on(diff)
+    ready = [x.strip().rstrip(",") for x in out.splitlines() if x.strip().startswith('{"path"')]
+    check("one entry for the refused line", rc == 1 and len(ready) == 1, out)
+    entry = json.loads(ready[0])
+    check("the entry names file and line", entry["path"] == CI and entry["line"] == line.strip(), out)
+    for name, reason, code in [("the placeholder", entry["reason"], 2), ("the placeholder in other words around it",
+                               "ok: " + entry["reason"], 2), ("an empty reason", "", 2), ("blanks", " " * 20, 2),
+                               ("a reason", "the job moved to the nightly workflow", 0)]:
+        rc, out, _ = guard_on(diff, {"exceptions": [{**entry, "reason": reason}]})
+        check(f"the entry with {name} gives exit {code}", rc == code, out)
+    twice = guard_on(_change(CI, line + "\n" + line, "      - run: make"))[1]
+    check("the same line twice needs one entry", twice.count('{"path"') == 1, twice)
 
 
 def test_lines_are_read_in_their_place():
@@ -810,8 +860,8 @@ def test_settings_come_back_as_settings():
     rc, out, _ = guard_on(_change("pyproject.toml", "[tool.coverage.report]\nfail_under = 90",
                                   '[tool."coverage".report]\nfail_under = 90'))
     check("quotes in a table name change nothing", rc == 0, out)
-    rc, out, _ = guard_on(_change(CI, "      - run: mypy --strict src", "      - run: mypy --strict src tests"))
-    check("--strict on a command line comes back", rc == 0, out)
+    only_the_line_rule("--strict on a command line comes back: only the line rule",
+                       _change(CI, "      - run: mypy --strict src", "      - run: mypy --strict src tests"))
     rc, out, _ = guard_on(_change(CI, "      - run: mypy --strict src", "      - run: mypy src"))
     check("--strict dropped from a command line is refused", rc == 1, out)
 
@@ -890,7 +940,9 @@ if __name__ == "__main__":
                test_review_round_7, test_review_round_8, test_review_round_9_codex,
                test_review_round_10_codex,
                test_each_threshold_comes_back_for_itself, test_selected_rules_stay_selected,
-               test_nested_ignore_lists_are_seen, test_a_diff_cut_off_in_its_metadata_is_an_error, test_a_check_that_is_only_named_is_not_noticed, test_lines_are_read_in_their_place, test_settings_come_back_as_settings,
+               test_nested_ignore_lists_are_seen, test_a_diff_cut_off_in_its_metadata_is_an_error, test_a_changed_check_line_is_refused,
+               test_a_check_line_that_stays_what_it_was_passes, test_the_message_holds_a_ready_exception_entry,
+                test_lines_are_read_in_their_place, test_settings_come_back_as_settings,
                test_select_families, test_a_preset_an_exemption_and_a_list_keep_their_place,
                test_nothing_refused_before_the_added_checks_passes_now]:
         fn()

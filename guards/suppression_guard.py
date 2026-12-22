@@ -64,38 +64,44 @@ TWO PARTS. `classify` holds the rules above. `additions` refuses more and never 
   - a rule taken out of `select` or `extend-select` that is no longer selected for that tool in
     that file: by its own code, a shorter one of the same letters (`E` for `E501`; `S` does not
     cover `SIM`), `PL` for pylint's four, or `ALL`;
-  - an entry added to an ignore list nested under another key (codecov's `coverage:` `ignore:`).
+  - an entry added to an ignore list nested under another key (codecov's `coverage:` `ignore:`);
+  - a CI line that names a check tool (the CHECK_COMMAND list) and is removed or changed in any
+    way: it must come back word for word, once for each time it was there. Not compared:
+    indentation, a comment, the version in `uses: action@version`, lines that only install, and
+    in a YAML file the values of `needs`, `key`, `restore-keys`, `name` and `id`.
 
 REFUSED ALTHOUGH HARMLESS. Some honest edits are refused too, and need an exception record for
-the line: a check moved to another file or into a script, a tool replaced by another one, a
-cache key or step id that loses a tool's name, two jobs that trade their thresholds, a one-line
-JSON config that is only reformatted, a removed `extend-select` whose rules `select` still
-covers, a threshold moved to another table or written in another TOML spelling
-(`report.fail_under`), a selected rule that the tool has renamed, a routine exclusion (the rules
-match words such as `exclude` and `skip`), a step added to a job whose name holds such a word,
-and a config file moved to another folder.
+the line: a CI line that names a check tool and changes for a good reason (a new option, a
+matrix entry, a path), a check moved to another file or into a script, a tool replaced by
+another one, a cache key or step id that loses a tool's name, two jobs that trade their
+thresholds, a one-line JSON config that is only reformatted, a removed `extend-select` whose
+rules `select` still covers, a threshold moved to another table or written in another TOML
+spelling (`report.fail_under`), a selected rule that the tool has renamed, a routine exclusion
+(the rules match words such as `exclude` and `skip`), a step added to a job whose name holds
+such a word, and a config file moved to another folder.
 
-LIMITS. A check that is replaced by a line which only names its tool is NOT noticed: `pytest`
-changed to `echo pytest` or to `pip install pytest`, or moved into a step name. The same goes
-for a check dropped from one of two jobs, for one narrowed to fewer files, for an exemption
-(`continue-on-error: true`) moved from one job to another when the hunk shows `jobs:`, and for a
-threshold that comes back only in a printed text or a step name. A weaker threshold added next
-to one that stays is not noticed, nor is a strict mode that is a value (`typeCheckingMode =
-"strict"`) moved to another table, nor a `strict:` whose value is an expression and that is
-dropped from one of two jobs. A table is known only when the hunk shows its header, and a list
-only when it shows the list's key: a rule taken out far below `select` is not seen, nor are
-rules on unchanged lines that end up under another key. With --diff, a binary change to a file
-without a known code extension is not noticed. Changes inside a submodule are read only when git
-is set to show them (`diff.submodule=diff`). A warnings filter that comes back weaker
-(filterwarnings error to default) is not judged, unless the new line itself matches an
-added-line rule. package.json is not checked (its dependency names collide with the config
-words). Aliased imports (`from pytest import skip`) are not followed. Markers are matched as
-text, so one inside a string or docstring of a code file counts. An entry added deep inside a
-long multi-line list is seen only when the list's key is within the diff's context (five lines
-in git mode). A config line with thousands of blanks after a `[` takes minutes to read.
+LIMITS. Check lines are compared as text, one by one. NOT noticed: a check moved unchanged to a
+job that never runs, arguments that change on a line of their own which names no tool, a check
+run by a tool the list does not know, and what a script or a Makefile target called by CI does.
+The same goes for an exemption (`continue-on-error: true`) moved from one job to another when
+the hunk shows `jobs:`, and for a threshold that comes back only in a printed text or a step
+name. A weaker threshold added next to one that stays is not noticed, nor is a strict mode that
+is a value (`typeCheckingMode = "strict"`) moved to another table, nor a `strict:` whose value
+is an expression and that is dropped from one of two jobs. A table is known only when the hunk
+shows its header, and a list only when it shows the list's key: a rule taken out far below
+`select` is not seen, nor are rules on unchanged lines that end up under another key. With
+--diff, a binary change to a file without a known code extension is not noticed. Changes inside
+a submodule are read only when git is set to show them (`diff.submodule=diff`). A warnings
+filter that comes back weaker (filterwarnings error to default) is not judged, unless the new
+line itself matches an added-line rule. package.json is not checked (its dependency names
+collide with the config words). Aliased imports (`from pytest import skip`) are not followed.
+Markers are matched as text, so one inside a string or docstring of a code file counts. An entry
+added deep inside a long multi-line list is seen only when the list's key is within the diff's
+context (five lines in git mode). A config line with thousands of blanks after a `[` takes
+minutes to read.
 
 Output: one line per finding (at most 120 characters of the line, control characters
-escaped), then a verdict line that starts REFUSED or PASSED; a check that could not run
+escaped), a ready exception entry for each refused line, then a verdict line that starts REFUSED or PASSED; a check that could not run
 also prints a REFUSED line, so read the exit code to tell a refusal from an error. Exit codes: 0 passed, 1 refused, 2 could not check (bad
 arguments, which print usage only, git failure, an unreadable or truncated diff, an unreadable file, a malformed
 exception record, any internal error). It fails CLOSED.
@@ -117,6 +123,7 @@ from typing import Iterable, NamedTuple, Optional
 
 EXCEPTIONS_FILE = ".bulletproof/suppression-exceptions.json"
 MIN_REASON = 8
+PLACEHOLDER = "<say here why this is harmless>"  # stands in the entry the guard prints; no reason
 SHOW = 120
 MAX_FILE = 64 * 1024 * 1024
 CONTEXT = 5
@@ -938,15 +945,49 @@ def _weaker_settings(lines: list[Line], unchanged: set[int], table_at: list[Opti
     return out
 
 
+# YAML keys whose values run nothing: a job's dependencies, cache keys, names and ids.
+_RUNS_NOTHING = {"needs", "key", "restore-keys", "name", "id"}
+
+
+def _check_line(text: str) -> str:
+    """A CI line as the check rule compares it: no comment, no list dash, single blanks, `uses: x@REF` without REF."""
+    line = re.sub(r"^- ", "", " ".join(_comment_free(text).split()))
+    return re.sub(r"^(uses: [\w./-]+)@\S+$", r"\1", line)
+
+
+def _changed_checks(lines: list[Line], unchanged: set[int], key_at: list[Optional[str]]) -> set[int]:
+    """The removed CI lines that name a check tool and do not come back word for word, counted one for one. The words
+    are compared, not understood: what the shell would do with a line is not read."""
+    def counts(i: int, kind: str) -> bool:
+        ln = lines[i]
+        if ln.kind != kind or i in unchanged or not _is_ci(ln.path):
+            return False
+        own = KEY_LINE.match(ln.text)
+        return not (ln.path.lower().endswith((".yml", ".yaml"))
+                    and {own.group(1) if own else None, key_at[i]} & _RUNS_NOTHING)
+    added = Counter((ln.section, _check_line(ln.text)) for i, ln in enumerate(lines) if counts(i, "+"))
+    out = set()
+    for i, ln in enumerate(lines):
+        if counts(i, "-") and CHECK_COMMAND.search(_comment_free(ln.text)) and not _install_only(ln.text):
+            line = (ln.section, _check_line(ln.text))
+            if added[line] > 0:
+                added[line] -= 1
+            else:
+                out.add(i)
+    return out
+
+
 def additions(sections: list[Section], lines: list[Line], exceptions_path: str) -> list[Finding]:
     """Loosenings `classify` does not see: a threshold or strictness setting that does not come back for itself in
-    its own table, a rule taken out of `select`, an entry of an ignore list nested under another key."""
+    its own table, a rule taken out of `select`, an entry of an ignore list nested under another key, a changed
+    CI line that names a check tool."""
     key_at, table_at = _nested_keys(lines), _tables(lines)
     keyed = [ln._replace(section=(ln.section, key_at[i], table_at[i] if any(
         rx.search(ln.text) for _, rx, _ in TIGHTEN_REMOVED) else None)) for i, ln in enumerate(lines)]
     unchanged = _pairs_cancel(keyed, lambda ln: ln.section)
     weaker = _weaker_settings(lines, unchanged, table_at)
     lost = _lost_codes(lines, key_at, table_at)
+    changed = _changed_checks(lines, unchanged, key_at)
     out = []
     for i, ln in enumerate(lines):
         stripped = ln.text.strip()
@@ -955,7 +996,8 @@ def additions(sections: list[Section], lines: list[Line], exceptions_path: str) 
         hit = None
         if ln.kind == "-":
             if not sections[ln.section].deleted:  # a deleted file is one finding of `classify`
-                hit = weaker.get(i) or ("removes selected rules" if lost.get(i) else None)
+                hit = weaker.get(i) or ("removes selected rules" if lost.get(i) else None) or (
+                    "changes a line that runs or names a check tool" if i in changed else None)
         elif key_at[i] and LOOSEN_WORDS.search(key_at[i]) and not stripped.startswith(("#", "]", "}")):
             own = KEY_LINE.match(ln.text)
             if not _header(ln.text) and not ENABLING.search(BENIGN.sub("", _comment_free(ln.text))) \
@@ -995,6 +1037,8 @@ def parse_exceptions(raw: str, where: str) -> list[dict[str, str]]:
             raise GuardError(f"{where}: exception {n} names no line (\"line\", the line's text)")
         if not (isinstance(reason, str) and len(reason.strip()) >= MIN_REASON):
             raise GuardError(f"{where}: exception {n} gives no reason (\"reason\", at least {MIN_REASON} characters)")
+        if PLACEHOLDER in reason:
+            raise GuardError(f"{where}: exception {n} still has the placeholder instead of a reason")
         path = p
         while path.startswith("./"):
             path = path[2:]
@@ -1153,6 +1197,9 @@ def run(args: argparse.Namespace) -> int:
         print(f"  NEW exception record entry in this change: {_safe(e['path'])}: {_safe(e['line'][:80])} (reason: "
               f"{_safe(e['reason'][:80])})")
     if refused:
+        print(f"  If a change is harmless, add its entry to the \"exceptions\" list in {EXCEPTIONS_FILE} and write the reason:")
+        for path, line in dict.fromkeys((f.path, f.text) for f in refused):
+            print("    " + json.dumps({"path": path, "line": line, "reason": PLACEHOLDER}) + ",")
         print(f"REFUSED W2-7 suppression guard: {len(refused)} finding(s) in {files} changed file(s). To allow one, "
               f"add an exception record naming the file, the line and the reason to {EXCEPTIONS_FILE}")
         return 1
