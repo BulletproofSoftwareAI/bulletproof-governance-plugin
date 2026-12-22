@@ -67,21 +67,24 @@ TWO PARTS. `classify` holds the rules above. `additions` refuses more and never 
   - an entry added to an ignore list nested under another key (codecov's `coverage:` `ignore:`);
   - a CI line that names a check tool (the CHECK_COMMAND list) and is removed or changed in any
     way: it must come back word for word, once for each time it was there. Not compared:
-    indentation, a comment, the version in `uses: action@version`, lines that only install, and
-    in a YAML file the values of `needs`, `key`, `restore-keys`, `name` and `id`.
+    indentation, a comment, the version in an unquoted `uses: action@version`, plain install
+    lines (`pip install ruff`), and in a YAML file the values of `needs`, `key`, `restore-keys`,
+    `name` and `id`, which normally run nothing.
 
 REFUSED ALTHOUGH HARMLESS. Some honest edits are refused too, and need an exception record for
 the line: a CI line that names a check tool and changes for a good reason (a new option, a
-matrix entry, a path), a check moved to another file or into a script, a tool replaced by
-another one, a cache key or step id that loses a tool's name, two jobs that trade their
-thresholds, a one-line JSON config that is only reformatted, a removed `extend-select` whose
-rules `select` still covers, a threshold moved to another table or written in another TOML
-spelling (`report.fail_under`), a selected rule that the tool has renamed, a routine exclusion
-(the rules match words such as `exclude` and `skip`), a step added to a job whose name holds
-such a word, and a config file moved to another folder.
+matrix entry, a path, an install line with a variable or a second command), a check moved to
+another file or into a script, a tool replaced by another one, a cache key or step id that loses
+a tool's name, two jobs that trade their thresholds, a one-line JSON config that is only
+reformatted, a removed `extend-select` whose rules `select` still covers, a threshold moved to
+another table or written in another TOML spelling (`report.fail_under`), a selected rule that
+the tool has renamed, a routine exclusion (the rules match words such as `exclude` and `skip`),
+a step added to a job whose name holds such a word, and a config file moved to another folder.
 
-LIMITS. Check lines are compared as text, one by one. NOT noticed: a check moved unchanged to a
-job that never runs, arguments that change on a line of their own which names no tool, a check
+LIMITS. Check lines are compared as text, one by one. NOT noticed: a check line that stays word
+for word but no longer runs, because of the lines around it or its new place (`exit 0` above it,
+a new `if:`, a job that never runs), a check that runs through a name (a YAML anchor, a matrix
+entry called `name`), arguments that change on a line of their own which names no tool, a check
 run by a tool the list does not know, and what a script or a Makefile target called by CI does.
 The same goes for an exemption (`continue-on-error: true`) moved from one job to another when
 the hunk shows `jobs:`, and for a threshold that comes back only in a printed text or a step
@@ -100,11 +103,13 @@ added deep inside a long multi-line list is seen only when the list's key is wit
 context (five lines in git mode). A config line with thousands of blanks after a `[` takes
 minutes to read.
 
-Output: one line per finding (at most 120 characters of the line, control characters
-escaped), a ready exception entry for each refused line, then a verdict line that starts REFUSED or PASSED; a check that could not run
-also prints a REFUSED line, so read the exit code to tell a refusal from an error. Exit codes: 0 passed, 1 refused, 2 could not check (bad
-arguments, which print usage only, git failure, an unreadable or truncated diff, an unreadable file, a malformed
-exception record, any internal error). It fails CLOSED.
+Output: one line per finding (at most 120 characters of the line, control characters escaped), a
+ready exception entry for each refused line (with the whole line, however long, since it must
+match), then a verdict line that starts REFUSED or PASSED; a check that could not run also
+prints a REFUSED line, so read the exit code to tell a refusal from an error. Exit codes: 0
+passed, 1 refused, 2 could not check (bad arguments, which print usage only, git failure, an
+unreadable or truncated diff, an unreadable file, a malformed exception record, any internal
+error). It fails CLOSED.
 
 Standard library only; Python 3.9+.
 """
@@ -945,8 +950,11 @@ def _weaker_settings(lines: list[Line], unchanged: set[int], table_at: list[Opti
     return out
 
 
-# YAML keys whose values run nothing: a job's dependencies, cache keys, names and ids.
-_RUNS_NOTHING = {"needs", "key", "restore-keys", "name", "id"}
+# YAML keys whose values normally run nothing: a job's dependencies, cache keys, names and ids. Only the first set
+# also speaks for lines without a key of their own: `run:` under `- name:` is no part of the name.
+_LISTS_NOTHING_RUNS = {"needs", "restore-keys"}
+_RUNS_NOTHING = _LISTS_NOTHING_RUNS | {"key", "name", "id"}
+_YAML_KEY = re.compile(r"""^\s*(?:-\s+)?["']?([\w-]+)["']?\s*:(?:\s|$)""")
 
 
 def _check_line(text: str) -> str:
@@ -962,9 +970,10 @@ def _changed_checks(lines: list[Line], unchanged: set[int], key_at: list[Optiona
         ln = lines[i]
         if ln.kind != kind or i in unchanged or not _is_ci(ln.path):
             return False
-        own = KEY_LINE.match(ln.text)
-        return not (ln.path.lower().endswith((".yml", ".yaml"))
-                    and {own.group(1) if own else None, key_at[i]} & _RUNS_NOTHING)
+        if not ln.path.lower().endswith((".yml", ".yaml")):
+            return True
+        own = _YAML_KEY.match(ln.text)
+        return own.group(1) not in _RUNS_NOTHING if own else key_at[i] not in _LISTS_NOTHING_RUNS
     added = Counter((ln.section, _check_line(ln.text)) for i, ln in enumerate(lines) if counts(i, "+"))
     out = set()
     for i, ln in enumerate(lines):

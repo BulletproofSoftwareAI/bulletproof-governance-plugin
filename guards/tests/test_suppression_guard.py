@@ -789,10 +789,27 @@ def test_a_changed_check_line_is_refused():
             ("narrowed to one folder", CI, run + "pytest", run + "pytest tests/unit"),
             ("dropped from one of two jobs", CI, run + "pytest a\n" + run + "pytest b", run + "pytest a"),
             ("run once instead of twice", CI, run + "pytest\n" + run + "pytest", run + "pytest\n" + run + "make"),
+            ("under a step name", CI, "      - name: Test\n        run: pytest", "      - name: Test\n        run: echo pytest"),
+            ("under a step id", CI, "      - id: t\n        run: pytest", "      - id: t\n        run: pip install pytest"),
+            ("an action under a step name", CI, "      - name: Lint\n        uses: x/ruff-action@v1",
+             "      - name: Lint\n        uses: y/ruff-action@v1"),
+            ("in a block under a step name", CI, "      - name: Test\n        run: |\n          pytest",
+             "      - name: Test\n        run: |\n          echo pytest"),
+            ("a shell variable called name", CI, "        run: |\n          name=x pytest", "        run: |\n          echo pytest"),
+            ("in the value of a shell variable called name", CI, "        run: |\n          name=$(\n            pytest)",
+             "        run: |\n          name=$(\n            echo pytest)"),
+            ("once instead of twice, with a comment", CI, run + "pytest\n" + run + "pytest", run + "pytest  # once"),
+            ("another case", CI, run + "pytest -k A", run + "pytest -k a"),
+            ("an action with more behind it", CI, "      - uses: x/ruff-action@v1", "      - uses: x/ruff-action@v1 y"),
             ("only a dependency", CI, "    steps:\n      - pytest", "    needs:\n      - pytest"),
             ("another action", CI, "      - uses: x/ruff-action@v1", "      - uses: y/ruff-action@v1"),
             ("a Makefile target that is called needs", "Makefile", "needs: pytest", "needs: echo pytest")]:
         refused(f"a check line: {name}", _change(path, old, new), CHANGED)
+    other = ".github/workflows/other.yml"
+    refused("a check line: moved to another file", _change(CI, run + "pytest a", run + "echo pytest")
+            + _change(other, run + "make", run + "pytest a"), CHANGED)
+    refused("a check line under an unchanged step name", _hunk(CI, "       - name: Test", "-        run: pytest",
+                                                              "+        run: echo pytest"), CHANGED)
 
 
 def test_a_check_line_that_stays_what_it_was_passes():
@@ -808,6 +825,8 @@ def test_a_check_line_that_stays_what_it_was_passes():
             ("a cache key", CI, "          key: pytest-v1", "          key: pytest-v2"),
             ("a restore key", CI, "          restore-keys: pytest-v1", "          restore-keys: pytest-v2"),
             ("a step name", CI, "      - name: run pytest", "      - name: run pytest again"),
+            ("a step that gets a name", CI, run + "pytest", "      - name: Tests\n        run: pytest"),
+            ("a step that gets an id", CI, run + "pytest", "      - id: tests\n        run: pytest"),
             ("a step id", CI, "        id: pytest-a", "        id: pytest-b"),
             ("an install line", CI, run + "pip install pytest==8", run + "pip install pytest==9")]:
         passed(f"no check line changes: {name}", _change(path, old, new))
@@ -829,6 +848,11 @@ def test_the_message_holds_a_ready_exception_entry():
     out = guard_on(_change(CI, line, "      - run: make") + _change("Makefile", "\tpytest", "\tmake"))[1]
     block = out[out.index('    {"path"'):out.index("REFUSED W2-7")]
     check("the entries can be pasted into a list as they are", len(json.loads(f"[{block}]")) == 2, out)
+    odd = "      - run: pytest -k " + "x" * 200 + " \u00e9\u2028\x07"
+    out = guard_on(_change(CI, odd, "      - run: make"))[1]
+    entry = next(x for x in out.split("\n") if x.startswith('    {"path"'))
+    check("a long or odd line is printed whole and in ASCII", entry.isascii() and entry.isprintable()
+          and json.loads(entry)["line"] == odd.strip(), out)
     twice = guard_on(_change(CI, line + "\n" + line, "      - run: make"))[1]
     check("the same line twice needs one entry", twice.count('{"path"') == 1, twice)
 

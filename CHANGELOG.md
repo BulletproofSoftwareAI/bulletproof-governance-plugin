@@ -18,8 +18,9 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 - **The suppression guard refuses every change to a CI line that names a check tool.** `pytest` replaced by
   `echo pytest` or `pip install pytest`, a check dropped from one of two jobs, a check narrowed to one folder: the
   line must come back word for word. Honest changes to such a line are refused too and need an exception entry.
-  Not compared are the values of `needs`, `key`, `restore-keys`, `name` and `id`, install lines and the version of
-  an action.
+  Not compared are the values of `needs`, `key`, `restore-keys`, `name` and `id`, plain install lines and the
+  version in an unquoted `uses: action@version`. A line that stays word for word but no longer runs, for example
+  with a new `if:` above it, is still not noticed.
 - **The guard prints the exception entry to add,** with file and line filled in. An entry whose reason is empty or
   still the placeholder is refused.
 
