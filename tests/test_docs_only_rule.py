@@ -70,6 +70,22 @@ def jobs():
     return dict(zip(parts[1::2], parts[2::2]))
 
 
+def skipped_for_docs(all_jobs):
+    """The jobs GitHub skips for documentation alone: by their own `if:`, or because a job they need was skipped and
+    they have no `if:` of their own that says to run all the same."""
+    skipped = {n for n, t in all_jobs.items() if re.search(r"(?m)^    if: .*needs\.changes\.outputs\.code != 'false'", t)}
+    while True:
+        more = set()
+        for name, text in all_jobs.items():
+            needs = re.search(r"(?m)^    needs:((?: .*)?(?:\n      - .*)*)$", text)
+            needed = set(re.findall(r"[\w-]+", re.sub(r"(?m)#.*$|(?<=\n)      - ", " ", needs.group(1)))) if needs else set()
+            if name not in skipped and needed & skipped and not re.search(r"(?m)^    if: .*(cancelled|always)\(\)", text):
+                more.add(name)
+        if not more:
+            return skipped
+        skipped |= more
+
+
 def code_output(files, event="pull_request", gh_exit=0, changed=None):
     """What the job writes to GITHUB_OUTPUT for a pull request that changes `files` (a rename: (new, old))."""
     entries = [{"filename": f} if isinstance(f, str) else {"filename": f[0], "previous_filename": f[1]} for f in files]
@@ -139,7 +155,7 @@ class DocsOnlyRule(unittest.TestCase):
         for test in [Path(__file__).name] + DOCS_READERS:
             if (Path(__file__).parent / test).is_file():
                 with self.subTest(test=test):  # it runs in a job or step that documentation alone does not skip
-                    runs = [s for n, t in all_jobs.items() if n in always or n not in gated
+                    runs = [s for n, t in all_jobs.items() if n not in skipped_for_docs(all_jobs)
                             for s in re.split(r"(?m)^(?=      - )", t)[1:] if f"tests/{test}" in s]
                     self.assertTrue([s for s in runs if s not in skipped], f"nothing always runs tests/{test}")
 

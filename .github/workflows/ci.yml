@@ -77,10 +77,10 @@ jobs:
       # Optional dashboard/HITL API deps (see docs/INSTALL.md) + the test
       # runner, so the API modules import and their tests run in CI.
       - run: pip install --require-hashes -r requirements-dev.txt
-      # The root installers refuse a file whose sha256 differs from their pin, so a stale
-      # pin fails here (scripts/tests/test_host_constants_repin.py checks the same).
       - name: Every memory tool named in a tracked file exists
         run: pytest tests/test_memory_mcp_contract.py
+      # The root installers refuse a file whose sha256 differs from their pin, so a stale
+      # pin fails here (scripts/tests/test_host_constants_repin.py checks the same).
       - run: python3 scripts/repin-installers.py --check
         if: needs.changes.outputs.code != 'false'
       - run: pytest
