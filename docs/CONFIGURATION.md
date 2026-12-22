@@ -334,6 +334,15 @@ refusal does not name the file's switches. This is a guard against the obvious w
 a sandbox: commands that reach the file without naming it are not noticed. The
 administrator's root-owned file (1.) in hardened mode is the real answer.
 
+**Which file names the secret-output guard takes for an env file.** The bare name
+(`.env`, `app.env`, `.env.local`), every name that begins with `.env` (`.envrc`), and a
+name with one of these endings: `rc`, `old`, `bak`, `backup`, `copy`, `orig`, `save`,
+`prod`, `production`, `dev`, `development`, `local`, `stage`, `staging`, `test`,
+`secret`, `secrets`, `live` or a number (`app.env_old`, `app.env2`), or one the shell
+fills in (`app.env_*`). An env file with another ending is shown, for example
+`app.env_mycompany`, and so can be a listed one in another spelling. A name in code such as `self.env_name` is left alone; one that
+looks like a file, such as `self.env_test`, is still rewritten.
+
 The switches apply to the copies the plugin arms. A guard you register yourself in
 `settings.json` (guards/README.md) runs whatever this file says; remove that registration
 to stop it.
