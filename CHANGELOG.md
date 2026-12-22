@@ -6,6 +6,16 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
 ## Unreleased
 
+### Fixed
+- **The suppression guard refuses seven loosenings it let pass.** A check command replaced by
+  one that only names the tool, or dropped from one of two jobs; a coverage or warnings
+  threshold dropped from one of two jobs, or weakened behind another key on its line; a
+  threshold or strictness setting moved to a table where it has no effect; a rule taken out
+  of `select`; an entry in a nested ignore list such as codecov's; and a saved diff that ends
+  inside its metadata, which is now an error (exit 2). Some honest edits are refused with
+  them, for example two check commands merged into one; the guard's docstring lists them, and
+  an exception record for the removed line lets them pass.
+
 ### Changed
 - **Three armed guards decide with bulletproof-core.** `secret_output_guard`,
   `credential_write_guard` and `self_kill_guard` run as the bulletproof-core policies of the

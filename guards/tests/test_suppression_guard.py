@@ -659,6 +659,130 @@ def test_git_modes():
         check("git: bad ref fails closed", rc == 2 and "REFUSED" in out, f"rc={rc} err={err!r}")
 
 
+CI = ".github/workflows/ci.yml"
+
+
+def shown(path, body):
+    """A one-hunk diff from its body lines (" ", "+" or "-" first), so context can be given."""
+    old = sum(1 for b in body if b[0] in " -")
+    new = sum(1 for b in body if b[0] in " +")
+    return f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1,{old} +1,{new} @@\n" + \
+        "".join(b + "\n" for b in body)
+
+
+def test_a_removed_check_comes_back_only_by_running_again():
+    gone = "removes a check command from CI"
+    for name, added in [("echo", '      - run: echo "pytest unavailable"'), ("printf", "      - run: printf pytest"),
+                        ("a comment", "      - run: make build  # pytest later"),
+                        ("a step name", "      - name: pytest"), ("a cache key", "          key: pytest-cache"),
+                        ("--version", "      - run: pytest --version"),
+                        ("--collect-only", "      - run: pytest --collect-only"),
+                        ("an install", "      - run: pip install pytest"),
+                        ("command -v", "      - run: command -v pytest")]:
+        refused(f"pytest replaced by {name} is refused", diff_of(CI, ["      - run: pytest"], [added]), gone)
+    for name, added in [("options", "      - run: pytest -q"), ("python -m", "      - run: python -m pytest"),
+                        ("an echo before it", "      - run: echo start && pytest"),
+                        ("an environment variable", "      - run: CI=1 pytest"),
+                        ("a block line", "          pytest tests"), ("bash -c", "      - run: bash -c 'pytest -q'")]:
+        passed(f"pytest that runs again with {name} passes", diff_of(CI, ["      - run: pytest"], [added]))
+    two = ["      - run: pytest a", "      - run: pytest b"]
+    refused("two jobs run pytest and one is dropped", diff_of(CI, two, ["      - run: pytest a -q"]), gone)
+    passed("control: both come back", diff_of(CI, two, ["      - run: pytest a -q", "      - run: pytest b -q"]))
+    passed("control: both come back on one line", diff_of(CI, two, ["      - run: pytest a -q && pytest b -q"]))
+    passed("a removed echo that names a tool is no removed check",
+           diff_of(CI, ["      - run: echo pytest is next"], ["      - run: echo next"]))
+    passed("an install whose quoted requirement holds a semicolon is no removed check",
+           diff_of(CI, ["      - run: pip install 'pytest; python_version < \"3.13\"'"],
+                   ["      - run: pip install -r dev.txt"]))
+    refused("a quoted semicolon does not hide a check after it",
+            diff_of(CI, ["      - run: pip install 'a; b' && pytest"], ["      - run: pip install 'a; b'"]), gone)
+    refused("a Makefile target called run is not the YAML key",
+            diff_of("Makefile", ["run: pip install pytest"], ["run: pip install"]), gone)
+
+
+def test_each_threshold_comes_back_for_itself():
+    cov = "removes a coverage threshold"
+    two = ["      - run: pytest a --cov-fail-under=90", "      - run: pytest b --cov-fail-under=90"]
+    refused("two jobs have a threshold and one loses it",
+            diff_of(CI, two, ["      - run: pytest a -q --cov-fail-under=90", "      - run: pytest b -q"]), cov)
+    passed("control: both thresholds come back",
+           diff_of(CI, two, ["      - run: pytest a -q --cov-fail-under=90",
+                             "      - run: pytest b -q --cov-fail-under=95"]))
+    refused("a weaker threshold behind another key on its line is seen",
+            diff_of("Makefile", ["\tpytest a --cov-fail-under=90", "\tpytest b --cov-fail-under=90"],
+                    ["\tpytest a --cov-fail-under=90 -q", "\tcat fail_under; pytest b --cov-fail-under=10"]), cov)
+    refused("a further, weaker threshold next to the restored one is refused",
+            diff_of("Makefile", ["\tpytest --cov-fail-under=90"],
+                    ["\tpytest -q --cov-fail-under=90", "\tpytest c --cov-fail-under=10"]), cov)
+    passed("two different thresholds in another order pass",
+           diff_of("Makefile", ["\tpytest a --cov-fail-under=90", "\tpytest b --cov-fail-under=70"],
+                   ["\tpytest b -q --cov-fail-under=70", "\tpytest a -q --cov-fail-under=90"]))
+    passed("a one-line tsconfig that is only reformatted passes",
+           diff_of("tsconfig.json", ['{"strict": true, "noImplicitAny": true}'],
+                   ['{ "strict": true, "noImplicitAny": true }']))
+    refused("a threshold moved to a table where it has no effect is refused",
+            shown("pyproject.toml", [" [tool.coverage.report]", "-fail_under = 90", " [tool.other]",
+                                     "+fail_under = 90"]), cov)
+    refused("a threshold with another value in another table is refused",
+            shown("pyproject.toml", [" [tool.coverage.report]", "-fail_under = 90", " [tool.other]",
+                                     "+fail_under = 95"]), cov)
+    passed("control: a threshold moved inside its table passes",
+           shown("pyproject.toml", [" [tool.coverage.report]", "-fail_under = 90", " show_missing = true",
+                                    "+fail_under = 90"]))
+    refused("a strictness setting moved to another table is refused",
+            shown("pyproject.toml", [" [tool.mypy]", "-strict = true", " [tool.other]", "+strict = true"]),
+            "removes a strictness setting")
+
+
+def test_selected_rules_stay_selected():
+    lost = "removes selected rules"
+    for name, path, old, new in [
+            ("one family dropped", "ruff.toml", 'select = ["E", "F"]', 'select = ["E"]'),
+            ("ALL narrowed", "ruff.toml", 'select = ["ALL"]', 'select = ["E"]'),
+            ("a family narrowed to one rule", "ruff.toml", 'select = ["E"]', 'select = ["E501"]'),
+            ("flake8 style", ".flake8", "select = E,F,W", "select = E,F"),
+            ("extend-select", "ruff.toml", 'extend-select = ["B", "S"]', 'extend-select = ["B"]')]:
+        refused(f"select: {name} is refused", diff_of(path, [old], [new]), lost)
+    refused("select: an item taken out of a multi-line list is refused",
+            shown("ruff.toml", [" select = [", '     "E",', '-    "F",', " ]"]), lost)
+    for name, old, new in [("reordered", ['select = ["E", "F"]'], ['select = ["F", "E"]']),
+                           ("widened to ALL", ['select = ["E", "F"]'], ['select = ["ALL"]']),
+                           ("a rule widened to its family", ['select = ["E501"]'], ['select = ["E"]']),
+                           ("split over lines", ['select = ["E", "F"]'], ["select = [", '    "E",', '    "F",', "]"]),
+                           ("joined from lines", ["select = [", '    "E",', '    "F",', "]"], ['select = ["E", "F"]'])]:
+        passed(f"select: {name} passes", diff_of("ruff.toml", old, new))
+    passed("select: moved from [tool.ruff] to [tool.ruff.lint] passes",
+           shown("pyproject.toml", [" [tool.ruff]", '-select = ["E"]', "+[tool.ruff.lint]", '+select = ["E"]']))
+
+
+def test_nested_ignore_lists_are_seen():
+    d = [" coverage:", "   ignore:", "     - src/a", "+    - src/b"]
+    refused("an entry in codecov's nested ignore list is refused", shown("codecov.yml", d), "adds an entry to `ignore`")
+    refused("an entry in a workflow's nested paths-ignore is refused",
+            shown(CI, [" on:", "   push:", "     paths-ignore:", "       - docs/**", "+      - src/**"]),
+            "adds an entry to `paths-ignore`")
+    passed("control: an entry in a nested list of another kind passes",
+           shown("codecov.yml", [" coverage:", "   ignore:", "     - src/a", "   notify:", "     - x", "+    - y"]))
+    passed("control: a list item back at the outer level passes",
+           shown(CI, [" jobs:", "   steps:", "     - run: make", "       disable_x:", "         a: b", "+    - run: make b"]))
+
+
+def test_a_diff_cut_off_in_its_metadata_is_an_error():
+    head = "diff --git a/x.py b/y.py\n"
+    same = "diff --git a/x.py b/x.py\n"
+    for name, text in [("new file mode", same + "new file mode 100644\n"),
+                       ("deleted file mode", same + "deleted file mode 100644\n"),
+                       ("old mode", same + "old mode 100644\n"),
+                       ("rename from", head + "similarity index 100%\nrename from x.py\n"),
+                       ("copy from", head + "similarity index 100%\ncopy from x.py\n"),
+                       ("rename to, content changed", head + "similarity index 90%\nrename from x.py\nrename to y.py\n")]:
+        rc, out, err = guard_on(text)
+        check(f"a diff cut off after `{name}` fails closed", rc == 2 and "truncated" in err, f"rc={rc} err={err!r}")
+    passed("control: a pure rename passes", head + "similarity index 100%\nrename from x.py\nrename to y.py\n")
+    passed("control: a mode change passes", same + "old mode 100644\nnew mode 100755\n")
+    passed("control: an empty new file passes", same + "new file mode 100644\nindex 0000000..e69de29\n")
+
+
 if __name__ == "__main__":
     for fn in [test_plan_done_check, test_markers, test_skips, test_config, test_negative_controls,
                test_exception_record_errors, test_git_modes, test_review_round_1, test_review_round_1_agy,
@@ -668,7 +792,9 @@ if __name__ == "__main__":
                test_review_round_5, test_review_round_5_codex,
                test_review_round_6_codex, test_install_exemption_is_anchored,
                test_review_round_7, test_review_round_8, test_review_round_9_codex,
-               test_review_round_10_codex]:
+               test_review_round_10_codex, test_a_removed_check_comes_back_only_by_running_again,
+               test_each_threshold_comes_back_for_itself, test_selected_rules_stay_selected,
+               test_nested_ignore_lists_are_seen, test_a_diff_cut_off_in_its_metadata_is_an_error]:
         fn()
     print(f"\n{COUNT[0] - len(FAILURES)}/{COUNT[0]} passed")
     sys.exit(1 if FAILURES else 0)
