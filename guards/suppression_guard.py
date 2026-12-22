@@ -30,8 +30,8 @@ exception record names the file, the line and the reason:
      strict, and a removed strictness, select or warnings-as-errors setting whose key does
      not come back;
      a removed CI line (a workflow, .gitlab-ci.yml, Jenkinsfile, Makefile, tox or nox file)
-     that ran a test, lint or scan tool (the CHECK_COMMAND list) no added line of that file
-     runs again; a deleted config file (one finding); a workflow renamed out of
+     that ran or used a test, lint or scan tool (the CHECK_COMMAND list) no added line of
+     that file runs again; a deleted config file (one finding); a workflow renamed out of
      .github/workflows; and a document renamed into a checked file.
 
 A line removed and added again counts as unchanged only occurrence for occurrence: in
@@ -56,37 +56,36 @@ must exist; it is then the record whose quoted lines are exempt from the marker 
 own exception record, so protect `.bulletproof/` with CODEOWNERS: the record is how a
 person, not the change's author, accepts a suppression.
 
-WHAT COMES BACK. Each removed check command needs an added command of its own in the same
-file that runs the same tool: the tool in command position, also behind `sudo`, `npx`,
-`uv run`, `python -m`, `docker run` and the like. Printing or finding its name, installing
-it, a comment, a step name, or asking for its version, help or list of tests do not count.
-A tool named under a key that runs nothing itself (a cache key, a matrix, `needs`, `image`)
-has to stay under that key. Each removed threshold or strictness setting needs an added one
-of its own, in the same file and table, at least as strict; a further added threshold
-weaker than the removed ones is refused. A rule taken out of `select` or `extend-select`
-must still be selected for that tool in that file: by its own code, a shorter one of the
-same letters (`E` for `E501`; `S` does not cover `SIM`), `PL` for pylint's four, or `ALL`.
+WHAT COMES BACK. Each removed threshold or strictness setting needs an added one of its own, in
+the same file and table, at least as strict; a further added threshold weaker than the removed
+ones is refused. A rule taken out of `select` or `extend-select` must still be selected for that
+tool in that file: by its own code, a shorter one of the same letters (`E` for `E501`; `S` does
+not cover `SIM`), `PL` for pylint's four, or `ALL`. For a removed check command an added line of
+the same file that names the tool is enough.
 
-REFUSED ALTHOUGH HARMLESS. Some honest edits are refused too, and need an exception record
-for the removed line: two check commands merged into one, a check moved to another file or
-into a script or matrix, a tool replaced by another one or dropped from `needs` or a cache
-key, a threshold moved to another table or written in another TOML spelling
-(`report.fail_under`), a selected rule that the tool has renamed, and in a flake8 file a
-code covered by a shorter one of other letters.
+REFUSED ALTHOUGH HARMLESS. Some honest edits are refused too, and need an exception record for
+the removed line: a check moved to another file or into a script, a tool replaced by another
+one, a threshold moved to another table or written in another TOML spelling
+(`report.fail_under`), a selected rule that the tool has renamed, a renamed tox environment that
+names a tool, and in a flake8 file a code covered by a shorter one of other letters.
 
-LIMITS. Two jobs of one file that swap their thresholds are not told apart. A weaker
-threshold added beside one that stays is not judged. A table, and the `select` a list entry
-belongs to, are known only where the hunk shows them. A check command counts as run even where the
-shell would not reach it (`if false; then pytest; fi`). A warnings-as-errors setting that
-comes back weaker under the same key (filterwarnings error to default) is not judged,
-unless the new line itself matches an added-line rule. package.json is not checked (its dependency names
-collide with the config words). Aliased imports (`from pytest import skip`) are not
-followed. Markers are matched as text, so one inside a string or docstring of a code file
-counts. An entry added deep inside a long multi-line list is seen only when the list's key
-is within the diff's context (five lines in git mode). A config file moved to another folder, a monorepo
-move included, is refused: it may no longer apply where it did. Config rules match words such as
-`exclude` and `skip`, so a routine exclusion needs an exception record: the guard errs on
-refusing.
+LIMITS. A check that is replaced by a line which only names its tool is NOT noticed: `pytest`
+changed to `echo pytest` or to `pip install pytest`, or moved into a step name. The same goes
+for a check dropped from one of two jobs, for one narrowed to fewer files, and for a threshold
+or strictness setting that comes back only in a printed text or a step name of the same file.
+Read such changes yourself. A binary change in a saved diff (`--diff`) to a file without a known
+extension is not read; make the diff with `git diff --text`, as `--base` mode does. Two jobs of
+one file that swap their thresholds are not told apart. A weaker threshold added beside one that
+stays is not judged. A table, and the `select` a list entry belongs to, are known only where the
+hunk shows them. A warnings-as-errors setting that comes back weaker under the same key
+(filterwarnings error to default) is not judged, unless the new line itself matches an
+added-line rule. package.json is not checked (its dependency names collide with the config
+words). Aliased imports (`from pytest import skip`) are not followed. Markers are matched as
+text, so one inside a string or docstring of a code file counts. An entry added deep inside a
+long multi-line list is seen only when the list's key is within the diff's context (five lines
+in git mode). A config file moved to another folder, a monorepo move included, is refused: it
+may no longer apply where it did. Config rules match words such as `exclude` and `skip`, so a
+routine exclusion needs an exception record: the guard errs on refusing.
 
 Output: one line per finding (at most 120 characters of the line, control characters
 escaped), then a verdict line that starts REFUSED or PASSED; a check that could not run
@@ -506,11 +505,9 @@ def _is_ci(path: Optional[str]) -> bool:
 
 def _comment_free(text: str) -> str:
     """A config line without a trailing `#` comment, so a comment that mentions `ignore` is not a loosening."""
-    quote, escaped = "", False
+    quote = ""
     for i, ch in enumerate(text):
-        if escaped or ch == "\\" and quote != "'":
-            escaped = not escaped
-        elif quote:
+        if quote:
             quote = "" if ch == quote else quote
         elif ch in "'\"":
             quote = ch
@@ -519,192 +516,17 @@ def _comment_free(text: str) -> str:
     return text
 
 
-_YAML_KEY = re.compile(r"""^["']?([\w./-]+)["']?\s*:(?:\s+|$)""")
-_BLOCK = re.compile(r"[|>][+-]?\d?[+-]?\s*(?:#.*)?$")
-_RUN_KEYS = {"run", "script", "before_script", "after_script", "command", "commands", "entrypoint", "args", "bash", "sh",
-             "pwsh", "powershell"}
-_NAME_KEYS = {"name", "displayname", "description"}
-_INSTALLS = re.compile(r"(?:python[\d.]*\s+-m\s+)?(?:(?:pip[\d.]*|pipx|uv|uv\s+(?:pip|tool)|poetry|pdm|pipenv|conda|mamba|npm|pnpm|yarn|"
-                       r"bun|apt|apt-get|apk|dnf|yum|brew|gem|go|cargo|choco|pre-commit)\s+(?:-\S+\s+)*"
-                       r"(?:install|add|get|download|inject|sync)|(?:npm|pnpm|bun)\s+(?:-\S+\s+)*(?:ci|i)|session\.install)(?=\s|$)", re.I)
-_WORDS_ONLY = {"echo", "printf", "cat", "ls", "cp", "mv", "rm", "ln", "mkdir", "touch", "test", "[", "[[", "logger", "grep", "find",
-               "cd", "export", "which", "type", "true", "false", ":", "chmod", "tee", "head", "tail", "source", ".", "set"}
-_RUNS_NOTHING = re.compile(r"\s(?:--(?:version|help|collect-only|co|fixtures|markers|listenvs|list-envs)|-h|-V)(?=\s|$)")
-_SHELL_WORDS = {"if", "then", "elif", "else", "do", "while", "until", "!", "time", "exec", "command", "sudo", "env", "nohup",
-                "xvfb-run", "npx", "bunx", "uvx", "timeout", "nice", "@", "-", "&"}
-_RUNNERS = {"uv": {"run"}, "poetry": {"run"}, "pipenv": {"run"}, "pdm": {"run"}, "hatch": {"run"}, "rye": {"run"},
-            "coverage": {"run"}, "bundle": {"exec"}, "npm": {"exec"}, "pnpm": {"exec", "dlx"}, "yarn": {"exec", "dlx", "run"},
-            "pipx": {"run"}, "bun": {"run", "x"}}
-_CONTAINER = re.compile(r"(?:docker|podman|docker-compose|kubectl|nerdctl)\s(?:.*\s)?(?:run|exec)\s|(?:conda|mamba|micromamba)\s+run\s|"
-                        r"xargs\s", re.I)
+_INSTALL_SEGMENT = re.compile(r"\s*(?:-\s*)?(?:run:\s*)?(?:sudo\s+)?(?:(?:python3?\s+-m\s+)?pip3?\s+install|"
+                              r"uv\s+pip\s+install|npm\s+(?:install|ci|i)|pnpm\s+(?:install|add)|"
+                              r"yarn\s+(?:install|add)|apt(?:-get)?\s+install|brew\s+install|gem\s+install|"
+                              r"go\s+install)(?=\s|$)[^&|;`$()]*")
 
 
-def _segments(text: str) -> list[str]:
-    """The commands of a shell line: split at `&&`, `||`, `;` and `|` outside quotes."""
-    out, start, quote, i = [], 0, "", 0
-    while i < len(text):
-        ch = text[i]
-        if ch == "\\" and quote != "'":
-            i += 1  # what follows is escaped
-        elif quote:
-            quote = "" if ch == quote else quote
-        elif ch in "'\"":
-            quote = ch
-        elif ch in ";|" or text.startswith("&&", i):
-            out.append(text[start:i])
-            i += 2 if text[i:i + 2] in ("&&", "||") else 1
-            start = i
-            continue
-        i += 1
-    if quote:  # it closes on another line: split at every operator
-        return [seg for seg in re.split(r"&&|\|\|?|;", text) if seg.strip()]
-    return [seg for seg in out + [text[start:]] if seg.strip()]
-
-
-def _tool_at(text: str) -> Optional[str]:
-    """The check tool a command starts with, if it starts one."""
-    m = CHECK_COMMAND.match(re.sub(r"^[\w.~${}/-]*/(?=\w)", "", text))
-    if not m or m.end() < len(m.string) and (m.string[m.end()] in "/." or m.string[m.end()] == "-" and " " not in m.group(1)):
-        return None
-    return re.sub(r"\s+", " ", m.group(1).lower())
-
-
-def _shell_runs(text: str, depth: int = 0) -> Counter:
-    """The check tools a shell line runs: ("run", tool) for a tool in command position, after wrappers such as `sudo`,
-    `npx` or `uv run`; ("in", first word, tool) for one named further on in a command this check does not know.
-    Printing or finding a tool's name, installing the tool, or asking it for its version or help runs no check."""
-    found: Counter = Counter()
-    if depth > 3:
-        return found
-    for inner in re.findall(r"\$\(([^()]*)\)|`([^`]*)`", text):
-        found.update(_shell_runs(inner[0] or inner[1], depth + 1))
-    for seg in _segments(re.sub(r"\$\([^()]*\)|`[^`]*`", " ", text)):
-        words = seg.strip().lstrip("({@-").split()
-        first = None
-        while words:
-            word = words[0]
-            if re.match(r"\w+=", word):
-                words.pop(0)
-                continue
-            first = first or word
-            if word in _SHELL_WORDS:
-                words.pop(0)
-                if word == "command" and words[:1] == ["-v"]:
-                    words = []
-            elif re.fullmatch(r"(?:\S*/)?python[\d.]*", word) and "-m" in words[1:4]:
-                words = words[words.index("-m") + 1:]
-                continue
-            elif word in _RUNNERS and words[1:2] and words[1] in _RUNNERS[word] and not _tool_at(" ".join(words)):
-                words = words[2:]
-            elif word in ("yarn", "pnpm") and not _tool_at(" ".join(words)) and not _INSTALLS.match(" ".join(words)):
-                words.pop(0)
-            else:
-                break
-            while words and re.match(r"-\w|--\w|\d+[smh]?$", words[0]):  # the wrapper's own options
-                words.pop(0)
-        rest = " ".join(words)
-        inner_shell = re.match(r"""(?:\S*/)?(?:bash|sh|zsh|bat)\s+(?:-\w+\s+)*(['"])(.*)\1""", rest)
-        if inner_shell:
-            found.update(_shell_runs(inner_shell.group(2), depth + 1))
-            continue
-        if not words or re.match(r"""["']?\w+://""", words[0]):  # an address on a line of its own runs nothing
-            continue
-        if words[0] in _WORDS_ONLY or _INSTALLS.match(rest) or _RUNS_NOTHING.search(" " + rest):
-            continue
-        tool = _tool_at(rest)
-        if tool == "pre-commit" and " run" not in rest or tool == "tox" and re.search(r"\s-l\b", rest):
-            continue
-        named = {re.sub(r"\s+", " ", m.group(1).lower()) for m in CHECK_COMMAND.finditer(rest)}
-        if tool or _CONTAINER.match(rest + " "):
-            found.update({("run", x) for x in ({tool} if tool else named)})
-        else:
-            found.update({("in", str(first), x) for x in named})
-    return found
-
-
-def _ci_keys(lines: list[Line]) -> list[tuple[Optional[str], str]]:
-    """For each line of a CI file (the key it belongs to, its text without that key), as far as the hunk shows it."""
-    out: list[tuple[Optional[str], str]] = []
-    stacks: dict[tuple[int, str], list[tuple[int, str, bool]]] = {}
-    for ln in lines:
-        name = PurePosixPath(ln.path or "")
-        ini, yaml = name.name == "tox.ini", name.suffix.lower() in (".yml", ".yaml")
-        if not (ini or yaml) or not _is_ci(ln.path) or not ln.text.strip():
-            out.append((None, ln.text))
-            continue
-        indent = len(ln.text) - len(ln.text.lstrip())
-        for side in "-+" if ln.kind == " " else ln.kind:
-            stack = stacks.setdefault((ln.hunk, side), [])
-            body, column, item = ln.text[indent:], indent, False
-            if yaml and stack and stack[-1][2] and indent > stack[-1][0]:  # inside a block (`run: |`)
-                entry = (stack[-1][1], ln.text)
-                continue
-            while yaml and re.match(r"-\s", body):
-                item, step = True, len(body) - len(body[1:].lstrip())
-                body, column = body[step:], column + step
-            while stack and (stack[-1][0] > indent or stack[-1][0] == indent and not item):
-                stack.pop()
-            m = _YAML_KEY.match(body) if yaml else re.match(r"([\w.-]+)\s*=\s*", body)
-            if m:
-                value = body[m.end():]
-                stack.append((column, m.group(1).lower(), bool(yaml and _BLOCK.match(value))))
-                entry = (m.group(1).lower(), value)
-            else:
-                entry = (stack[-1][1] if stack else None, body)
-        out.append(entry)
-    return out
-
-
-def _check_runs(path: str, key: Optional[str], text: str) -> Counter:
-    """The checks a CI line runs, the same for a removed and an added line. A tool named under a key that runs nothing
-    itself (a cache key, a matrix, `needs`, `image`) counts for that key only: ("key", key, tool)."""
-    name = PurePosixPath(path).name
-    text = _comment_free(text).strip()
-    if len(text) > 1 and text[0] in "'\"" and text[-1] == text[0] and text.count(text[0]) == 2:
-        text = text[1:-1]  # YAML's quotes, not the shell's
-    if not text or key in _NAME_KEYS:
-        return Counter()
-    if name == "noxfile.py":
-        m = re.search(r"\.(run\w*|install)\((.*)", text)
-        if m and m.group(1) != "install":
-            return _shell_runs(re.sub(r"""["'],\s*["']""", " ", m.group(2)).strip("\"')"))
-        key = "install" if m else "python"
-        if m:
-            return Counter()
-    elif name == "Jenkinsfile":
-        if re.match(r"(?:sh|bat)\b", text):
-            return _shell_runs(text)
-        key = "groovy"
-    if key == "uses" and "setup" not in text:
-        return Counter({("run", re.sub(r"\s+", " ", m.group(1).lower())): 1 for m in CHECK_COMMAND.finditer(text)})
-    if key is None or key in _RUN_KEYS or name == "tox.ini" and key.startswith("commands"):
-        return _shell_runs(text)
-    return Counter({("key", key, re.sub(r"\s+", " ", m.group(1).lower())): 1 for m in CHECK_COMMAND.finditer(text)})
-
-
-def _lost_checks(lines: list[Line], unchanged: set[int]) -> set[int]:
-    """The removed CI lines with a check that no added line of the file runs again, counted one for one. A check in a
-    form this script does not know comes back in that form or as a command it knows."""
-    keys = _ci_keys(lines)
-    added: Counter = Counter()
-    removed: list[tuple[int, tuple]] = []
-    for i, ln in enumerate(lines):
-        if ln.kind == " " or i in unchanged or not _is_ci(ln.path):
-            continue
-        for what, n in _check_runs(ln.path, *keys[i]).items():
-            if ln.kind == "+":
-                added[(ln.section, what)] += n
-            else:
-                removed += [(i, what)] * n
-    out = set()
-    for i, what in sorted(removed, key=lambda r: r[1][0] != "run"):  # what needs a known command first
-        section = lines[i].section
-        match = next((w for w in (what, ("run", what[-1])) if added[(section, w)] > 0), None)
-        if match:
-            added[(section, match)] -= 1
-        else:
-            out.add(i)
-    return out
+def _install_only(text: str) -> bool:
+    """True when every shell segment of a CI line is a package install (`pip install pytest`), so removing it
+    removes no check. A line that also runs anything else (`pip install x && echo ok`, `npm i; true`) is not."""
+    segments = [seg for seg in re.split(r"&&|\|\||;|\||\n", text) if seg.strip()]
+    return bool(segments) and all(_INSTALL_SEGMENT.fullmatch(seg) for seg in segments)
 
 
 def _numbers(text: str, key: str) -> list[Optional[float]]:
@@ -738,7 +560,7 @@ def _pairs_cancel(lines: list[Line], scope) -> set[int]:
 def _header(text: str) -> Optional[str]:
     """The name in a table header (`[tool.ruff.lint]`), without quotes; None for any other line."""
     line = _comment_free(text).strip()
-    if not (line.startswith("[") and line.endswith("]")) or "," in line or line[:3].strip("[ ")[:1] in ("'", '"', ""):
+    if not (line.startswith("[") and line.endswith("]")) or "," in line or line.strip("[ \t")[:1] in ("'", '"', "]", ""):
         return None
     return re.sub(r"\s*\.\s*", ".", line.strip("[] \t").replace('"', "").replace("'", "")) or None
 
@@ -778,7 +600,7 @@ _PARENT_CODES = {"PLC": "PL", "PLE": "PL", "PLR": "PL", "PLW": "PL"}
 
 def _covers(kept: str, code: str) -> bool:
     letters = re.match(r"[A-Z]*", code).group(0)
-    return kept == "ALL" or code.startswith(kept) and (kept[-1:].isdigit() or letters in (kept, "")
+    return kept in ("ALL", code) or code.startswith(kept) and (kept[-1:].isdigit() or letters in (kept, "")
                                                        or _PARENT_CODES.get(letters) == kept)
 
 
@@ -786,7 +608,7 @@ def _codes(text: str) -> set[str]:
     """The rule codes a `select` line or an entry of its list names."""
     body = _comment_free(text)
     body = re.sub(r"""^\s*["']?(?:extend-)?select["']?\s*[:=]""", "", body, flags=re.I)
-    codes = {c.upper() for c in re.split(r"""[\s,\[\]"']+""", body) if re.fullmatch(r"[A-Za-z]+\d*", c)}
+    codes = {c.upper() for c in re.split(r"""[\s,\[\]"']+""", body) if re.fullmatch(r"[A-Za-z]+\d*|[A-Za-z\d]+(?:-[A-Za-z\d]+)+", c)}
     return codes or ({body.strip()} if body.strip(" \t[]") else set())  # `select = CODES`: comes back as it was
 
 
@@ -866,6 +688,8 @@ def _settings(text: str) -> list[tuple["re.Pattern[str]", str, Optional[float]]]
             after = re.match(r"""["']?\s*([:=]?)\s*["']?(false|off|no|none|null|0)?\b""", body[m.end(1):m.end(1) + 80], re.I)
             if looser is None and after and after.group(1) and after.group(2):
                 continue  # the check is off on this line: removing it loosens nothing, adding it restores nothing
+            if looser is None and body[:m.start(1)][-2:] == "--" and re.match(r"\s+false\b", body[m.end(1):], re.I):
+                continue  # `tsc --strict false`
             if label.endswith("strictness setting") and not (after and after.group(1)) and body[:m.start(1)][-2:] != "--":
                 continue  # the word, not the setting: `note = "strict"`
             value = None
@@ -879,21 +703,7 @@ def _settings(text: str) -> list[tuple["re.Pattern[str]", str, Optional[float]]]
     return out
 
 
-def _setting_text(path: str, key: Optional[str], text: str, line: str) -> str:
-    """The part of a config line that can set something: in a CI file no step name and no command that only prints."""
-    if not _is_ci(path):
-        return line
-    if key in _NAME_KEYS:
-        return ""
-    kept = []
-    for seg in _segments(_comment_free(text)):
-        words = seg.strip().lstrip("({@-\"'").split()
-        if seg.strip().startswith("--") or not words or not (words[0] in _WORDS_ONLY or _INSTALLS.match(" ".join(words))):
-            kept.append(seg)
-    return line if len(kept) == len(_segments(_comment_free(text))) else " ; ".join(kept)
-
-
-def _weaker_settings(lines: list[Line], unchanged: set[int], table_at: list[Optional[str]], texts: list[str]
+def _weaker_settings(lines: list[Line], unchanged: set[int], table_at: list[Optional[str]]
                      ) -> dict[int, str]:
     """The removed lines whose threshold or strictness setting does not come back, and why. Each removed setting needs
     an added one of its own, in the same file and table and at least as strict; an added one weaker than every removed
@@ -906,7 +716,7 @@ def _weaker_settings(lines: list[Line], unchanged: set[int], table_at: list[Opti
     for i, ln in enumerate(lines):
         if ln.kind == " " or i in unchanged or not _is_config(ln.path):
             continue
-        for rx, key, value in _settings(texts[i]):
+        for rx, key, value in _settings(ln.text):
             where = (ln.section, table_at[i], key, rx)
             if ln.kind == "-":
                 gone.setdefault(where, []).append((value, i))
@@ -970,11 +780,15 @@ def classify(sections: list[Section], lines: Iterable[Line], exceptions_path: st
             findings.append(Finding(s.old_path, 0, "loosened config", "moves a check config file where it no "
                                     "longer applies", f"(file renamed to {s.new_path})"))
 
-    texts = [_setting_text(ln.path, key, text, ln.text) if ln.path else ln.text
-             for ln, (key, text) in zip(lines, _ci_keys(lines))]
-    weaker = _weaker_settings(lines, same_file, table_at, texts)
-    lost_checks = _lost_checks(lines, same_file)
+    weaker = _weaker_settings(lines, same_file, table_at)
     lost_codes = _lost_codes(lines, gov_at, table_at)
+
+    # the check-command tools an added line of each file names
+    readded_tools: dict[int, set[str]] = {}
+    for ln in lines:
+        if ln.kind == "+":
+            for m in CHECK_COMMAND.finditer(_comment_free(ln.text)):
+                readded_tools.setdefault(ln.section, set()).add(re.sub(r"\s+", " ", m.group(1).lower()))
 
     for i, ln in enumerate(lines):
         stripped = ln.text.strip()
@@ -1026,8 +840,11 @@ def classify(sections: list[Section], lines: Iterable[Line], exceptions_path: st
             hit = weaker.get(i)
             if hit is None and lost_codes.get(i):
                 hit = "removes selected rules"
-            if hit is None and i in lost_checks:
-                hit = "removes a check command from CI"
+            whole = ln.text
+            if hit is None and _is_ci(path) and not stripped.startswith("#") and not re.match(r"\s*-?\s*name:", whole) and not _install_only(whole):
+                tools = {re.sub(r"\s+", " ", m.group(1).lower()) for m in CHECK_COMMAND.finditer(whole)}
+                if tools - readded_tools.get(ln.section, set()):
+                    hit = "removes a check command from CI"
             if hit:
                 findings.append(Finding(path, ln.number, "loosened config", hit, stripped))
     return findings

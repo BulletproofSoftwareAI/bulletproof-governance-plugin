@@ -7,16 +7,15 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 ## Unreleased
 
 ### Fixed
-- **The suppression guard refuses seven loosenings it let pass.** A check command replaced by
-  one that only names, prints, finds or installs the tool, or dropped from one of two jobs; a coverage or warnings
-  threshold dropped from one of two jobs, or weakened behind another key on its line; a
-  threshold or strictness setting moved to a table where it has no effect; a rule taken out
-  of `select`; an entry in a nested ignore list such as codecov's; and a saved diff that ends
-  inside its metadata, which is now an error (exit 2). Some honest edits are refused with
-  them: two check commands merged into one, a check moved to another file or into a script or
-  matrix, a tool replaced by another one, a threshold moved to another table, a selected rule
-  the tool has renamed. The guard's docstring lists them all, and an exception record for the
-  removed line lets them pass.
+- **The suppression guard refuses loosenings it let pass.** A coverage or warnings threshold dropped
+  from one of two jobs, or weakened behind another key on its line; a threshold or strictness setting
+  moved to a table where it has no effect; a rule taken out of `select`; an entry in a nested ignore
+  list such as codecov's; and a saved diff that ends inside its metadata, which is now an error (exit 2).
+  Some honest edits are refused with them, for example a threshold moved to another table or a selected
+  rule the tool has renamed. The guard's docstring lists them, and an exception record for the removed
+  line lets them pass.
+- **Still open: a check command that is only named.** `pytest` replaced by `echo pytest` or
+  `pip install pytest` is not noticed, as before. The guard's docstring and `guards/README.md` now say so.
 
 ### Changed
 - **Three armed guards decide with bulletproof-core.** `secret_output_guard`,
