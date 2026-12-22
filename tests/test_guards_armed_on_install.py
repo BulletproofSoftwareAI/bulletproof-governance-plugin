@@ -385,6 +385,52 @@ def test_ordinary_tool_calls_pass_every_armed_hook(plugin):
     assert len(rewrites) <= 2, rewrites
 
 
+# Everyday calls around the settings folder and the home folder. Each kind once stopped a check that read
+# commands too coarsely: redirects at the end, brace lists, patterns, reads with sed and awk, unknown variables,
+# subshells, MCP tools. F is the settings folder, H the home folder; the second item is the working directory.
+_AROUND_SETTINGS = [
+    # redirects at the end
+    ("mv ~/Downloads/a.pdf ~/ 2>/dev/null", None), ("mv notes.md ~/.claude/ 2>/dev/null", None), ("mv a.pdf ~/ 2>/dev/null || true", None),
+    ("ls F 2>/dev/null", None), ("cat F/policy.yaml 2>&1 | head -5", None), ("cp policy.yaml F/ 2>/dev/null", None),
+    ("cp policy.yaml F/ >/dev/null 2>&1", None), ("find F -name '*.json' 2>/dev/null | wc -l", None),
+    # brace lists
+    ("cp -R x/{skills,agents} ~/.claude/", None), ("cp dotfiles/.{zshrc,vimrc} ~/", None), ("ls ~/.claude/{skills,agents}", None),
+    ("wc -l F/{a,b}.json", None), ("mkdir -p ~/project/{src,tests}", None),
+    # patterns, and reads with sed and awk
+    ("sed -n '1,5p' F/*", None), ("sed -n '1,5p' F/*.json", None), ("cd F && sed -n '$p' audit.log", None),
+    ("awk 'NR < 5' F/*.log", None), ("awk -F: '{print $1}' F/policy.yaml 2>/dev/null", None), ("ls -la F/*", None), ("head -3 F/*.md", None),
+    ("chmod 600 F/*", None), ("chmod 600 F/*.json", None), ("cp F/*.json /tmp/backup/", None),
+    # single files and other folders
+    ("ln -s ~/dotfiles/claude/skills ~/.claude/", None), ("rsync -a policy.yaml F/", None), ("cp -a other.json F/", None),
+    ("cp -r skills/ ~/.claude/", None), ("rsync -a --exclude .claude plain/ ~/", None), ("cp -R F /tmp/backup", None),
+    # variables and subshells
+    ('mv "$f" "$OUT/$year/$name"', "H"), ('rm "$dir/$f"', "H/.claude"), ('mv "$f" "$dir/$f"', "H/.claude"), ("(cd ~ && ls); tar xf a.tar", None),
+    # MCP tools and Claude Code's own reading tools
+    ("mcp__fs__copy_directory", {"source": "H/.claude/governance", "destination": "/tmp/backup"}),
+    ("mcp__lsp__rename_symbol", {"workspace": "H", "symbol": "a"}), ("mcp__cloud__delete_item", {"root": "/", "path": "/a/b"}),
+    ("mcp__fs__list_directory", {"path": "H/.claude/governance"}), ("mcp__fs__search_files", {"path": "H/.claude", "pattern": "*.json"}),
+    ("Grep", {"pattern": "deny", "path": "H/.claude/governance"}), ("Glob", {"pattern": "**/*.json", "path": "H/.claude/governance"}),
+]
+
+
+@pytest.mark.parametrize("call,where", _AROUND_SETTINGS, ids=[c for c, _ in _AROUND_SETTINGS])
+def test_everyday_calls_around_the_settings_pass_every_armed_hook(plugin, call, where):
+    root, home, work = plugin
+    here = lambda s: re.sub(r"\bH(?=/|$)", str(home), s)
+    if isinstance(where, dict):
+        payload = _payload(call, {k: here(v) for k, v in where.items()}, work)
+    else:
+        payload = _payload("Bash", {"command": re.sub(r"(?<= )F(?=[/ ]|$)", "~/.claude/governance", call)}, here(where) if where else work)
+    ran = 0
+    for event, matcher, hook in _entries():
+        if event == "PreToolUse" and _matches(matcher, payload["tool_name"]):
+            ran += 1
+            out = _run_cmd(hook["command"], root, home, work, payload)
+            assert not _blocked(out), (hook["command"], out)
+            assert not _rewritten(out), (hook["command"], out)
+    assert ran
+
+
 # --------------------------------------------------------------- off switches --
 @pytest.mark.parametrize("name", GUARDS)
 def test_each_off_switch_turns_off_that_guard_only(plugin, name):
