@@ -8,8 +8,10 @@ permissions:
   contents: read
 jobs:
   # Docs-only fast path. Lists a pull request's files and outputs code=false only when every
-  # file is docs or media (docs/, media/, *.md, .gitignore, LICENSE). Any other event, an API
-  # error or an empty list gives code=true, so the jobs below run as before. Never fails.
+  # file is docs or media: docs/, media/, .gitignore, LICENSE, and README, CHANGELOG, CONTRIBUTING
+  # and SECURITY.md at the top. Any other .md (agents, commands, skills, hooks, prompts, templates,
+  # lib) is product and runs the jobs. Any other event, an API error or an empty list gives
+  # code=true, so the jobs below run as before. Never fails. Test: tests/test_docs_only_rule.py
   changes:
     runs-on: ubuntu-latest
     permissions:
@@ -33,7 +35,7 @@ jobs:
             rc=$?
             printf '%s\n' "$files"
             if [ "$rc" -eq 0 ] && [ -n "$files" ]; then
-              printf '%s\n' "$files" | grep -Ev '^(docs/|media/)|\.md$|^\.gitignore$|^LICENSE$' > /dev/null
+              printf '%s\n' "$files" | grep -Ev '^(docs|media)/|^(README|CHANGELOG|CONTRIBUTING|SECURITY)\.md$|^\.gitignore$|^LICENSE$' > /dev/null
               [ "$?" -eq 1 ] && code=false
             fi
           fi
