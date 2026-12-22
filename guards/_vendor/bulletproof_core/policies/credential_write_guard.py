@@ -40,8 +40,6 @@ results (``tests/test_credential_write_guard.py`` pins agreement with the regexe
 
 from __future__ import annotations
 
-import bisect
-import math
 import re
 
 TYPE_CHECKING = False
@@ -50,8 +48,14 @@ if TYPE_CHECKING:   # typing only for type checkers: the policy is imported on e
 
 from ..events import EventKind, ToolCategory
 from ..verdict import ALLOW, Decision, Verdict
+from .base import LazyPattern
 
 __all__ = ["POLICY", "CredentialWriteGuard", "extract_written_text", "findings", "looks_secret"]
+
+# Start-up: every public pattern, and every private one each write runs, is compiled at
+# import. A private pattern only some writes reach (a candidate value, a BEGIN marker)
+# is a LazyPattern, compiled by the first write that needs it, and bisect and math are
+# imported where they are used, so an ordinary write pays for none of them.
 
 # Claude Code's Write, Edit, MultiEdit and NotebookEdit, and another framework's file
 # tools when their payload uses one of the keys extract_written_text() reads; a tool
@@ -155,11 +159,11 @@ INDIRECTION_RE = re.compile(
 # searched on their own: the ${VAR:?...} one restarts at every `${` and runs to the end
 # of a value that does not end in `}` (quadratic), but its match holds exactly one `}`,
 # the last character before the end, so it can only start after the `}` before that.
-_INDIRECTION_WORDS = re.compile(
+_INDIRECTION_WORDS = LazyPattern(
     r"(?i)(os\.environ|os\.getenv|getenv|process\.env|ENV\[|System\.getenv|"
     r"secrets\.|vault|infisical)")
-_INDIRECTION_EXPANSION = re.compile(r"(?i)\$\{[A-Za-z_][A-Za-z0-9_]*(?::[?+][^}]*)?\}$")
-_INDIRECTION_PLAIN = re.compile(r"(?i)\$\{?[A-Za-z_][A-Za-z0-9_]*\}?$")
+_INDIRECTION_EXPANSION = LazyPattern(r"(?i)\$\{[A-Za-z_][A-Za-z0-9_]*(?::[?+][^}]*)?\}$")
+_INDIRECTION_PLAIN = LazyPattern(r"(?i)\$\{?[A-Za-z_][A-Za-z0-9_]*\}?$")
 
 
 def _indirection(v: str) -> bool:
@@ -208,6 +212,8 @@ def shannon(s: str) -> float:
     for ch in s:
         counts[ch] = counts.get(ch, 0) + 1
     n = len(s)
+    import math   # here, not at the top: only a candidate value gets here
+
     return -sum((c / n) * math.log2(c / n) for c in counts.values())
 
 
@@ -260,12 +266,12 @@ def has_key_body(after_header: str, min_b64: int = 120) -> bool:
 
 
 # What str.splitlines() splits on.
-_LINE_BREAK = re.compile("\r\n|[\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]")
+_LINE_BREAK = LazyPattern("\r\n|[\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]")
 
 
-_B64_LINE = re.compile(r"[A-Za-z0-9+/=]+")
-_NOT_B64 = re.compile(r"[^A-Za-z0-9+/=]")
-_NON_SPACE = re.compile(r"\S")
+_B64_LINE = LazyPattern(r"[A-Za-z0-9+/=]+")
+_NOT_B64 = LazyPattern(r"[^A-Za-z0-9+/=]")
+_NON_SPACE = LazyPattern(r"\S")
 
 
 def _key_body_at(text: str, pos: int, min_b64: int = 120) -> bool:
@@ -324,6 +330,8 @@ class _KeyBodies:
         return ce - f if bad < f else 0
 
     def __call__(self, pos: int) -> bool:
+        import bisect   # here, not at the top: only a BEGIN marker gets here
+
         i = bisect.bisect_right(self._starts, pos) - 1
         body = 0
         for k in range(i, min(i + 20, len(self._starts))):
@@ -397,6 +405,8 @@ class _Lines:
         self._nl = None
 
     def __call__(self, idx: int) -> int:
+        import bisect   # here, not at the top: only a finding gets here
+
         if self._nl is None:
             self._nl = [i for i, ch in enumerate(self._text) if ch == "\n"]
         return bisect.bisect_left(self._nl, idx) + 1
@@ -526,13 +536,12 @@ def denial_reason(tool: str, tool_input: dict, uniq: list, path_key: bool = True
         "No hardcoded secrets. secret_output_guard.py only inspects Bash OUTPUT, "
         "so this guard is what checks file content.\n\n"
         + ("A memory is not a safer place for a secret than a file: it is "
-           "embedded into Qdrant, mirrored to the Postgres COLD tier and the "
-           "Memgraph graph, and recalled into future sessions automatically. "
+           "stored, copied and recalled into future sessions automatically. "
            "Store the NAME and where it lives, never the value.\n\n"
            if into_memory else "") +
         "Do this instead:\n"
-        "  1. Put the secret in the Infisical vault (use the `infisical-vault` "
-        "skill; vault.example.com), then reference it from the file by NAME.\n"
+        "  1. Put the secret in your secret manager, then reference it from the "
+        "file by NAME.\n"
         "  2. In code, read it via os.environ / process.env -- never a literal.\n"
         "  3. If this genuinely is a placeholder or fixture, make it LOOK like "
         "one (EXAMPLE, changeme, <your-key-here>, ${VAR}) and the gate will pass "

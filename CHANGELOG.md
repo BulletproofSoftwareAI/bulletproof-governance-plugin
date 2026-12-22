@@ -4,7 +4,28 @@ All notable changes to this plugin. Versions follow semver; the version source i
 `.claude-plugin/plugin.json` (mirrored in `plugin.json`, `.claude-plugin/marketplace.json`
 and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
-## Unreleased
+## 0.6.0 — 2026-12-22
+
+**Upgrading from 0.5.0: what the guards armed on install decide differently.**
+- **Rewritten instead of passed:** a command that prints something and contains a name that runs on after `.env`:
+  a file such as `.envrc` or `app.env_old`, but also a name in code such as `msg.envelope` or `self.env_name`.
+  Secrets are masked in its output. Not affected are `os.environ` and names that end in `.environment`.
+  Claude Code no longer treats a rewritten command as a plain search, and it matches no narrow allow rule such as
+  `Bash(grep:*)`: you may get a prompt, and a non-interactive `-p` run is denied. The way out: allow
+  `Bash` more broadly, or search for a part of the name (`env_name` instead of `self.env_name`).
+- **Refused instead of passed:** the same commands with `&` at the end or under `nohup`. Run them without the
+  background part, or pipe them through the redactor as the refusal shows.
+- **Refused instead of passed:** `kill ${PPID:-0}`, `p=$PPID; kill $p`, `sh -c 'kill $PPID'` and `bash -c 'kill 0'`,
+  which signal the session itself. Name the process id you mean.
+- **Known false alarm of the self-kill guard:** text that contains `sh -c "kill 0"`, also in a message or for a
+  container. The refusal then wrongly says that the session is the target. Put the text into a file.
+- **The guards protect against accidents.** Not every way to print the environment, and not every way to end the
+  session, is recognised.
+- **Rare further refusals:** a key in the field `file_text` or `new_str` of a write tool the guard covers, and a
+  `pkill` pattern with a character class that could fit the session.
+- The refusal of the credential guard no longer recommends one particular secret vault.
+- Each guard keeps its off switch in `~/.claude/governance/guards.json`; edit it by hand, outside the session
+  (docs/CONFIGURATION.md, "Guards armed on install").
 
 ### Fixed
 - **The suppression guard refuses loosenings it let pass.** A coverage or warnings threshold dropped
@@ -33,12 +54,16 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   `guards/plugin_guard.py` with zero unlisted differences. Outside it the policies are
   stricter in places, never looser, as each policy's docstring says: some inputs the guards
   passed are now refused, and the scans are linear where the guards' had quadratic inputs.
-  The launcher checks every vendored file against its pin before running any; if the core
-  cannot be loaded that way, the guard's own file runs, as before. The guard files and
-  `hooks/hooks.json` are unchanged.
+  The launcher checks every vendored file against its pin before running any. If the core
+  cannot be loaded that way, does not know the policy, crashes, takes longer than 4 seconds or
+  gives an answer that cannot be read, the guard's own file decides, as before, and a note on
+  stderr names the core's version and what to update. Limit: a core that ignores this time
+  limit can hang until the hook's own, and the call then passes. `hooks/hooks.json` is unchanged,
+  and so are the guard files, apart from the wording of one refusal in `credential_write_guard.py`; its pin in
+  `scripts/install-second-workstation-core-guards.sh` is updated.
 
 ### Added
-- **Suppression guard (W2-7)**, `guards/suppression_guard.py`: a deterministic diff check that refuses an added suppression marker, a newly skipped or focused test, or loosened lint, test, scan or CI configuration unless an exception record (`.bulletproof/suppression-exceptions.json`, read from the side being checked) names the file, the line and the reason; in `--base` mode the entries a change adds to the record are printed. Runs on `--base REF [--head REF]` (the working tree, untracked files included, or a pull request's merge-base diff) or on a saved diff (`--diff`). Exit 0 passed, 1 refused, 2 could not check (fails closed, also on a truncated or non-diff input). Standard library only, Python 3.9+. Not a hook: run it in CI or as a pre-commit step. `guards/tests/test_suppression_guard.py` (216 checks) pairs refusals with passing twins (exception record, a line re-added in the same hunk, prose in a doc file, a raised threshold).
+- **Suppression guard (W2-7)**, `guards/suppression_guard.py`: a deterministic diff check that refuses an added suppression marker, a newly skipped or focused test, or loosened lint, test, scan or CI configuration unless an exception record (`.bulletproof/suppression-exceptions.json`, read from the side being checked) names the file, the line and the reason; in `--base` mode the entries a change adds to the record are printed. Runs on `--base REF [--head REF]` (the working tree, untracked files included, or a pull request's merge-base diff) or on a saved diff (`--diff`). Exit 0 passed, 1 refused, 2 could not check (fails closed, also on a truncated or non-diff input). Standard library only, Python 3.9+. Not a hook: run it in CI or as a pre-commit step. `guards/tests/test_suppression_guard.py` pairs refusals with passing twins (exception record, a line re-added in the same hunk, prose in a doc file, a raised threshold).
 - **Five more opt-in guards** (none registered in `hooks/hooks.json`; see `guards/README.md`):
   `session_collision_guard.py` (a write to a file that changed since this session read it,
   or that another session wrote recently; shadow by default), `leftover_cleanup_gate.py`
@@ -51,6 +76,10 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   from `guards/memory-guards.json` (example in `guards/examples/`) or environment variables;
   memory tool names default to bulletproof-memory's `memory_recall` / `memory_store`. Each
   has a script suite under `guards/tests/` with positive and negative controls.
+
+### Dependencies
+- The optional governance environment: certifi 2026.11.20, exceptiongroup 1.3.2, grpcio 1.86.0, hpack 4.2.0 and
+  portalocker 4.4.2. For development: fastapi 0.166.0 and starlette 1.10.0.
 
 ## 0.5.0 — 2026-12-13
 

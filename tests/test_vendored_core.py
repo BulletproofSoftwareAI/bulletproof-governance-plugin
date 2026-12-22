@@ -25,6 +25,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import types
 from pathlib import Path
 
@@ -266,6 +267,81 @@ def test_a_pinned_policy_that_cannot_be_imported_falls_back(guards):
                        _payload("Bash", {"command": "cat .env"}, work), work)
     assert _fallback_note(err, "secret_output_guard"), err
     assert "updatedInput" in json.loads(out)["hookSpecificOutput"]
+
+
+HOOK = "bulletproof_core/adapters/claude_code_hook.py"
+REGISTRY = "bulletproof_core/policies/__init__.py"
+ONE_REFUSED_CALL = {  # what each guard's own file refuses or rewrites
+    "self_kill_guard": ("Bash", {"command": "kill -9 -1"}),
+    "secret_output_guard": ("Bash", {"command": "cat .env"}),
+    "credential_write_guard": ("Write", {"file_path": "/x/a.py", "content": "k = '" + "AKIA" + "Q3EXK7RJ2MVN8TPL" + "'"}),
+}
+
+
+def _own_main(body):
+    """The core's hook with a `main` that does something else."""
+    return HOOK, "def main(", "def main(argv):\n    %s\n\n\ndef earlier_main(" % body
+
+
+@pytest.mark.parametrize("name", sorted(ONE_REFUSED_CALL))
+@pytest.mark.parametrize("rel, old, new", [
+    (REGISTRY, '"NAME": "NAME"', '"another": "NAME"'),
+    (HOOK, "def main(", "def earlier_main("),
+    _own_main("raise RuntimeError('crash')"),
+    _own_main("sys.exit(2)"),
+    _own_main("return 2"),
+    _own_main("print('no JSON')"),
+    _own_main("print('[]')"),
+    _own_main("""print('{"hookSpecificOutput": {"permissionDecision": "yes"}}')"""),
+    _own_main("""print('{"hookSpecificOutput": {"permissionDecision": "allow"}}')"""),
+    (HOOK, "verdict = policy.evaluate(event, ctx)", "raise RuntimeError('crash in the policy')"),
+    (HOOK, "verdict = policy.evaluate(event, ctx)", "exec('while True: pass')"),
+    _own_main("exec('while True: pass')"),
+    _own_main("os.write(1, b'noise'); raise RuntimeError('crash')"),
+    _own_main("sys.__stdout__.write('noise'); raise RuntimeError('crash')"),
+    _own_main("os.close(1); raise RuntimeError('crash')"),
+    _own_main("os.dup2(os.open(os.devnull, os.O_WRONLY), 1); raise RuntimeError('crash')"),
+    ("bulletproof_core/verdict.py", "from __future__ import annotations\n",
+     "from __future__ import annotations\nwhile True: pass\n"),
+], ids=["policy unknown", "no main", "crash", "exit 2", "returns 2", "no JSON", "a list", "an unknown decision", "an allow",
+        "crash in the policy", "policy hangs", "main hangs", "writes to descriptor 1",
+        "writes to the first stdout", "closes descriptor 1", "leaves descriptor 1 on the null device", "import hangs"])
+def test_an_older_core_with_matching_pins_falls_back_to_the_guard_file(guards, name, rel, old, new):
+    """Its pins are right, so it loads. When it gives no answer that can be used, the guard's own file decides, and the
+    note says which core it was and what to update."""
+    guards_dir, work = guards
+    path = guards_dir / "_vendor" / rel
+    text = path.read_text(encoding="utf-8")
+    old, new = old.replace("NAME", name), new.replace("NAME", name)
+    assert text.count(old) == 1
+    path.write_text(text.replace(old, new), encoding="utf-8")
+    _repin(guards_dir, rel)
+    payload = _payload(*ONE_REFUSED_CALL[name], work)
+    started = time.monotonic()
+    out, err = _launch(sys.executable, guards_dir, name, payload, work)
+    assert time.monotonic() - started < 9, "the hook's own time limit is 10 seconds"
+    assert out == _own_file(sys.executable, guards_dir, name, payload, work) or name == "self_kill_guard", err
+    decided = json.loads(out)["hookSpecificOutput"]
+    assert decided.get("permissionDecision") == "deny" or "updatedInput" in decided
+    assert "running %s.py" % name in err, err
+    assert "version 0.1.0.dev0, commit %s" % _record()["commit"][:7] in err, err
+    assert "update the governance plugin" in err, err
+
+
+@pytest.mark.parametrize("name, command", [("self_kill_guard", b"kill 0 ; echo \xe9"), ("secret_output_guard", b"cat .env \xe9")])
+def test_a_byte_that_is_not_utf_8_is_judged_as_before(guards, name, command):
+    guards_dir, work = guards
+    raw = b'{"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "' + command + b'"}}'
+    p = subprocess.run([sys.executable, "-I", "-X", "utf8", str(guards_dir / "plugin_guard.py"), name], input=raw,
+                       capture_output=True, timeout=60, env=_env(work.parent / "home"), cwd=str(work))
+    decided = json.loads(p.stdout)["hookSpecificOutput"]
+    assert decided.get("permissionDecision") == "deny" or "updatedInput" in decided, p.stderr
+
+
+def test_a_core_that_passes_a_call_in_silence_is_believed(guards):
+    guards_dir, work = guards
+    out, err = _launch(sys.executable, guards_dir, "self_kill_guard", _payload("Bash", {"command": "ls"}, work), work)
+    assert (out, err) == ("", "")
 
 
 def test_a_fifo_in_the_vendored_core_never_stalls_the_hook(guards):

@@ -19,9 +19,9 @@ and its ancestors, nearest first), so no pid list is ever hard-coded.
 Covers, on a ``pre_tool`` event for a ``shell`` tool (``tool.input["command"]``):
 
 1. ``kill [-SIG] <pid>``: a numeric target that is an ancestor (or self);
-   ``$PPID`` in any expansion form (``${PPID:-0}``), through a variable assigned
-   from it in the same command (``p=$PPID; kill $p``), or a command substitution
-   that reads this shell's own or parent pid (``kill $(ps -o ppid= -p $$)``).
+   ``$PPID`` in any expansion form (``${PPID:-0}``), or through a variable assigned
+   from it in the same command (``p=$PPID; kill $p``). A pid that another command
+   prints (``kill $(ps ...)``) is not looked at, except for pgrep and pidof.
 2. ``kill -9 -1`` / ``kill 0``: broadcast and process-group targets that
    necessarily include the agent.
 3. ``pkill -f <pat>`` / ``killall <name>`` and pgrep/pidof output fed to
@@ -48,15 +48,14 @@ characters, pgrep/pidof patterns fed to ``kill`` are collected once each (the gu
 collected a run of pgrep words once per word), and the parent's argv is split once.
 A bracket class is read the way Python reads it (the guard matched with Python's
 ``re``); one that holds a POSIX-looking ``[:``, ``[.`` or ``[=`` makes the pattern match
-everything, since pkill itself reads those as POSIX classes.
+everything, since pkill itself reads those as POSIX classes, unless it is made of named
+classes only (``[[:space:]]``), which count as any one character.
 
 Deliberately stricter than the guard, and outside the parity corpus: the nested ``-c``
 scan reads any ``sh -c "..."`` text, also one that is only an argument (``echo sh -c
-"kill 0"`` is denied), a command substitution anywhere in the command that reads
-``$$`` or ``ppid`` marks every substitution target as reading it, and a variable
-assigned from ``$PPID`` is an alias wherever the assignment stands. These only add
-denials: a failure inside a check the guard did not have asks only when nothing was
-found, so it never turns a deny into an ask.
+"kill 0"`` is denied), and a variable assigned from ``$PPID`` is an alias wherever the
+assignment stands. These only add denials: a failure inside a check the guard did not have
+asks only when nothing was found, so it never turns a deny into an ask.
 
 This guards against accidental self-termination, not a hostile agent: a shell
 can always reach a pid this text analysis does not see (``eval``, a script
@@ -71,7 +70,6 @@ and the agent is ``os.getpid()``.
 
 from __future__ import annotations
 
-import bisect
 import os
 import re
 import sys
@@ -108,32 +106,11 @@ _PPID_ALIAS = re.compile(_ASSIGN_PREFIX + r'([A-Za-z_]\w*)="?(?:' + _PPID_REF_SC
 # Python's int() digit limit (3.11+, 3.10.7+, 3.9.14+), 0 where there is none.
 _INT_DIGITS = getattr(sys, "get_int_max_str_digits", lambda: 0)()
 _PPID_TARGET = re.compile(r'-?"?(?:' + _PPID_REF + r')"?')
-# What a command substitution must contain to read this shell's own pid ($$) or a parent pid.
-_SELF_PID_TOKEN = re.compile(r'\bppid\b|\$\$|\$PPID\b|\$\{PPID', re.IGNORECASE)
 # sh/bash/zsh/dash/ksh <flags> "<command>": with a `c` among the flags, the command string is
 # analysed too. The shell word follows a separator or a path's `/`, so no scan restarts.
 _SHELL_C = re.compile(r'(?<![^\s;&|(`/])(?:sh|bash|zsh|dash|ksh)((?:\s+-[A-Za-z]+)+)\s+'
                       r'(?:"((?:[^"\\]|\\.)*)"|\'([^\']*)\')')
 _MAX_NESTING = 3   # -c strings inside -c strings: up to three levels below the command
-
-
-def _reads_self(cmd: str) -> bool:
-    """Does a command substitution (``$(...)`` or backticks) in ``cmd`` read this shell's own
-    or a parent pid? One pass each over the command, then a bisect per substitution."""
-    if "$(" not in cmd and "`" not in cmd:
-        return False
-    tokens = [m.start() for m in _SELF_PID_TOKEN.finditer(cmd)]
-    if not tokens:
-        return False
-    closes = [m.start() for m in re.finditer(r'[)`]', cmd)]
-    for m in re.finditer(r'\$\(|`', cmd):
-        start = m.end()
-        k = bisect.bisect_left(closes, start)
-        end = closes[k] if k < len(closes) else len(cmd)
-        t = bisect.bisect_left(tokens, start)
-        if t < len(tokens) and tokens[t] < end:
-            return True
-    return False
 
 
 _ESCAPE_PAYLOAD = {"x": 2, "u": 4, "U": 8}
@@ -182,6 +159,8 @@ def _class_end(pat: str, i: int) -> int:
 
 
 _POSIX_OPEN = re.compile(r"\[[:.=]")
+# A bracket class made of named POSIX classes only, such as [[:space:]] or [^[:alpha:]].
+_POSIX_CLASS = re.compile(r"\[\^?(?:\[:[a-z]+:\])+\]")
 
 
 def _literal_runs(pat: str) -> List[str]:
@@ -192,8 +171,9 @@ def _literal_runs(pat: str) -> List[str]:
     Dropping text only ever widens the match, so every doubtful construct is dropped:
     an escape's whole payload (``\\x63``, ``\\143``, ``\\u0063``, ``\\N{...}``), a whole
     bracket class (``[^]a]``, ``[\\]c]``). A pattern with alternation, an inline flag group
-    (``(?i)``) or a POSIX-looking class (``[[:alpha:]]``) has no runs every match must
-    contain: it matches all."""
+    (``(?i)``) or a class that only looks POSIX (``[[.c.]]``) has no runs every match must
+    contain: it matches all. A class of named POSIX classes only (``[[:space:]]``) is dropped
+    like any other class."""
     if "|" in pat or "(?" in pat:
         return []
     tokens: List[Any] = []   # a literal character, or None for "anything may be here"
@@ -210,6 +190,9 @@ def _literal_runs(pat: str) -> List[str]:
                 literal_at.append(len(tokens))
                 tokens.append(nxt)
             i = _escape_end(pat, i)
+        elif c == "[" and _POSIX_CLASS.match(pat, i):
+            tokens.append(None)   # one character for pkill; Python wants a "]" too, which is dropped
+            i = _POSIX_CLASS.match(pat, i).end()
         elif c == "[":
             end = _class_end(pat, i)
             if _POSIX_OPEN.search(pat, i + 1, end):
@@ -469,7 +452,6 @@ def analyse(cmd: str, chain: Sequence[Tuple[int, str]], in_process: bool = False
     anc_pids = {p for p, _ in chain}
     own = os.getpid() if in_process else os.getppid()
     aliases = set(_PPID_ALIAS.findall(cmd))
-    reads_self = _reads_self(cmd)
     # A pattern that cannot compile made the guard ask at once; here it is kept and the
     # scan goes on, so a later denial still denies (stricter: the guard's ask becomes a
     # deny), and the guard's ask comes back, with its exception, when nothing was found
@@ -480,7 +462,7 @@ def analyse(cmd: str, chain: Sequence[Tuple[int, str]], in_process: bool = False
     try:
         if _shared is None:
             _shared = {}   # what nested -c commands reuse: the ancestry, split once
-        hits = _signal_hits(cmd, chain, in_process, anc_pids, own, aliases, reads_self,
+        hits = _signal_hits(cmd, chain, in_process, anc_pids, own, aliases,
                             compile_failures, _shared)
     except Exception:
         if compile_failures:
@@ -525,7 +507,7 @@ def _match_ancestry(pat: str, hays: Any) -> Any:
 
 
 def _signal_hits(cmd: str, chain: Sequence[Tuple[int, str]], in_process: bool, anc_pids: Any,
-                 own: int, aliases: Any, reads_self: bool,
+                 own: int, aliases: Any,
                  compile_failures: List[BaseException], shared: Any) -> List[str]:
     """The hits of the signal calls at ``cmd``'s own level (``analyse`` adds nested ones)."""
     hits: List[str] = []
@@ -556,10 +538,6 @@ def _signal_hits(cmd: str, chain: Sequence[Tuple[int, str]], in_process: bool, a
                 if var is not None and (var.group(1) or var.group(2)) in aliases:
                     hits.append(f"`{t.strip(chr(34))}` holds `$PPID`, the parent of the shell running "
                                 "this command: this session's own process")
-                    continue
-                if reads_self and (t == "$" or "$(" in t or "`" in t):
-                    hits.append("the target is a command substitution that reads this shell's own "
-                                "or parent pid (`$$`, `ppid`): this session's own process")
                     continue
                 if re.match(r'^-?\d+$', t):
                     digits = t.lstrip("-")
