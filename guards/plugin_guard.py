@@ -52,8 +52,8 @@ cached in __pycache__, keyed by the source's pin). When the core cannot be
 loaded that way, does not know the policy, or gives no answer that can be used (it crashes,
 takes longer than CORE_SECONDS, prints something else, or passes the call with a note that
 something went wrong), the guard's own file decides, as before. A note on stderr names the
-core's version and what to update. LIMIT: code that blocks Python's signals can still hang
-until the hook's own time limit, and Claude Code then lets the call through. The guards' own files stay: they are
+core's version and what to update. LIMIT: a core that blocks or ignores the time limit, or leaves a
+thread running, can still hang until the hook's own, and Claude Code then lets the call through. The guards' own files stay: they are
 what the second-workstation installer copies, and what a guard falls back to.
 """
 import importlib
@@ -510,6 +510,12 @@ def run_core(name, raw):
 
     streams = sys.stdin, sys.stdout, sys.stderr
     problem, step = None, "be loaded"
+    # The answer is what the core writes to sys.stdout. Descriptor 1 is the null device while it
+    # runs, so nothing it writes there can stand in front of the answer or take its place.
+    real_out = os.dup(1)
+    null = os.open(os.devnull, os.O_WRONLY)
+    os.dup2(null, 1)
+    os.close(null)
     before = signal.signal(signal.SIGALRM, too_slow)
     signal.setitimer(signal.ITIMER_REAL, CORE_SECONDS)
     try:
@@ -522,7 +528,7 @@ def run_core(name, raw):
         sys.stdout, sys.stderr = said, noted
         code = hook.main(args)
         if code != 0:
-            problem = "it returned %s" % type(code).__name__
+            problem = "it returned %.40r, not 0" % (code,)
         elif not _usable(said.getvalue()):
             problem = "its answer cannot be read"
         elif noted.getvalue() and not said.getvalue():
@@ -532,7 +538,13 @@ def run_core(name, raw):
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, before)
-        sys.stdin, sys.stdout, sys.stderr = streams
+    sys.stdin, sys.stdout, sys.stderr = streams
+    try:
+        sys.stdout.flush()   # what the core left in the first stdout's buffer goes to the null device
+    except (OSError, ValueError):
+        pass
+    os.dup2(real_out, 1)
+    os.close(real_out)
     if late:
         problem = "no answer in %d seconds" % CORE_SECONDS
     if noted.getvalue():
@@ -580,7 +592,8 @@ def main(argv):
             raw = b""
         if run_core(name, raw) is not None:
             return 0
-        sys.stdin = io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8")  # the guard reads the same payload
+        # The guard reads the same payload, a byte that is not UTF-8 included (as under -X utf8).
+        sys.stdin = io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8", errors="surrogateescape")
     path = os.path.join(HERE, name + ".py")
     if not os.path.isfile(path):
         _note("%s is missing (passing)" % path)

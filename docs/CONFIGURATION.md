@@ -331,7 +331,7 @@ command that names it, unless the command is a plain read (`cat`, `jq`, `grep` a
 similar, with no redirection, pipe, chaining or substitution). `Read`, `Grep`, `Glob`
 and `LS` are not refused. Only you change the file, by hand, outside the session. The
 refusal does not name the file's switches. This is a guard against the obvious ways, not
-a sandbox: a command that builds the file name at run time can still reach it. The
+a sandbox: commands that reach the file without naming it are not noticed. The
 administrator's root-owned file (1.) in hardened mode is the real answer.
 
 The switches apply to the copies the plugin arms. A guard you register yourself in

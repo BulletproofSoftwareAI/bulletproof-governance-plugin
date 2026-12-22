@@ -9,7 +9,8 @@ silently reverts the other's work; or two sessions converge on one file at once.
 WHAT IT DETECTS. Not a time heuristic, the thing itself:
 
   1. STALE READ. This session Read a file, the file has changed since (its mtime or
-     size differs from what it was at our Read), and this session is now writing it.
+     size differs from what it was at our Read or our own last write), and this session
+     is now writing it.
      "It demonstrably changed underneath you" fires on a 5-second-old read as readily
      as on an hour-old one.
   2. CONCURRENT WRITER. A different session wrote this exact path within the
@@ -27,8 +28,10 @@ broke would be strictly worse. Every path is wrapped; any error exits 0 silently
 
 Registration (both halves are needed: the PostToolUse half is what lets the
 PreToolUse half say anything):
-    PostToolUse  matcher "Read"                              -> this script
-    PreToolUse   matcher "Write|Edit|MultiEdit|NotebookEdit" -> this script
+    PostToolUse  matcher "Read|Write|Edit|MultiEdit|NotebookEdit" -> this script
+    PreToolUse   matcher "Write|Edit|MultiEdit|NotebookEdit"      -> this script
+Without the write tools in the first matcher, the session's own second edit of a file
+counts as somebody else's.
 
 Configuration (environment):
     SESSION_COLLISION_ENFORCE=1      deny instead of shadow-logging
@@ -148,8 +151,8 @@ def _trim_writes():
         pass
 
 
-def handle_post_read(payload):
-    """Record what this session saw, so a later write can tell whether it moved."""
+def handle_post(payload):
+    """Record the file as this session last saw or wrote it, so a later write can tell whether it moved."""
     path = _target(payload.get("tool_input"))
     if not path:
         return
@@ -178,8 +181,8 @@ def handle_pre_write(payload):
             age = int(time.time() - seen.get("at", 0))
             findings.append(
                 f"STALE READ: you read this file {age}s ago and it has CHANGED since "
-                f"(size {seen.get('size')} -> {now_st['size']}). Another session or a "
-                f"background job wrote it. Re-read before writing, or your edit silently "
+                f"(size {seen.get('size')} -> {now_st['size']}). Another session, a background "
+                f"job or a shell command wrote it. Re-read before writing, or your edit silently "
                 f"reverts their work.")
 
     # 2. is another session working the same path right now?
@@ -265,8 +268,8 @@ def main():
     tool = payload.get("tool_name") or ""
 
     try:
-        if event == "PostToolUse" and tool == "Read":
-            handle_post_read(payload)
+        if event == "PostToolUse" and (tool == "Read" or tool in WRITE_TOOLS):
+            handle_post(payload)
             return 0
         if event == "PreToolUse" and tool in WRITE_TOOLS:
             findings = handle_pre_write(payload)

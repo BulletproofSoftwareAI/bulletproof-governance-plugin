@@ -8,12 +8,16 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
 **Upgrading from 0.5.0: what the guards armed on install decide differently.**
 - **Rewritten instead of passed:** a command that prints something and contains a name that runs on after `.env`, such
-  as `os.environ`, `.envrc` or `notes.environment`. It still runs, with secrets masked in its output.
+  as `os.environ`, `.envrc` or `notes.environment`. Secrets are masked in its output. Such a command no longer matches a narrow allow rule such as `Bash(grep:*)`:
+  you may get a prompt, and a non-interactive `-p` run is denied unless `Bash` is allowed more broadly or the
+  guard is off.
 - **Refused instead of passed:** the same commands with `&` at the end or under `nohup`. Run them without the
   background part, or pipe them through the redactor as the refusal shows.
 - **Refused instead of passed:** `kill ${PPID:-0}`, `p=$PPID; kill $p`, `kill $(ps -o ppid= -p $$)`,
   `sh -c 'kill $PPID'` and `bash -c 'kill 0'`, which signal the session itself. Name the process id you mean.
-- **Known false alarm:** `echo sh -c "kill 0"` is refused although it only prints text.
+- **Known false alarms of the self-kill guard:** text that contains `sh -c "kill 0"`, also in a message or for a
+  container, and `kill` in a command that reads `$$` or `ppid` inside `$( )`, also for another process. The refusal
+  then wrongly says that the session is the target. Name the process id, or put the text into a file.
 - Each guard keeps its off switch in `~/.claude/governance/guards.json`; edit it by hand, outside the session
   (docs/CONFIGURATION.md, "Guards armed on install").
 
@@ -47,7 +51,8 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   The launcher checks every vendored file against its pin before running any. If the core
   cannot be loaded that way, does not know the policy, crashes, takes longer than 4 seconds or
   gives an answer that cannot be read, the guard's own file decides, as before, and a note on
-  stderr names the core's version and what to update. The guard files and `hooks/hooks.json`
+  stderr names the core's version and what to update. Limit: a core that ignores this time
+  limit can hang until the hook's own, and the call then passes. The guard files and `hooks/hooks.json`
   are unchanged.
 
 ### Added
@@ -64,6 +69,10 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   from `guards/memory-guards.json` (example in `guards/examples/`) or environment variables;
   memory tool names default to bulletproof-memory's `memory_recall` / `memory_store`. Each
   has a script suite under `guards/tests/` with positive and negative controls.
+
+### Dependencies
+- The optional governance environment: certifi 2026.11.20, exceptiongroup 1.3.2, grpcio 1.86.0, hpack 4.2.0 and
+  portalocker 4.4.2. For development: fastapi 0.166.0 and starlette 1.10.0.
 
 ## 0.5.0 — 2026-12-13
 

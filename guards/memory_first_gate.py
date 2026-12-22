@@ -14,8 +14,8 @@ THREE HALVES, ONE SCRIPT (dispatch is on the payload's hook_event_name / tool_na
   infra    PreToolUse on Bash. DENIES a command that touches infrastructure (remote
            shells, firewalls, service managers, container lifecycle, copies to a
            remote host) until the session has recalled memory. Deliberately narrow:
-           ordinary local work (git, npm, python, ls, cat) never matches, or the gate
-           becomes noise and gets disabled. A command that starts with echo/printf
+           ordinary local work (git, npm, python, ls, cat) matches only when it contains
+           such a word (`grep -rn ssh src`), or the gate becomes noise and gets disabled. A command that starts with echo/printf
            passes. Once recalled, the gate is open for the rest of the session.
   search   PreToolUse on Grep|Glob. A BROAD search (not a code search) before any
            recall gets, by default, an advisory note to consult memory first; the

@@ -297,10 +297,15 @@ def _own_main(body):
     (HOOK, "verdict = policy.evaluate(event, ctx)", "raise RuntimeError('crash in the policy')"),
     (HOOK, "verdict = policy.evaluate(event, ctx)", "exec('while True: pass')"),
     _own_main("exec('while True: pass')"),
+    _own_main("os.write(1, b'noise'); raise RuntimeError('crash')"),
+    _own_main("sys.__stdout__.write('noise'); raise RuntimeError('crash')"),
+    _own_main("os.close(1); raise RuntimeError('crash')"),
+    _own_main("os.dup2(os.open(os.devnull, os.O_WRONLY), 1); raise RuntimeError('crash')"),
     ("bulletproof_core/verdict.py", "from __future__ import annotations\n",
      "from __future__ import annotations\nwhile True: pass\n"),
 ], ids=["policy unknown", "no main", "crash", "exit 2", "returns 2", "no JSON", "a list", "an unknown decision", "an allow",
-        "crash in the policy", "policy hangs", "main hangs", "import hangs"])
+        "crash in the policy", "policy hangs", "main hangs", "writes to descriptor 1",
+        "writes to the first stdout", "closes descriptor 1", "leaves descriptor 1 on the null device", "import hangs"])
 def test_an_older_core_with_matching_pins_falls_back_to_the_guard_file(guards, name, rel, old, new):
     """Its pins are right, so it loads. When it gives no answer that can be used, the guard's own file decides, and the
     note says which core it was and what to update."""
@@ -321,6 +326,16 @@ def test_an_older_core_with_matching_pins_falls_back_to_the_guard_file(guards, n
     assert "running %s.py" % name in err, err
     assert "version 0.1.0.dev0, commit %s" % _record()["commit"][:7] in err, err
     assert "update the governance plugin" in err, err
+
+
+@pytest.mark.parametrize("name, command", [("self_kill_guard", b"kill 0 ; echo \xe9"), ("secret_output_guard", b"cat .env \xe9")])
+def test_a_byte_that_is_not_utf_8_is_judged_as_before(guards, name, command):
+    guards_dir, work = guards
+    raw = b'{"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "' + command + b'"}}'
+    p = subprocess.run([sys.executable, "-I", "-X", "utf8", str(guards_dir / "plugin_guard.py"), name], input=raw,
+                       capture_output=True, timeout=60, env=_env(work.parent / "home"), cwd=str(work))
+    decided = json.loads(p.stdout)["hookSpecificOutput"]
+    assert decided.get("permissionDecision") == "deny" or "updatedInput" in decided, p.stderr
 
 
 def test_a_core_that_passes_a_call_in_silence_is_believed(guards):

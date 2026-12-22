@@ -71,7 +71,8 @@ that protect a new install from the start:
 Each guard has its own off switch, a key in `~/.claude/governance/guards.json`, for
 example `{"destructive_action_guard": false}` ([CONFIGURATION.md](docs/CONFIGURATION.md#guards-armed-on-install)).
 Edit that file by hand, outside the session: the session's own attempts to change it are refused.
-One known false alarm: `echo sh -c "kill 0"` is refused although it only prints text.
+The self-kill guard has known false alarms: text that contains `sh -c "kill 0"`, and `kill` in a command that
+reads `$$` or `ppid` inside `$( )`.
 The guards need only a Python 3.9+ (stock `/usr/bin/python3` is enough); with none they
 pass. They never approve a call on your behalf, so Claude Code's own permission prompts
 are unchanged. The pre-tool check needs a Python 3.9+ (standard library only; PyYAML is optional). It
