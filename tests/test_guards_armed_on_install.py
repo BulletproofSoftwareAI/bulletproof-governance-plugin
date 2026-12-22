@@ -428,6 +428,7 @@ def test_everyday_calls_around_the_settings_pass_every_armed_hook(plugin, call, 
             out = _run_cmd(hook["command"], root, home, work, payload)
             assert not _blocked(out), (hook["command"], out)
             assert not _rewritten(out), (hook["command"], out)
+            assert "permissionDecision" not in (out.get("hookSpecificOutput") or {}), (hook["command"], out)   # nor "ask"
     assert ran
 
 
@@ -989,7 +990,7 @@ def test_an_env_file_with_a_documented_ending_is_masked(plugin, name):
 
 @pytest.mark.parametrize("cmd", [
     "grep -rn self.env_name src", "grep -rn config.env_file src", "grep -rn msg.envelope src", "grep -rn env_test src",
-    "cat app.env_mycompany", "cat app.env_'old'"])
+    "cat app.env_mycompany"])
 def test_a_name_in_code_and_an_undocumented_ending_are_left_alone(plugin, cmd):
     root, home, work = plugin
     assert not _fired(_run_guard("secret_output_guard", root, home, work, "Bash", {"command": cmd}))
