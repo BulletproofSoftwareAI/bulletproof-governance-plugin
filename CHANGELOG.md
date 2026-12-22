@@ -7,17 +7,21 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 ## 0.6.0 — 2026-12-22
 
 **Upgrading from 0.5.0: what the guards armed on install decide differently.**
-- **Rewritten instead of passed:** a command that prints something and contains a name that runs on after `.env`, such
-  as `os.environ`, `.envrc` or `notes.environment`. Secrets are masked in its output. Such a command no longer matches a narrow allow rule such as `Bash(grep:*)`:
-  you may get a prompt, and a non-interactive `-p` run is denied unless `Bash` is allowed more broadly or the
-  guard is off.
+- **Rewritten instead of passed:** a command that prints something and contains a name that runs on after `.env`:
+  a file such as `.envrc` or `app.env_old`, but also a name in code such as `msg.envelope` or `self.env_name`.
+  Secrets are masked in its output. Not affected are `os.environ` and names that end in `.environment`.
+  Claude Code no longer treats a rewritten command as a plain search, and it matches no narrow allow rule such as
+  `Bash(grep:*)`: you may get a prompt, and a non-interactive `-p` run is denied. The way out: allow `Bash` more broadly, or search for a part of the name
+  (`env_name` instead of `self.env_name`).
 - **Refused instead of passed:** the same commands with `&` at the end or under `nohup`. Run them without the
   background part, or pipe them through the redactor as the refusal shows.
-- **Refused instead of passed:** `kill ${PPID:-0}`, `p=$PPID; kill $p`, `kill $(ps -o ppid= -p $$)`,
-  `sh -c 'kill $PPID'` and `bash -c 'kill 0'`, which signal the session itself. Name the process id you mean.
-- **Known false alarms of the self-kill guard:** text that contains `sh -c "kill 0"`, also in a message or for a
-  container, and `kill` in a command that reads `$$` or `ppid` inside `$( )`, also for another process. The refusal
-  then wrongly says that the session is the target. Name the process id, or put the text into a file.
+- **Refused instead of passed:** `kill ${PPID:-0}`, `p=$PPID; kill $p`, `sh -c 'kill $PPID'` and `bash -c 'kill 0'`,
+  which signal the session itself. Name the process id you mean.
+- **Known false alarm of the self-kill guard:** text that contains `sh -c "kill 0"`, also in a message or for a
+  container. The refusal then wrongly says that the session is the target. Put the text into a file.
+- **The guards protect against accidents.** Not every way to print the environment, and not every way to end the
+  session, is recognised.
+- The refusal of the credential guard no longer recommends one particular secret vault.
 - Each guard keeps its off switch in `~/.claude/governance/guards.json`; edit it by hand, outside the session
   (docs/CONFIGURATION.md, "Guards armed on install").
 

@@ -8,12 +8,12 @@ replays the guard's recorded decisions through this policy (``tools/replay.py``)
 line of the guard is left out: three operator-specific ``.env`` file names, each matched
 with anything after it. In its place a generic pattern wraps any name that runs on past
 ``.env`` in a word character (``app.env_old``, ``app.env2``, ``.envrc``, ``x.envbak``),
-which ``\.env\b`` misses, so every form the left-out line matched is still wrapped. It
-also wraps text such as ``os.environ`` or ``notes.environment``: stricter than the guard,
-deliberately (printing ``os.environ`` dumps the environment). For those three names
-the decision is the same; where it is a deny (a background job or ``nohup``, which
-cannot be wrapped), the ``Matched risk pattern`` line quotes ``\.env\w``, or a later
-pattern of the list the command also matches, instead of the guard's pattern
+which ``\.env\b`` misses, so the forms the left-out line matched are still wrapped. A name
+that goes on with ``iron`` (``os.environ``, ``notes.environment``) is left alone: most
+commands that name one only search or show text, and the guard let them pass. For those
+three names the decision is the same, unless the name goes on that way; where it is a deny (a background job or ``nohup``,
+which cannot be wrapped), the ``Matched risk pattern`` line quotes ``\.env(?!iron)\w``, or
+a later pattern of the list the command also matches, instead of the guard's pattern
 (tests/golden/KNOWN_DIFFS.md). A relative ``ctx.redactor_path`` is refused as missing
 (fail closed): the wrapper would resolve it against the shell's working directory,
 which the session controls.
@@ -32,14 +32,14 @@ environment dump, a ``/secrets`` mount ...) and can emit content:
 A command already reduced to a hash, length or count, or already piped through the
 redactor, is allowed. The policy raises, as the guard failed open, only for a
 ``command`` that is not text. It guards against accidents, not a determined agent:
-a command can still copy a secret somewhere this policy does not recognise.
+a command can still copy a secret somewhere this policy does not recognise, and not every
+way to print the environment is recognised.
 """
 
 from __future__ import annotations
 
 import os
 import re
-import shlex
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
@@ -47,8 +47,14 @@ if TYPE_CHECKING:
 
 from ..events import EventKind, ToolCategory
 from ..verdict import ALLOW, Decision, Verdict
+from .base import LazyPattern
 
 __all__ = ["POLICY", "SecretOutputGuard", "all_emitting_segments_safe", "wrap"]
+
+# Start-up: every public pattern and list is compiled at import. A private pattern only
+# some commands reach (the segment split, a long piece's head and tail) is a LazyPattern,
+# compiled by the first command that needs it, and shlex is imported only by a command
+# that is rewritten or refused.
 
 # Transparent redaction: the command, its stdout and stderr through the redactor, and the
 # command's own exit code kept. Every piece is chosen for the shells Claude Code's Bash tool
@@ -86,6 +92,8 @@ WRAP_TEMPLATE = ('{ eval %s\n} 2>&1 | %s -I %s ; '
 
 def wrap(cmd, python, redactor):
     """The command as it runs: output through the redactor, the exit code kept."""
+    import shlex   # here, not at the top: only a command that is rewritten gets here
+
     return WRAP_TEMPLATE % (shlex.quote(cmd), shlex.quote(python), shlex.quote(redactor))
 
 # A secrets mount: the folder /secrets itself or anything under it, at the start of a path
@@ -116,8 +124,8 @@ class _PerChunk:
     def __init__(self, head: str, tail: str) -> None:
         self.pattern = head + r"[^|;]*" + tail
         self._full = re.compile(self.pattern)
-        self._head = re.compile(head)
-        self._tail = re.compile(tail)
+        self._head = LazyPattern(head)   # only a piece over EXACT_LIMIT needs these
+        self._tail = LazyPattern(tail)
 
     def search(self, text: str) -> bool:
         for piece in self._SPLIT.split(text):
@@ -205,7 +213,7 @@ RISKY = [
     # which the generic pattern above misses, in place of the guard's operator-specific
     # file names. Last, so a command that also matches one of the guard's patterns is
     # reported under that pattern, as the guard did.
-    re.compile(r"\.env\w"),
+    re.compile(r"\.env(?!iron)\w"),
 ]
 
 # Output is already provably safe: reduced to a hash/length/count/name, or already
@@ -284,8 +292,8 @@ NEVER use grep -A/-B/-C near secret material: context lines pull in adjacent sec
 
 # `;`, `&&`, `||`, `&` and newlines separate independent commands; a pipe does not (the
 # last stage decides what a pipeline prints, so `cat .env | wc -l` is one segment).
-_SEGMENT_SPLIT = re.compile(r"\|\||&&|[;\n]|(?<![&|>])&(?![&>])")
-_TRAILING_COMMENT = re.compile(r"(?:^|\s)#.*$")
+_SEGMENT_SPLIT = LazyPattern(r"\|\||&&|[;\n]|(?<![&|>])&(?![&>])")
+_TRAILING_COMMENT = LazyPattern(r"(?:^|\s)#.*$")
 
 
 def all_emitting_segments_safe(cmd: str) -> bool:
@@ -360,6 +368,8 @@ class SecretOutputGuard:
         # Cannot be wrapped safely (background, nohup): deny with instructions. This needs
         # no interpreter, so it is decided before the interpreter check.
         if any(p.search(cmd) for p in UNSAFE_TO_WRAP):
+            import shlex   # here, not at the top: only a refused command gets here
+
             return self._deny(DENY_TEMPLATE.format(
                 pattern=hit.pattern[:90],
                 python=shlex.quote(python) if python else "python3",
