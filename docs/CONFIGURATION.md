@@ -1,7 +1,7 @@
 # Configuration — bulletproof-governance-plugin
 
 Everything here is optional: with no configuration the plugin runs its conservative
-default (two gates and four guards, see [INSTALL.md](INSTALL.md)) against neutral built-in
+default (two gates, four guards and the audit-step hook, see [INSTALL.md](INSTALL.md)) against neutral built-in
 defaults. A template of every environment variable is in
 [`config/governance.env.example`](../config/governance.env.example) (placeholders only).
 
@@ -96,6 +96,8 @@ the same directory reuses its own `migrated/` folder.
 | `GOVERNANCE_PLUGIN_ROOT` | slash commands, `guards/telegram_approval.py` | Where to import the plugin code from. Since 0.3.0 it no longer decides where state is written. | slash commands: `${CLAUDE_PLUGIN_ROOT}`; `telegram_approval.py`: `~/.claude/plugins/local/governance` |
 | `GOVERNANCE_MANIFESTS_DIR` | `governance/lib/manifest.py` | Static agent manifests. | `<data dir>/manifests` |
 | `GOVERNANCE_AUDIT_REQUIRE_TOKEN` | audit bus | Enforce the service-token write gate. | advisory |
+| `GOVERNANCE_AUDIT_CONTENT` | `hooks/audit_step.py` | `hash` stores only hashes and lengths of prompts, tool input and tool output, no text. Ignored with a root-owned policy directory. | `redacted` |
+| `GOVERNANCE_AUDIT_PAYLOAD_MAX` | `hooks/audit_step.py` | Bytes of redacted text kept per step (256 to 1048576). | `16384` |
 | `GOVERNANCE_APPROVAL_DIR` | approval gate | Local approval receipts (audit only — never consulted for a decision). | `~/.claude/state/approvals` |
 | `GOVERNANCE_APPROVAL_WAIT_S` | approval gate | Seconds the gate waits, after putting an approval request in front of the operator through the out-of-band approver, for that approver to report the approval, so a prompt approval releases the same call instead of deny, approve, retry. Only after a request actually reached the operator; a wait that ends unapproved is the usual deny (it says how long it waited). Whole seconds, capped at 300 so the gate still ends inside the hook's timeout; anything else means 0. It can only delay a send, never approve one. Not used by the `web` approver, which waits on its own (`GOVERNANCE_WEB_*`). | `0` (one check, no wait) |
 | `GOVERNANCE_OBSERVED_LOG` | approval gate | Log of outbound calls in the observe tier. | `~/.claude/state/outbound-observed.log` |
