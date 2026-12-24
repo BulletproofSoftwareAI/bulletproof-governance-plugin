@@ -115,3 +115,14 @@ jobs:
           "$PYTHON39" -I tests/audit_stdlib_smoke.py
         env:
           PYTHON39: ${{ steps.py39.outputs.python-path }}
+      # scripts/build-governance-venv.sh builds the root-owned hook venv from 3.9 with this
+      # exact file. Install it the same way into a fresh venv, so a pin that needs a newer
+      # Python fails here rather than in the sudo build, then import the dependency set and
+      # every hook entry point and probe the two PreToolUse hooks.
+      - run: |
+          "$PYTHON39" -m venv "$RUNNER_TEMP/hook-venv"
+          "$RUNNER_TEMP/hook-venv/bin/python" -c 'import sys; assert sys.version_info[:2] == (3, 9), sys.version'
+          "$RUNNER_TEMP/hook-venv/bin/python" -m pip install --require-hashes -r scripts/governance-venv-requirements.txt
+          "$RUNNER_TEMP/hook-venv/bin/python" -I tests/hook_venv_smoke.py
+        env:
+          PYTHON39: ${{ steps.py39.outputs.python-path }}

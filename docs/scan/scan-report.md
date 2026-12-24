@@ -94,6 +94,12 @@ are exploitable in this codebase:
   flags as credential-shaped. Reviewed: it is a session/identity id, not a
   secret. No sensitive value is logged.
 - **syft/trivy (low/info)** — inventory/SBOM notes, not vulnerabilities.
+- **hpack 4.1.0, CVE-2026-59980 (moderate), accepted for the Python 3.9 hook-venv set only**
+  (`scripts/governance-venv-requirements.txt`, re-locked after this scan). The fix, hpack
+  4.2.0, needs Python 3.10+. hpack is reached only through h2 for HTTP/2, and the
+  governance Qdrant client never enables `http2`, so it is not on a hook path.
+  `requirements.txt` and the 3.12 set carry 4.2.0; building the hook venv from a 3.12 base
+  removes it.
 
 ## Artifacts
 

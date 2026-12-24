@@ -4,6 +4,40 @@ All notable changes to this plugin. Versions follow semver; the version source i
 `.claude-plugin/plugin.json` (mirrored in `plugin.json`, `.claude-plugin/marketplace.json`
 and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
+## Unreleased
+
+### Added
+- **CI installs the Python 3.9 hook-venv set.** The `py39` job now installs
+  `scripts/governance-venv-requirements.txt` into a fresh 3.9 venv with the same
+  `pip install --require-hashes` command `scripts/build-governance-venv.sh` uses, then runs
+  `tests/hook_venv_smoke.py` (imports the dependency set and every hook entry point, and
+  probes `pre_tool_security` and `pre_tool_check` with a benign payload). A pin that needs a
+  newer Python now fails CI. It runs on Linux CPython 3.9 with OpenSSL, so it catches
+  `requires_python` mismatches, not macOS- or LibreSSL-specific breakage.
+
+### Fixed
+- **The Python 3.9 hook venv could not be built.** Dependabot bumps had pinned three packages
+  in `scripts/governance-venv-requirements.txt` that need Python 3.10+: grpcio 1.86.0,
+  portalocker 4.4.2 and hpack 4.2.0, so `pip install --require-hashes` stopped on
+  `/usr/bin/python3` (3.9.6) with "No matching distribution found for grpcio==1.86.0".
+  Re-locked for 3.9.6 with a 14-day cutoff: grpcio **1.80.1**, portalocker **3.2.0**,
+  hpack **4.1.0**; every other pin is unchanged.
+- **Known CVE accepted in the 3.9 set: hpack 4.1.0, CVE-2026-59980** (GHSA-8v8h-hg4w-mvq2,
+  moderate: unbounded integer decoding on malformed HPACK input). The only fixed release,
+  4.2.0, needs Python 3.10+, so no 3.9-compatible fix exists. Not reachable from the hooks:
+  hpack is used only by h2 for HTTP/2, the governance Qdrant client is built without
+  `http2` (`governance/lib/security/qdrant_client.py`; qdrant-client defaults to HTTP/1.1),
+  and gRPC uses its own C-core HPACK. The 3.10+ sets keep hpack 4.2.0. To be rid of it,
+  build the hook venv from a 3.12 base (`build-governance-venv.sh --base /abs/path/to/python3.12`).
+
+### Changed
+- httpx 0.28.1 → **0.29.0** in `requirements.in`, `requirements.txt` and
+  `scripts/governance-venv-requirements-py312.txt` (Dependabot #72). It needs Python 3.10+,
+  so the 3.9 set stays on 0.28.1.
+- The Python 3.12 hook set is resolved again with a cutoff of 2026-12-10: protobuf **7.37.0**
+  (#73), idna **3.22** (#75), pip 26.3.1, pydantic 2.14.4, pydantic-core 2.50.5 and PyYAML
+  6.0.4. The 3.9 set keeps its versions: these releases of protobuf and idna need Python 3.10+.
+
 ## 0.6.1 — 2026-12-22
 
 ### Fixed
