@@ -16,6 +16,7 @@ the plugin with no runtime state, under a scratch HOME. Checked:
   * a guard that cannot run (no Python, a missing file, a missing optional module or
     program) passes instead of failing or blocking.
 """
+import hashlib
 import json
 import os
 import re
@@ -382,6 +383,53 @@ def test_ordinary_tool_calls_pass_every_armed_hook(plugin):
     # Only the two commands that print a file mentioning .env / API_KEY are rewritten
     # (transparently piped through the redactor); everything else is untouched.
     assert len(rewrites) <= 2, rewrites
+
+
+# Everyday calls around the settings folder and the home folder. Each kind once stopped a check that read
+# commands too coarsely: redirects at the end, brace lists, patterns, reads with sed and awk, unknown variables,
+# subshells, MCP tools. F is the settings folder, H the home folder; the second item is the working directory.
+_AROUND_SETTINGS = [
+    # redirects at the end
+    ("mv ~/Downloads/a.pdf ~/ 2>/dev/null", None), ("mv notes.md ~/.claude/ 2>/dev/null", None), ("mv a.pdf ~/ 2>/dev/null || true", None),
+    ("ls F 2>/dev/null", None), ("cat F/policy.yaml 2>&1 | head -5", None), ("cp policy.yaml F/ 2>/dev/null", None),
+    ("cp policy.yaml F/ >/dev/null 2>&1", None), ("find F -name '*.json' 2>/dev/null | wc -l", None),
+    # brace lists
+    ("cp -R x/{skills,agents} ~/.claude/", None), ("cp dotfiles/.{zshrc,vimrc} ~/", None), ("ls ~/.claude/{skills,agents}", None),
+    ("wc -l F/{a,b}.json", None), ("mkdir -p ~/project/{src,tests}", None),
+    # patterns, and reads with sed and awk
+    ("sed -n '1,5p' F/*", None), ("sed -n '1,5p' F/*.json", None), ("cd F && sed -n '$p' audit.log", None),
+    ("awk 'NR < 5' F/*.log", None), ("awk -F: '{print $1}' F/policy.yaml 2>/dev/null", None), ("ls -la F/*", None), ("head -3 F/*.md", None),
+    ("chmod 600 F/*", None), ("chmod 600 F/*.json", None), ("cp F/*.json /tmp/backup/", None),
+    # single files and other folders
+    ("ln -s ~/dotfiles/claude/skills ~/.claude/", None), ("rsync -a policy.yaml F/", None), ("cp -a other.json F/", None),
+    ("cp -r skills/ ~/.claude/", None), ("rsync -a --exclude .claude plain/ ~/", None), ("cp -R F /tmp/backup", None),
+    # variables and subshells
+    ('mv "$f" "$OUT/$year/$name"', "H"), ('rm "$dir/$f"', "H/.claude"), ('mv "$f" "$dir/$f"', "H/.claude"), ("(cd ~ && ls); tar xf a.tar", None),
+    # MCP tools and Claude Code's own reading tools
+    ("mcp__fs__copy_directory", {"source": "H/.claude/governance", "destination": "/tmp/backup"}),
+    ("mcp__lsp__rename_symbol", {"workspace": "H", "symbol": "a"}), ("mcp__cloud__delete_item", {"root": "/", "path": "/a/b"}),
+    ("mcp__fs__list_directory", {"path": "H/.claude/governance"}), ("mcp__fs__search_files", {"path": "H/.claude", "pattern": "*.json"}),
+    ("Grep", {"pattern": "deny", "path": "H/.claude/governance"}), ("Glob", {"pattern": "**/*.json", "path": "H/.claude/governance"}),
+]
+
+
+@pytest.mark.parametrize("call,where", _AROUND_SETTINGS, ids=[c for c, _ in _AROUND_SETTINGS])
+def test_everyday_calls_around_the_settings_pass_every_armed_hook(plugin, call, where):
+    root, home, work = plugin
+    here = lambda s: re.sub(r"\bH(?=/|$)", str(home), s)
+    if isinstance(where, dict):
+        payload = _payload(call, {k: here(v) for k, v in where.items()}, work)
+    else:
+        payload = _payload("Bash", {"command": re.sub(r"(?<= )F(?=[/ ]|$)", "~/.claude/governance", call)}, here(where) if where else work)
+    ran = 0
+    for event, matcher, hook in _entries():
+        if event == "PreToolUse" and _matches(matcher, payload["tool_name"]):
+            ran += 1
+            out = _run_cmd(hook["command"], root, home, work, payload)
+            assert not _blocked(out), (hook["command"], out)
+            assert not _rewritten(out), (hook["command"], out)
+            assert "permissionDecision" not in (out.get("hookSpecificOutput") or {}), (hook["command"], out)   # nor "ask"
+    assert ran
 
 
 # --------------------------------------------------------------- off switches --
@@ -926,6 +974,34 @@ def test_the_rewrite_lets_what_follows_it_run(plugin):
         assert "rc=3" in p.stdout and "AFTER" in p.stdout, (shell, p.stdout, p.stderr)
 
 
+def _documented_endings():
+    text = (ROOT / "docs" / "CONFIGURATION.md").read_text()
+    listed = text.split("of these endings: ")[1].split("number (")[0]
+    return re.findall(r"`(\w+)`", listed)
+
+
+@pytest.mark.parametrize("name", [".envrc", ".env_mycompany", "app.env2", "app.env_*"]
+                         + ["app.env_" + e for e in _documented_endings()])
+def test_an_env_file_with_a_documented_ending_is_masked(plugin, name):
+    root, home, work = plugin
+    out = _run_guard("secret_output_guard", root, home, work, "Bash", {"command": "cat " + name})
+    assert _rewritten(out), out
+
+
+@pytest.mark.parametrize("cmd", [
+    "grep -rn self.env_name src", "grep -rn config.env_file src", "grep -rn msg.envelope src", "grep -rn env_test src",
+    "cat app.env_mycompany"])
+def test_a_name_in_code_and_an_undocumented_ending_are_left_alone(plugin, cmd):
+    root, home, work = plugin
+    assert not _fired(_run_guard("secret_output_guard", root, home, work, "Bash", {"command": cmd}))
+
+
+def test_the_documented_endings_are_the_ones_of_the_vendored_core():
+    source = (ROOT / "guards/_vendor/bulletproof_core/policies/secret_output_guard.py").read_text()
+    listed = re.search(r"^ENV_FILE_ENDINGS = \((.*?)\)", source, re.M | re.S).group(1)
+    assert re.findall(r'"(\w+)"', listed) == _documented_endings()
+
+
 def test_no_environment_variable_can_switch_a_guard_off(plugin):
     """The off switches are config keys only. Any name a settings.json `env` block could
     plausibly use is ignored."""
@@ -957,8 +1033,12 @@ def test_no_python_passes_quietly(plugin):
 
 def test_a_missing_guard_file_or_unknown_name_passes(plugin):
     root, home, work = plugin
+    # self_kill_guard is decided by the vendored bulletproof-core; its own file is the
+    # fallback. With the file gone the core still decides; with both gone, it passes.
     (root / "guards" / "self_kill_guard.py").unlink()
     t, ti, _ = _dangerous("self_kill_guard", work)
+    assert _blocked(_run_guard("self_kill_guard", root, home, work, t, ti))
+    shutil.rmtree(root / "guards" / "_vendor" / "bulletproof_core")
     assert _run_guard("self_kill_guard", root, home, work, t, ti) == {}
     p = subprocess.run(["/bin/bash", "-p", str(root / "hooks" / "guard_run.sh"), "no_such_guard"],
                        input="{}", capture_output=True, text=True, env=_env(root, home))
@@ -978,8 +1058,19 @@ def test_destructive_guard_works_without_its_optional_text_masking_module(plugin
 def test_self_kill_guard_without_ps_still_passes_ordinary_kills(plugin):
     root, home, work = plugin
     g = root / "guards" / "self_kill_guard.py"
-    g.write_text(g.read_text().replace('("/bin/ps", "/usr/bin/ps")',
-                                       '("/nonexistent/ps", "/nonexistent/ps2")'))
+    # The guard file is the fallback; the vendored core's hook adapter lists the
+    # processes when it decides. Both lose ps (the adapter re-pinned, so it runs).
+    adapter = root / "guards" / "_vendor" / "bulletproof_core" / "adapters" / "claude_code_hook.py"
+    for f in (g, adapter):
+        text = f.read_text()
+        assert text.count('("/bin/ps", "/usr/bin/ps")') == 1, f
+        f.write_text(text.replace('("/bin/ps", "/usr/bin/ps")',
+                                  '("/nonexistent/ps", "/nonexistent/ps2")'))
+    record_path = root / "guards" / "_vendor" / "VENDORED.json"
+    record = json.loads(record_path.read_text())
+    rel = "bulletproof_core/adapters/claude_code_hook.py"
+    record["files"][rel] = hashlib.sha256(adapter.read_bytes()).hexdigest()
+    record_path.write_text(json.dumps(record))
     out = _run_guard("self_kill_guard", root, home, work, "Bash", {"command": "pkill -f 'node server.js'"})
     assert not _blocked(out), out
     # A broadcast needs no process list to be recognised.
@@ -998,4 +1089,9 @@ def test_a_crashing_guard_passes(plugin):
     g = root / "guards" / "credential_write_guard.py"
     g.write_text("raise RuntimeError('broken install')\n")
     t, ti, _ = _dangerous("credential_write_guard", work)
+    # Decided by the vendored core, which does not read the guard file.
+    assert _blocked(_run_guard("credential_write_guard", root, home, work, t, ti))
+    # The core broken too (it fails its pin): the guard file runs, crashes, and passes.
+    policy = root / "guards" / "_vendor" / "bulletproof_core" / "policies" / "credential_write_guard.py"
+    policy.write_text("raise RuntimeError('broken install')\n")
     assert _run_guard("credential_write_guard", root, home, work, t, ti) == {}

@@ -1,0 +1,14 @@
+{
+  "exceptions": [
+    {
+      "path": "src/plugin/__init__.py",
+      "line": "from .loader import load  # noqa: F401",
+      "reason": "re-exported for the entry point; removing it breaks plugin discovery"
+    },
+    {
+      "path": "tests/test_upload.py",
+      "line": "@pytest.mark.skip(reason=\"upstream S3 mock bug, see issue 214\")",
+      "reason": "the mock library mishandles multipart uploads; re-enable when issue 214 is fixed"
+    }
+  ]
+}

@@ -36,18 +36,46 @@ guards, root-owned; when it exists, yours is not read.
 
 The guard runs in this process (runpy), with the same argv[0], __file__ and interpreter as
 when it is run directly, so its own behaviour and failure posture are unchanged, apart
-from the PLUGIN_ARMED flag it is given.
+from the PLUGIN_ARMED flag it is given. (The three guards below that bulletproof-core
+decides run as the core's hook entry instead; their own file is the fallback.)
+
+BULLETPROOF-CORE. secret_output_guard, credential_write_guard and self_kill_guard are
+ported to bulletproof-core, whose policies of the same names decide here instead: the core
+is vendored under _vendor/bulletproof_core (_vendor/VENDORED.json pins the source commit
+and each file's sha256; scripts/update_vendored_core.py refreshes it), and its Claude
+Code hook entry runs in this process. Its golden corpus replays each guard's recorded
+decisions through the policy with zero unlisted differences (each policy's docstring says
+where it is stricter). Each vendored file is read once, checked against its pin, and
+executed from those bytes (never searched for on sys.path); _vendor/
+must not be a symlink and no file in it may resolve outside it (the compiled code is
+cached in __pycache__, keyed by the source's pin). When the core cannot be
+loaded that way, does not know the policy, or gives no answer that can be used (it crashes,
+takes longer than CORE_SECONDS, prints something else, or passes the call with a note that
+something went wrong), the guard's own file decides, as before. A note on stderr names the
+core's version and what to update. LIMIT: a core that blocks or ignores the time limit, or leaves a
+thread running, can still hang until the hook's own, and Claude Code then lets the call through. The guards' own files stay: they are
+what the second-workstation installer copies, and what a guard falls back to.
 """
+import importlib
+import importlib.util
 import io
 import json
+import marshal
 import os
 import pwd
 import runpy
+import signal
 import stat
 import sys
 
 GUARDS = (
     "destructive_action_guard",
+    "secret_output_guard",
+    "credential_write_guard",
+    "self_kill_guard",
+)
+# Decided by the vendored bulletproof-core policy of the same name (see BULLETPROOF-CORE).
+CORE_POLICIES = (
     "secret_output_guard",
     "credential_write_guard",
     "self_kill_guard",
@@ -235,6 +263,301 @@ def targets_switch_file(payload):
         return False
 
 
+def _vendor_dir():
+    return os.path.join(os.path.dirname(os.path.realpath(__file__)), "_vendor")
+
+
+def _read_pinned(vendor):
+    """{module name: (path, source bytes, is_package)} for every vendored module, each file
+    read once and checked against its sha256 in _vendor/VENDORED.json. Raises ImportError
+    when _vendor/ is a symlink, the record is unreadable, or any recorded file is missing,
+    is not a regular file, sits under a symlinked directory, or differs from its pin."""
+    if os.path.islink(vendor):
+        raise ImportError("_vendor/ is a symlink")
+    plain_dirs = set()
+
+    def read(path, rel):
+        # Confinement without a realpath per file: a plain relative path, every directory
+        # on the way a real directory (lstat, never a symlink), and the file itself opened
+        # with O_NOFOLLOW, so nothing outside _vendor/ can be reached.
+        parts = rel.split("/")
+        if rel.startswith("/") or any(part in ("", ".", "..") for part in parts):
+            raise ImportError("%r is not a plain relative path" % rel)
+        for depth in range(1, len(parts)):
+            sub = os.path.join(vendor, *parts[:depth])
+            if sub not in plain_dirs:
+                if not stat.S_ISDIR(os.lstat(sub).st_mode):
+                    raise ImportError("%s is not a plain directory" % sub)
+                plain_dirs.add(sub)
+        # Non-blocking and regular files only: a FIFO must never stall the hook.
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(fd, "rb") as fh:
+            if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                raise ImportError("%s is not a regular file" % path)
+            if os.fstat(fh.fileno()).st_size > _MAX_VENDORED_BYTES:
+                raise ImportError("%s is larger than any vendored file" % path)
+            return fh.read()
+
+    try:
+        record = json.loads(read(os.path.join(vendor, "VENDORED.json"), "VENDORED.json")
+                            .decode("utf-8"))
+        files = record["files"]
+        modules = {}
+        for rel, digest in files.items():
+            path = os.path.join(vendor, rel)
+            data = read(path, rel)
+            if _sha256(data).hexdigest() != digest:
+                raise ImportError("%s differs from its pin in VENDORED.json" % rel)
+            if not rel.endswith(".py"):
+                continue
+            parts = rel[:-3].split("/")
+            package = parts[-1] == "__init__"
+            name = ".".join(parts[:-1] if package else parts)
+            modules[name] = (path, data, package, digest)
+    except ImportError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - a missing file, bad JSON, a symlink (ELOOP)
+        raise ImportError("the vendored core is not as pinned (%s)" % type(exc).__name__)
+    if "bulletproof_core" not in modules:
+        raise ImportError("VENDORED.json records no bulletproof_core package")
+    return modules
+
+
+class _PinnedCore(object):
+    """Serves the bulletproof_core modules from the source bytes that were checked against
+    their pins, so no file is read twice and no other bulletproof_core (sys.path,
+    PYTHONPATH) can be imported in this process. The compiled code is cached next to the
+    source (``__pycache__/<name>.<tag>.pinned``), keyed by the interpreter's magic number
+    and the source's pinned sha256, and read only from a cache directory and file inside
+    _vendor/ that the source's owner owns and no one else may write: the entry has the
+    same trust as the source beside it."""
+
+    def __init__(self, modules):
+        self.modules = modules
+
+    def find_spec(self, name, path=None, target=None):
+        if name != "bulletproof_core" and not name.startswith("bulletproof_core."):
+            return None
+        entry = self.modules.get(name)
+        if entry is None:
+            raise ModuleNotFoundError("%s is not vendored" % name, name=name)
+        spec = importlib.util.spec_from_loader(name, self, origin=entry[0],
+                                               is_package=entry[2])
+        spec.has_location = True
+        return spec
+
+    def create_module(self, spec):
+        return None
+
+    def exec_module(self, module):
+        path, data, _, digest = self.modules[module.__name__]
+        exec(_pinned_code(path, data, digest), module.__dict__)
+
+
+_MAX_VENDORED_BYTES = 4 * 1024 * 1024
+# How long the core may take. The hooks have 10 seconds or more (hooks/hooks.json), and the
+# guard's own file must still fit in when the core gives no answer.
+CORE_SECONDS = 4
+
+
+def _sha256(data):
+    """sha256 from CPython's built-in module when there is one: importing hashlib loads
+    OpenSSL, about 4 ms on every hook call."""
+    for name in ("_sha2", "_sha256"):   # 3.12+, then 3.9-3.11
+        try:
+            return importlib.import_module(name).sha256(data)
+        except (ImportError, AttributeError):
+            continue
+    import hashlib
+    return hashlib.sha256(data)
+
+
+def _trusted_like(st, owner):
+    """True when ``st`` belongs to ``owner`` and only the owner may write it."""
+    return st.st_uid == owner and not st.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+
+
+def _own_cache_dir(path):
+    """``__pycache__`` beside ``path`` (whose directories _read_pinned found plain) when it
+    is itself a plain directory (lstat: not a symlink), owned by the source's owner and
+    writable only by it, creating it if absent; None otherwise (a root-owned install the
+    user cannot write then compiles on every call)."""
+    cache_dir = os.path.join(os.path.dirname(path), "__pycache__")
+    try:
+        owner = os.lstat(path).st_uid
+        if not os.path.lexists(cache_dir):
+            os.mkdir(cache_dir, 0o755)
+        st = os.lstat(cache_dir)
+        if not stat.S_ISDIR(st.st_mode) or not _trusted_like(st, owner):
+            return None
+    except OSError:
+        return None
+    return cache_dir, owner
+
+
+def _pinned_code(path, data, digest):
+    """The code object for ``data`` (the pinned source at ``path``), from the cache when its
+    key matches, else compiled and (best effort) cached. The cache is used only in the
+    package's own __pycache__ directories, inside _vendor/; anywhere else it is ignored."""
+    tag = getattr(sys.implementation, "cache_tag", None)
+    key = importlib.util.MAGIC_NUMBER + bytes.fromhex(digest)
+    cache = None
+    found = _own_cache_dir(path) if tag else None
+    if found:
+        cache_dir, owner = found
+        cache = os.path.join(cache_dir, "%s.%s.pinned" % (os.path.basename(path)[:-3], tag))
+        try:
+            fd = os.open(cache, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
+            with os.fdopen(fd, "rb") as fh:
+                st = os.fstat(fh.fileno())
+                if stat.S_ISREG(st.st_mode) and _trusted_like(st, owner):
+                    blob = fh.read(16 * 1024 * 1024)
+                    # marshal runs no code on load, but the code it returns is run: the
+                    # entry is trusted exactly as the source beside it is (same directory
+                    # inside _vendor/, same owner, writable by no one else), and is used
+                    # only for the source bytes whose pin is in its key.
+                    if blob[:len(key)] == key:
+                        return marshal.loads(blob[len(key):])
+        except (OSError, ValueError, EOFError, TypeError):
+            pass
+    code = compile(data, path, "exec", dont_inherit=True)
+    if cache and not sys.dont_write_bytecode:
+        try:
+            import tempfile   # only when writing: keeps the cached path's start-up short
+            fd, tmp = tempfile.mkstemp(dir=cache_dir, suffix=".tmp")
+            try:
+                with os.fdopen(fd, "wb") as fh:
+                    fh.write(key + marshal.dumps(code))
+                os.replace(tmp, cache)   # stays 0600: only the owner ever reads it
+            except BaseException:
+                os.unlink(tmp)
+                raise
+        except Exception:  # noqa: BLE001 - a read-only install just compiles every time
+            pass
+    return code
+
+
+def load_core_hook(name):
+    """The vendored core's Claude Code hook module, with policy ``name`` imported, served
+    from the pinned bytes of _vendor/bulletproof_core only. Raises ImportError (or whatever
+    the import raised) when that is not possible; the caller then runs the guard's file."""
+    if any(m == "bulletproof_core" or m.startswith("bulletproof_core.") for m in sys.modules):
+        raise ImportError("a bulletproof_core module was already loaded")
+    finder = _PinnedCore(_read_pinned(_vendor_dir()))
+    sys.meta_path.insert(0, finder)
+    try:
+        hook = importlib.import_module("bulletproof_core.adapters.claude_code_hook")
+        importlib.import_module("bulletproof_core.policies." + name)
+        # An older core can match its pins and still not be able to decide.
+        if not callable(getattr(hook, "main", None)):
+            raise ImportError("the core's hook has no main")
+        sys.modules["bulletproof_core.policies"].get_policy(name)   # KeyError: it does not know it
+    except BaseException:
+        sys.meta_path.remove(finder)   # leave nothing behind for the fallback run
+        for m in [m for m in sys.modules
+                  if m == "bulletproof_core" or m.startswith("bulletproof_core.")]:
+            del sys.modules[m]
+        raise
+    return hook
+
+
+class _CoreTooSlow(BaseException):
+    pass
+
+
+def _usable(text):
+    """True for what the core prints: nothing (the call passes), a deny or ask, or a rewritten
+    input. It never prints an "allow", which would skip Claude Code's permission prompt."""
+    if not text.strip():
+        return True
+    try:
+        answer = json.loads(text)["hookSpecificOutput"]
+        return answer.get("permissionDecision") in ("deny", "ask") or (
+            "permissionDecision" not in answer and isinstance(answer.get("updatedInput"), dict))
+    except RecursionError:   # a rewritten input nested very deeply, which the core can print
+        return text.startswith('{"hookSpecificOutput": {')
+    except Exception:  # noqa: BLE001 - anything else is not an answer
+        return False
+
+
+def _core_identity():
+    """The vendored core's version and commit, as far as they can be read. Only for a note."""
+    import re
+
+    def find(rel, pattern):
+        try:
+            fd = os.open(os.path.join(_vendor_dir(), rel), os.O_RDONLY | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as fh:
+                if stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                    return re.search(pattern, fh.read(64 * 1024).decode("utf-8")).group(1)
+        except (OSError, ValueError, AttributeError):
+            pass
+        return "unknown"
+
+    return "version %s, commit %s" % (
+        find("bulletproof_core/__init__.py", r'(?m)^__version__ = "([\w.+-]{1,40})"'),
+        find("VENDORED.json", r'"commit": *"([0-9a-f]{7})'))
+
+
+def run_core(name, raw):
+    """Decide with the vendored core policy ``name`` on the hook input ``raw`` (bytes); None
+    when the core gives no usable answer (the caller then runs the guard's own file)."""
+    said, noted, late = io.StringIO(), io.StringIO(), []
+
+    def too_slow(_signum, _frame):
+        late.append(True)   # kept: the core turns an exception in a policy into a pass
+        raise _CoreTooSlow()
+
+    streams = sys.stdin, sys.stdout, sys.stderr
+    problem, step = None, "be loaded"
+    # The answer is what the core writes to sys.stdout. Descriptor 1 is the null device while it
+    # runs, so nothing it writes there can stand in front of the answer or take its place.
+    real_out = os.dup(1)
+    null = os.open(os.devnull, os.O_WRONLY)
+    os.dup2(null, 1)
+    os.close(null)
+    before = signal.signal(signal.SIGALRM, too_slow)
+    signal.setitimer(signal.ITIMER_REAL, CORE_SECONDS)
+    try:
+        hook = load_core_hook(name)
+        step = "decide"
+        args = [name]
+        if name == "secret_output_guard":
+            args += ["--redactor", os.path.join(HERE, "redact-secrets.py")]
+        sys.stdin = io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8")
+        sys.stdout, sys.stderr = said, noted
+        code = hook.main(args)
+        if code != 0:
+            problem = "it returned %.40r, not 0" % (code,)
+        elif not _usable(said.getvalue()):
+            problem = "its answer cannot be read"
+        elif noted.getvalue() and not said.getvalue():
+            problem = "it reported a problem"
+    except BaseException as exc:  # noqa: BLE001 - a missing, broken, foreign or older core
+        problem = type(exc).__name__
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
+    sys.stdin, sys.stdout, sys.stderr = streams
+    try:
+        sys.stdout.flush()   # what the core left in the first stdout's buffer goes to the null device
+    except (OSError, ValueError):
+        pass
+    os.dup2(real_out, 1)
+    os.close(real_out)
+    if late:
+        problem = "no answer in %d seconds" % CORE_SECONDS
+    if noted.getvalue():
+        sys.stderr.write(noted.getvalue()[:2000])
+    if problem is None:
+        sys.stdout.write(said.getvalue())
+        return 0
+    _note("the vendored bulletproof-core could not %s (%s); running %s.py. The core is %s. If this "
+          "note keeps coming, update the governance plugin: it brings the core it needs."
+          % (step, problem, name, _core_identity()))
+    return None
+
+
 def main(argv):
     name = argv[1] if len(argv) > 1 else ""
     if name not in GUARDS:
@@ -262,6 +585,15 @@ def main(argv):
         except Exception:
             pass
         return 0
+    if name in CORE_POLICIES:
+        try:
+            raw = sys.stdin.buffer.read()
+        except Exception:  # noqa: BLE001
+            raw = b""
+        if run_core(name, raw) is not None:
+            return 0
+        # The guard reads the same payload, a byte that is not UTF-8 included (as under -X utf8).
+        sys.stdin = io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8", errors="surrogateescape")
     path = os.path.join(HERE, name + ".py")
     if not os.path.isfile(path):
         _note("%s is missing (passing)" % path)

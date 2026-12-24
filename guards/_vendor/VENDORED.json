@@ -1,0 +1,19 @@
+{
+  "commit": "891879719ffe2aed72a81b9f8b42794f6bab5ff7",
+  "files": {
+    "bulletproof_core/LICENSE": "35596ce6266a0b700a85b47545bc8c7382365a2c11477fe3deaaad149eaf3bec",
+    "bulletproof_core/__init__.py": "94f3839836e84673ace48062ab95bac25d9e4bb6a5c4b7c567b3f1f6460024ec",
+    "bulletproof_core/adapters/__init__.py": "2b25a416c3b311bd85681dfbc1315e2252b27a474d1566911de4a5b9575b7481",
+    "bulletproof_core/adapters/claude_code.py": "c3e3e57836e1ecdd36d2d8408e07421c654fa6bca80bb6b619999b4b2ee82252",
+    "bulletproof_core/adapters/claude_code_hook.py": "cdeb1f5d90c409d97bab01c90ac39419a23874601adc43a97fd2bb08db85202b",
+    "bulletproof_core/adapters/claude_code_transcript.py": "d6d239fa467ae9914adce0c9e2c1fadeab7799ac2ad5441c445b6898f146f77b",
+    "bulletproof_core/events.py": "28c58c99bbbc21da7ce41b6f8fd285995e8d3307b893dadc77da3cd5bf8f01c0",
+    "bulletproof_core/policies/__init__.py": "bff4093755246b2709e00e1cf080100d3283a32990b073a1868e2f856025d849",
+    "bulletproof_core/policies/base.py": "01d0216275a0f02a9fa3bcdd999cc0a4f16054ce3f7c90dd7e480742e73569c8",
+    "bulletproof_core/policies/credential_write_guard.py": "c3349e8aeb71b657b9825cc01be455dd39564494b0d2152f8e687db4b054c6b5",
+    "bulletproof_core/policies/secret_output_guard.py": "2b516bce6c70e717ea9fc19bfc1f623b40632a3679b9f2dfc6a2c6d6ca33a08b",
+    "bulletproof_core/policies/self_kill_guard.py": "88e98d31f7f5f2d81f10586380c7f3960907c2cef4986b412bd6f4b4e74ae583",
+    "bulletproof_core/verdict.py": "f0a31be80b64706306079c714ea1250f7d99bfb1a98a9c6f824f45b2143c9deb"
+  },
+  "source": "https://github.com/BulletproofSoftwareAI/bulletproof-core"
+}

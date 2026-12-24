@@ -7,18 +7,6 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 ## Unreleased
 
 ### Added
-- **Five more opt-in guards** (none registered in `hooks/hooks.json`; see `guards/README.md`):
-  `session_collision_guard.py` (a write to a file that changed since this session read it,
-  or that another session wrote recently; shadow by default), `leftover_cleanup_gate.py`
-  (Stop: background shells, agents or throwaway containers this session started are still
-  running and unnamed), `decision_nudge.py` (advisory: record the answer to an
-  AskUserQuestion as a decision), `memory_first_gate.py` (recall memory before
-  infrastructure commands; advisory note before broad searches) and
-  `memory_markup_guard.py` (deny a memory write whose content ends in leaked tool-call
-  markup). Environment-specific values (tool names, infrastructure patterns, wording) come
-  from `guards/memory-guards.json` (example in `guards/examples/`) or environment variables;
-  memory tool names default to bulletproof-memory's `memory_recall` / `memory_store`. Each
-  has a script suite under `guards/tests/` with positive and negative controls.
 - **CI installs the Python 3.9 hook-venv set.** The `py39` job now installs
   `scripts/governance-venv-requirements.txt` into a fresh 3.9 venv with the same
   `pip install --require-hashes` command `scripts/build-governance-venv.sh` uses, then runs
@@ -46,6 +34,98 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 - httpx 0.28.1 → **0.29.0** in `requirements.in`, `requirements.txt` and
   `scripts/governance-venv-requirements-py312.txt` (Dependabot #72). It needs Python 3.10+,
   so the 3.9 set stays on 0.28.1.
+- The Python 3.12 hook set is resolved again with a cutoff of 2026-12-10: protobuf **7.37.0**
+  (#73), idna **3.22** (#75), pip 26.3.1, pydantic 2.14.4, pydantic-core 2.50.5 and PyYAML
+  6.0.4. The 3.9 set keeps its versions: these releases of protobuf and idna need Python 3.10+.
+
+## 0.6.1 — 2026-12-22
+
+### Fixed
+- **The secret-output guard leaves names in code alone.** A search for `self.env_name`, `config.env_file` or
+  `msg.envelope` runs unchanged again, also under a narrow allow rule such as `Bash(grep:*)`. Files such as `.envrc`
+  and `app.env_old` are still masked. The guard goes by a list of endings, and **an env file with another ending is
+  shown**, for example `app.env_mycompany` (docs/CONFIGURATION.md, "Guards armed on install", has the list). That now
+  holds for a few fixed file names too, which 0.5.0 masked with every ending. A name in code that looks like a file,
+  such as `self.env_test`, is still rewritten.
+- The self-kill guard no longer prints Python's warning about a nested set for a `pkill` pattern such as
+  `[[:space:]]dev$`. The decision is the same.
+
+## 0.6.0 — 2026-12-22
+
+**Upgrading from 0.5.0: what the guards armed on install decide differently.**
+- **Rewritten instead of passed:** a command that prints something and contains a name that runs on after `.env`:
+  a file such as `.envrc` or `app.env_old`, but also a name in code such as `msg.envelope` or `self.env_name`.
+  Secrets are masked in its output. Not affected are `os.environ` and names that end in `.environment`.
+  Claude Code no longer treats a rewritten command as a plain search, and it matches no narrow allow rule such as
+  `Bash(grep:*)`: you may get a prompt, and a non-interactive `-p` run is denied. The way out: allow
+  `Bash` more broadly, or search for a part of the name (`env_name` instead of `self.env_name`).
+- **Refused instead of passed:** the same commands with `&` at the end or under `nohup`. Run them without the
+  background part, or pipe them through the redactor as the refusal shows.
+- **Refused instead of passed:** `kill ${PPID:-0}`, `p=$PPID; kill $p`, `sh -c 'kill $PPID'` and `bash -c 'kill 0'`,
+  which signal the session itself. Name the process id you mean.
+- **Known false alarm of the self-kill guard:** text that contains `sh -c "kill 0"`, also in a message or for a
+  container. The refusal then wrongly says that the session is the target. Put the text into a file.
+- **The guards protect against accidents.** Not every way to print the environment, and not every way to end the
+  session, is recognised.
+- **Rare further refusals:** a key in the field `file_text` or `new_str` of a write tool the guard covers, and a
+  `pkill` pattern with a character class that could fit the session.
+- The refusal of the credential guard no longer recommends one particular secret vault.
+- Each guard keeps its off switch in `~/.claude/governance/guards.json`; edit it by hand, outside the session
+  (docs/CONFIGURATION.md, "Guards armed on install").
+
+### Fixed
+- **The suppression guard refuses loosenings it let pass.** A coverage or warnings threshold dropped
+  from one of two jobs, or weakened behind another key on its line; a threshold or strictness setting
+  moved to a table where it has no effect; a rule taken out of `select`; an entry in a nested ignore
+  list such as codecov's; and a saved diff that ends inside its metadata, which is now an error (exit 2).
+  These checks only add refusals: everything the guard refused before is still refused, and a test keeps
+  544 of those verdicts. Some honest edits are refused with them, for example a threshold moved to
+  another table or a selected rule the tool has renamed. The guard's docstring lists them, and an
+  exception record for the line lets them pass.
+- **The suppression guard refuses every change to a CI line that names a check tool.** `pytest` replaced by
+  `echo pytest` or `pip install pytest`, a check dropped from one of two jobs, a check narrowed to one folder: the
+  line must come back word for word. Honest changes to such a line are refused too and need an exception entry.
+  Not compared are the values of `needs`, `key`, `restore-keys`, `name` and `id`, plain install lines and the
+  version in an unquoted `uses: action@version`. A line that stays word for word but no longer runs, for example
+  with a new `if:` above it, is still not noticed.
+- **The guard prints the exception entry to add,** with file and line filled in. An entry whose reason is empty or
+  still the placeholder is refused.
+
+### Changed
+- **Three armed guards decide with bulletproof-core.** `secret_output_guard`,
+  `credential_write_guard` and `self_kill_guard` run as the bulletproof-core policies of the
+  same name, vendored and pinned under `guards/_vendor/bulletproof_core/`
+  (`guards/_vendor/VENDORED.json`; update with `scripts/update_vendored_core.py`).
+  bulletproof-core's golden corpus (the guards' recorded decisions) replays through
+  `guards/plugin_guard.py` with zero unlisted differences. Outside it the policies are
+  stricter in places, never looser, as each policy's docstring says: some inputs the guards
+  passed are now refused, and the scans are linear where the guards' had quadratic inputs.
+  The launcher checks every vendored file against its pin before running any. If the core
+  cannot be loaded that way, does not know the policy, crashes, takes longer than 4 seconds or
+  gives an answer that cannot be read, the guard's own file decides, as before, and a note on
+  stderr names the core's version and what to update. Limit: a core that ignores this time
+  limit can hang until the hook's own, and the call then passes. `hooks/hooks.json` is unchanged,
+  and so are the guard files, apart from the wording of one refusal in `credential_write_guard.py`; its pin in
+  `scripts/install-second-workstation-core-guards.sh` is updated.
+
+### Added
+- **Suppression guard (W2-7)**, `guards/suppression_guard.py`: a deterministic diff check that refuses an added suppression marker, a newly skipped or focused test, or loosened lint, test, scan or CI configuration unless an exception record (`.bulletproof/suppression-exceptions.json`, read from the side being checked) names the file, the line and the reason; in `--base` mode the entries a change adds to the record are printed. Runs on `--base REF [--head REF]` (the working tree, untracked files included, or a pull request's merge-base diff) or on a saved diff (`--diff`). Exit 0 passed, 1 refused, 2 could not check (fails closed, also on a truncated or non-diff input). Standard library only, Python 3.9+. Not a hook: run it in CI or as a pre-commit step. `guards/tests/test_suppression_guard.py` pairs refusals with passing twins (exception record, a line re-added in the same hunk, prose in a doc file, a raised threshold).
+- **Five more opt-in guards** (none registered in `hooks/hooks.json`; see `guards/README.md`):
+  `session_collision_guard.py` (a write to a file that changed since this session read it,
+  or that another session wrote recently; shadow by default), `leftover_cleanup_gate.py`
+  (Stop: background shells, agents or throwaway containers this session started are still
+  running and unnamed), `decision_nudge.py` (advisory: record the answer to an
+  AskUserQuestion as a decision), `memory_first_gate.py` (recall memory before
+  infrastructure commands; advisory note before broad searches) and
+  `memory_markup_guard.py` (deny a memory write whose content ends in leaked tool-call
+  markup). Environment-specific values (tool names, infrastructure patterns, wording) come
+  from `guards/memory-guards.json` (example in `guards/examples/`) or environment variables;
+  memory tool names default to bulletproof-memory's `memory_recall` / `memory_store`. Each
+  has a script suite under `guards/tests/` with positive and negative controls.
+
+### Dependencies
+- The optional governance environment: certifi 2026.11.20, exceptiongroup 1.3.2, grpcio 1.86.0, hpack 4.2.0 and
+  portalocker 4.4.2. For development: fastapi 0.166.0 and starlette 1.10.0.
 
 ## 0.5.0 — 2026-12-13
 

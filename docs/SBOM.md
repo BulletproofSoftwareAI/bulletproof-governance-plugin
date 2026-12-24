@@ -2,7 +2,9 @@
 
 Software Bill of Materials for the `governance` package. This is a pure-Python
 project with no compiled code. It vendors a few Python files from sibling projects:
-`guards/_vendor/stop_chain.py`, and `scripts/vendor/` (`completion_claim_gate.py`,
+`guards/_vendor/stop_chain.py`, `guards/_vendor/bulletproof_core/` (a pinned subset of
+bulletproof-core, Apache-2.0, standard library only; `guards/_vendor/VENDORED.json` records
+the source commit and every file's sha256), and `scripts/vendor/` (`completion_claim_gate.py`,
 `notify_shim.py`, `harness/emit.py`, `harness/gates.py`), the files the hardened installers
 pin (docs/HARDENED-MODE.md); guards/README.md says where `stop_chain.py` comes from. The direct dependencies are declared in `pyproject.toml` (core) and
 `requirements.in` (core + runtime-security), and `requirements.txt` locks them.
