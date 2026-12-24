@@ -22,7 +22,7 @@ remediation timeline after triage.
 
 ## Supported versions
 
-This project is pre-1.0 (the `0.3.x` line). Security fixes are applied to the
+This project is pre-1.0 (the `0.6.x` line). Security fixes are applied to the
 `main` branch. Pin to a commit SHA if you need a stable reference.
 
 ## Scope
@@ -79,7 +79,7 @@ What the default tier does guarantee since the 2026-11-10 review fixes:
   is hashed up to the size it had at open (at most 64 MiB); a larger file, or one that
   grows or shrinks while it is read, is an unreadable payload (a deny).
 - The install gate (`guards/install_gate_guard.py`, since 0.3.8, opt-in). Operator ruling 2
-  for 0.3.8 (Marc, 2026-11-19, "Allowlist, refusals to approver"), which replaces the
+  for 0.3.8 (operator, 2026-11-19, "Allowlist, refusals to approver"), which replaces the
   per-form reading below as the decision: (1) a command that MENTIONS an install-capable
   tool anywhere (any case, as a word or a part of a path: pip, pipx, ensurepip, virtualenv,
   `-m venv`, uv, poetry, pdm, conda, mamba, npm, npx, pnpm, yarn, bun, corepack, gem, cargo,
@@ -122,7 +122,7 @@ What the default tier does guarantee since the 2026-11-10 review fixes:
   requests directory can keep a real approval from being found, which is a refusal, never
   a pass; inline code that installs without any listed primitive (urllib plus zipfile into
   site-packages) is (a) and (w).
-  The earlier ruling, kept as the reader behind (2) (Marc, 2026-11-19, "Fail closed, pip
+  The earlier ruling, kept as the reader behind (2) (operator, 2026-11-19, "Fail closed, pip
   only"): a command that names a package
   manager may use only the plain grammar the guard reads; parameter expansion, arithmetic,
   here-documents and here-strings, command and process substitution, eval and source,
@@ -144,7 +144,7 @@ What the default tier does guarantee since the 2026-11-10 review fixes:
   naming a tarball URL, a git or a `file:` dependency, or a pinned lock entry, installs it
   unchecked and runs its install scripts (fourth fix-confirmation review,
   `review-4.9-install-gate-c6`, HIGH 3: open, a design decision for the operator: see the
-  status file's "Needs Marc"); an allow-listed name ending in `.tgz`, `.tar` or `.tar.gz`
+  status file); an allow-listed name ending in `.tgz`, `.tar` or `.tar.gz`
   is read by npm as a local file; (d) the log is
   written by the session's own account: an audit trail, not evidence; a log path that is not
   a regular file is skipped without blocking; (e) a command that merely mentions an install
@@ -191,7 +191,7 @@ What the default tier does guarantee since the 2026-11-10 review fixes:
   command only from the first argument that names a shell, Python or a manager
   (`entr sh -c ...`, `watchexec -- npm i x`). Reading every argument would refuse
   `git commit -m 'document pip install'`, which the plan requires to pass; this is (a).
-  Decided autonomously on 2026-11-19, pending Marc's review. (u) (the `no_proxy` bypass of
+  Decided autonomously on 2026-11-19, pending the operator's review. (u) (the `no_proxy` bypass of
   the configured PROXY is fixed: the guard's own proxy handler ignores it); a
   versionless allow-list name that ends like an archive (`foo.zip`) could match a local
   file pip installs (unconfirmed under `--only-binary=:all:`).
