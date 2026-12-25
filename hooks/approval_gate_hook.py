@@ -502,7 +502,7 @@ def _load_core():
 
 def decide_with_core():
     """Run the vendored core's approval gate on this hook call and end the process with its
-    status. Returns None, with stdin untouched, when main() is to decide instead."""
+    status. Returns None, with stdin as it was, when main() is to decide instead."""
     global _TOOL_SEEN, _PAYLOAD
     hook = _load_core()
     if hook is None:
@@ -522,7 +522,15 @@ def decide_with_core():
         tool = payload.get("tool_name") or ""
         _TOOL_SEEN = tool if isinstance(tool, str) else ""
     sys.stdin = io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8", errors="surrogateescape")
-    hook.exit_hook(hook.main(["approval_gate"]))
+    try:
+        code = hook.main(["approval_gate"])
+    except BaseException as exc:  # noqa: BLE001 - its entry answers for a policy's faults; this
+        # is for an entry that breaks itself
+        sys.stderr.write("governance approval gate: the vendored bulletproof-core did not "
+                         "decide (%s); this hook decides\n" % type(exc).__name__)
+        sys.stdin = io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8", errors="surrogateescape")
+        return None
+    hook.exit_hook(code)
 
 
 if __name__ == "__main__":

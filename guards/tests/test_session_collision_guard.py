@@ -41,6 +41,11 @@ def read(path, session, state):
                 "tool_input": {"file_path": str(path)}}, state)
 
 
+def wrote(path, session, state, tool="Edit", key="file_path"):
+    return run({"hook_event_name": "PostToolUse", "tool_name": tool, "session_id": session,
+                "tool_input": {key: str(path)}}, state)
+
+
 def write(path, session, state, enforce=True, tool="Write", key="file_path"):
     return run({"hook_event_name": "PreToolUse", "tool_name": tool, "session_id": session,
                 "tool_input": {key: str(path), "content": "x"}}, state, enforce=enforce)
@@ -83,6 +88,21 @@ def main():
     read(f, "session-aaaa1111", state)
     out = write(f, "session-aaaa1111", state)
     check("unchanged file passes silently", out == "", out)
+
+    # --- the session's own edit is not somebody else's ---
+    for tool, key in (("Edit", "file_path"), ("Write", "file_path"), ("MultiEdit", "file_path"),
+                      ("NotebookEdit", "notebook_path")):
+        state, f = fresh(f"own-{tool}")
+        read(f, "session-aaaa1111", state)
+        write(f, "session-aaaa1111", state, tool=tool, key=key)
+        f.write_text("my own first edit, longer\n")
+        wrote(f, "session-aaaa1111", state, tool=tool, key=key)
+        out = write(f, "session-aaaa1111", state, tool=tool, key=key)
+        check(f"read, {tool}, {tool} passes", out == "", out)
+        check(f"read, {tool}, {tool} is not logged as a hit", not (state / "shadow.jsonl").exists())
+        f.write_text("and then somebody else wrote it, longer still\n")
+        out = write(f, "session-aaaa1111", state, tool=tool, key=key)
+        check(f"a foreign write after the own {tool} still denies", decision(out) == "deny", out)
 
     # --- shadow mode: detects, logs, does not deny ---
     state, f = fresh("shadow")

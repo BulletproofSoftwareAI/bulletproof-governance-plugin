@@ -7,8 +7,9 @@ day-to-day flow.
 
 ## What happens automatically
 
-**Armed by default** (see `hooks/hooks.json`): six `PreToolUse` hooks — the two
-gates below and four guards.
+**Armed by default** (see `hooks/hooks.json`): seven `PreToolUse` hooks — the two
+gates below, four guards and the observe-only audit-step hook, which also runs on seven
+other events.
 
 - `approval_gate_hook.py` — the external-communication / data-classification
   approval gate. Outbound sends in the enforced tier (`Artifact` publish, email
@@ -17,7 +18,7 @@ gates below and four guards.
   `~/.claude/state/outbound-observed.log`. **Fails closed.**
 - `pre_tool_check_wrapper.sh` → `pre_tool_check.py` — trust broker + policy engine
   (described in step 2 below). **Fails open, and logs that it did.**
-- `guard_run.sh` → four guards from `guards/`: `destructive_action_guard` (every tool), `secret_output_guard` and `self_kill_guard` (`Bash`), and `credential_write_guard` (`Write`, `Edit`, `MultiEdit`, `NotebookEdit` and the memory server's `memory_store`). A guard that blocks tells Claude why
+- `guard_run.sh` → four guards from `guards/`: `destructive_action_guard` (every tool), `secret_output_guard` (`Bash` and `Monitor`), `self_kill_guard` (`Bash`), and `credential_write_guard` (`Write`, `Edit`, `MultiEdit`, `NotebookEdit` and the memory server's `memory_store`). A guard that blocks tells Claude why
   and how to proceed (for a destructive action: explain it to you, wait for your yes,
   then re-run with `CONFIRMED_DESTRUCTIVE=1`). Each has its own off switch in
   `~/.claude/governance/guards.json`
@@ -146,7 +147,7 @@ blocked every tool call.
   manifest or conductor tier; `GOVERNANCE_HUMAN_GATE_MODE=audit` makes a human gate an
   audited allow instead (ignored with a root-owned policy dir, `GOVERNANCE_POLICY_DIR`). To revert it, delete its one object from
   `hooks/hooks.json` and bump the plugin version.
-- Four guards through `hooks/guard_run.sh`: `destructive_action_guard` (every tool), `secret_output_guard` and `self_kill_guard` (`Bash`), and `credential_write_guard` (`Write`, `Edit`, `MultiEdit`, `NotebookEdit` and the memory server's `memory_store`). Switch one off with its key in
+- Four guards through `hooks/guard_run.sh`: `destructive_action_guard` (every tool), `secret_output_guard` (`Bash` and `Monitor`), `self_kill_guard` (`Bash`), and `credential_write_guard` (`Write`, `Edit`, `MultiEdit`, `NotebookEdit` and the memory server's `memory_store`). Switch one off with its key in
   `~/.claude/governance/guards.json`; no plugin edit needed
   ([CONFIGURATION.md](CONFIGURATION.md#guards-armed-on-install)).
   `tests/test_guards_armed_on_install.py` runs a set of more than 50 ordinary tool calls

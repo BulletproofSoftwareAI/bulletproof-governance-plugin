@@ -62,12 +62,17 @@ and degrades to fail-open if its dependencies or backends are unavailable.
 
 ## Hooks
 
-Registered by `hooks/hooks.json` (both `PreToolUse`, matcher `""`):
+Registered by `hooks/hooks.json` (`PreToolUse`; the audit-step hook also on seven other events):
 
 - `approval_gate_hook.py` — the external-communication / data-classification approval
   gate (fail-closed).
 - `pre_tool_check_wrapper.sh` → `pre_tool_check.py` — trust + policy evaluation
   (fail-open).
+- `guard_run.sh` → four guards from `guards/`: `destructive_action_guard`,
+  `secret_output_guard`, `self_kill_guard` and `credential_write_guard`
+  ([guards/README.md](../guards/README.md)).
+- `audit_step_run.sh` → `audit_step.py` — one hash-chained audit row per session step
+  (observe-only, never blocks).
 
 Shipped but not registered (arm them one at a time, HOW-TO-USE.md): `session_start.py`
 (SessionStart), `pre_tool_security.py` and `memory_integrity_hook.py` (PreToolUse),

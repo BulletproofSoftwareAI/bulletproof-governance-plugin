@@ -53,7 +53,8 @@ then `claude plugin install governance@governance`. That install id has its own 
 
 The hooks self-register through `hooks/hooks.json`. **Armed by default:** the
 external-communication / data-classification approval gate (`approval_gate_hook.py`),
-the trust-broker pre-tool check (`pre_tool_check_wrapper.sh`), and four guards run
+the trust-broker pre-tool check (`pre_tool_check_wrapper.sh`), the observe-only
+audit-step hook (`audit_step_run.sh`), and four guards run
 through `hooks/guard_run.sh` — destructive actions, secrets in command output,
 credentials written to files or memory, and a session signalling itself. The guards need
 only a Python 3.9+ and pass when none is found; each has its own off switch in
@@ -155,7 +156,7 @@ python3.11 -m venv .venv
 ```
 
 `pytest` from the repository root runs the unit tests (`tests/`, `scripts/tests/`)
-and, through `tests/test_script_suites.py`, the plain-script suites for the opt-in
+and, through `tests/test_script_suites.py`, the plain-script suites for the
 guards (`guards/tests/`) and the change-impact gate (`change_impact/tests/run_all.sh`,
 which needs `/usr/bin/python3`). Every suite runs under a scratch `HOME`.
 Thirteen change-impact cases need the installed hardened layer (or the live files) of the

@@ -43,6 +43,7 @@ SOURCE = "https://github.com/BulletproofSoftwareAI/bulletproof-core"
 FILES = (
     "bulletproof_core/__init__.py",
     "bulletproof_core/events.py",
+    "bulletproof_core/person.py",
     "bulletproof_core/verdict.py",
     "bulletproof_core/policies/__init__.py",
     "bulletproof_core/policies/base.py",

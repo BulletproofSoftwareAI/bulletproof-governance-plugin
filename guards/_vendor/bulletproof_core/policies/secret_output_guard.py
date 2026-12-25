@@ -2,21 +2,23 @@ r"""``secret_output_guard``: pipe the output of a secret-touching shell command 
 redactor.
 
 Ported from bulletproof-governance-plugin ``guards/secret_output_guard.py`` at
-``governance--v0.5.0`` (4806b26). The risk, safe-shape and emitter patterns, the
-wrapper and every message are that guard's; tests/golden/claude_code/secret_output_guard
-replays the guard's recorded decisions through this policy (``tools/replay.py``). One
-line of the guard is left out: three operator-specific ``.env`` file names, each matched
-with anything after it. In its place a generic pattern wraps any name that runs on past
-``.env`` in a word character (``app.env_old``, ``app.env2``, ``.envrc``, ``x.envbak``),
-which ``\.env\b`` misses, so every form the left-out line matched is still wrapped. It
-also wraps text such as ``os.environ`` or ``notes.environment``: stricter than the guard,
-deliberately (printing ``os.environ`` dumps the environment). For those three names
-the decision is the same; where it is a deny (a background job or ``nohup``, which
-cannot be wrapped), the ``Matched risk pattern`` line quotes ``\.env\w``, or a later
-pattern of the list the command also matches, instead of the guard's pattern
-(tests/golden/KNOWN_DIFFS.md). A relative ``ctx.redactor_path`` is refused as missing
-(fail closed): the wrapper would resolve it against the shell's working directory,
-which the session controls.
+``governance--v0.5.0`` (4806b26). The risk, safe-shape and emitter patterns, the wrapper
+and every message are that guard's; tests/golden/claude_code/secret_output_guard replays
+the guard's recorded decisions through this policy (``tools/replay.py``). One line of
+the guard is left out: three operator-specific ``.env`` file names, each matched with
+anything after it. In its place ``ENV_FILE_NAME`` wraps a name that runs on past
+``.env``, which ``\.env\b`` misses: one that begins with ``.env`` (``.envrc``), and one
+with an ending of ``ENV_FILE_ENDINGS``, a number or a pattern (``app.env_old``,
+``app.env_*``). That holds for the left-out names too. Other names are left alone, as
+the guard did: names in code (``os.environ``, ``self.env_name``), and also an env file
+with another ending, or with a listed one that is quoted or in brackets
+(``app.env_'old'``, ``app.env_[0-9]*``). A name in code that looks like a file
+(``self.env_test``, ``from .env_utils import``) is still wrapped. Where the decision for
+a left-out name is a deny (a background job or ``nohup``, which cannot be wrapped), the
+``Matched risk pattern`` line quotes this pattern, or a later one of the list the
+command also matches, instead of the guard's (tests/golden/KNOWN_DIFFS.md). A relative
+``ctx.redactor_path`` is refused as missing (fail closed): the wrapper would resolve it
+against the shell's working directory, which the session controls.
 
 On a ``pre_tool`` event for a ``shell`` tool whose ``command`` can print secret
 material (an env file, key material, a ``*_TOKEN``-style name, tracing, an
@@ -32,7 +34,8 @@ environment dump, a ``/secrets`` mount ...) and can emit content:
 A command already reduced to a hash, length or count, or already piped through the
 redactor, is allowed. The policy raises, as the guard failed open, only for a
 ``command`` that is not text. It guards against accidents, not a determined agent:
-a command can still copy a secret somewhere this policy does not recognise.
+a command can still copy a secret somewhere this policy does not recognise, and not every
+way to print the environment is recognised.
 """
 
 from __future__ import annotations
@@ -188,6 +191,25 @@ def _ends_in_docker(word: str) -> bool:
     return word.endswith("docker") and (len(word) == 6 or not _WORD_CHAR.match(word[-7]))
 
 
+# A file name that runs on past ".env", which `\.env\b` misses. A name in code does too
+# (self.env_name, msg.envelope), so with something before the dot only a file's usual endings count.
+ENV_FILE_ENDINGS = ("rc", "old", "bak", "backup", "copy", "orig", "save", "prod", "production", "dev", "development",
+                    "local", "stage", "staging", "test", "secret", "secrets", "live")
+
+
+class _EnvFileName:
+    """A regex under a name a refusal can quote: ``.pattern`` is that name."""
+    pattern = "a file name after .env (ENV_FILE_NAME)"
+
+    def __init__(self, regex: str) -> None:
+        self.search = re.compile(regex).search
+
+
+ENV_FILE_NAME = _EnvFileName(
+    r"(?<![\w)\]}*?!.\\])\.env(?!iron)\w"   # begins with .env: .envrc, conf/.env_x
+    r"|\.env_(?=[$*?{`])"                  # an ending the shell fills in: app.env_*
+    r"|\.env(?:_?(?:(?i:%s)|\d))+(?!_?[A-Za-z])" % "|".join(ENV_FILE_ENDINGS))   # app.env_old_2
+
 # Commands whose output has a real chance of containing a secret.
 RISKY = [
     re.compile(r"\bbash\s+-[a-z]*x|\bsh\s+-[a-z]*x|\bset\s+-[a-z]*x\b"),   # execution tracing
@@ -208,11 +230,9 @@ RISKY = [
     # one key with a context flag drags unrelated secrets along.
     _ComposeConfig(),
     _PerChunk(r"\bgrep\b", r"\s-[ABC]\s*\d"),                                # context flags leak neighbours
-    # Not in the guard: names running on past ".env" (app.env_old, .envrc, x.envbak),
-    # which the generic pattern above misses, in place of the guard's operator-specific
-    # file names. Last, so a command that also matches one of the guard's patterns is
-    # reported under that pattern, as the guard did.
-    re.compile(r"\.env\w"),
+    # Not in the guard, in place of its operator-specific file names. Last, so a command that
+    # also matches one of the guard's patterns is reported under that pattern, as the guard did.
+    ENV_FILE_NAME,
 ]
 
 # Output is already provably safe: reduced to a hash/length/count/name, or already

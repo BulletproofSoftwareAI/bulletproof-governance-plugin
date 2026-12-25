@@ -70,6 +70,10 @@ that protect a new install from the start:
 
 Each guard has its own off switch, a key in `~/.claude/governance/guards.json`, for
 example `{"destructive_action_guard": false}` ([CONFIGURATION.md](docs/CONFIGURATION.md#guards-armed-on-install)).
+Edit that file by hand, outside the session: the session's own attempts to change it are refused.
+The self-kill guard has a known false alarm: text that contains `sh -c "kill 0"`. The secret-output guard knows
+an env file by its name, and one with an unlisted ending is shown
+([which endings are listed](docs/CONFIGURATION.md#guards-armed-on-install)). The guards protect against accidents: not every way to print the environment, and not every way to end the session, is recognised.
 The guards need only a Python 3.9+ (stock `/usr/bin/python3` is enough); with none they
 pass. They never approve a call on your behalf, so Claude Code's own permission prompts
 are unchanged. The pre-tool check needs a Python 3.9+ (standard library only; PyYAML is optional). It
@@ -180,7 +184,7 @@ busy machine can still fail them.
 - [docs/ADMINISTRATOR.md](docs/ADMINISTRATOR.md) — operations and the HITL API
 - [docs/CONFIGURATION.md](docs/CONFIGURATION.md) — every environment variable and config file
 - [docs/HARDENED-MODE.md](docs/HARDENED-MODE.md) — the optional root-owned tier (proposed installer)
-- [guards/README.md](guards/README.md) — the opt-in guards
+- [guards/README.md](guards/README.md) — the guards: four armed on install, the rest opt-in
 - [docs/audit-ingest-receiver.md](docs/audit-ingest-receiver.md) — the audit-ingest receiver
 - [CHANGELOG.md](CHANGELOG.md) — releases and upgrade notes
 - [docs/SBOM.md](docs/SBOM.md) — software bill of materials (CycloneDX snapshot of the full lock, 2026-11-10)
@@ -215,13 +219,12 @@ minor spelling artifacts.
 
 ## Place in the Bulletproof suite
 
-governance is one of the Claude Code plugins in release one of the
-[Bulletproof suite](https://github.com/BulletproofSoftwareAI/bulletproofsoftware). Release one,
-[v1.0.0](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases/tag/v1.0.0), was
-published on 2026-11-28 (tag `v1.0.0`, commit `b3fc93e`). What that release records:
+governance is one of the Claude Code plugins in the
+[Bulletproof suite](https://github.com/BulletproofSoftwareAI/bulletproofsoftware). What suite release
+[v1.0.7](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases/tag/v1.0.7) records:
 
-- `components.lock` pins this repository at tag `governance--v0.3.14`, commit
-  `4b54cf8b484bcbf911e60fdb87daa699e611ad0e` (the commit that tag points to), for the
+- `components.lock` pins this repository at tag `governance--v0.6.1`, commit
+  `3bd79a47643ffe56e4e3412efb0665e8fe7537a5` (the commit that tag points to), for the
   `workspace` image.
 - `build/components/governance.files` lists the paths copied into that image. `tests/`,
   `media/`, `docs/media/`, `.github/`, `launchd/` (macOS only) and the development files are
@@ -233,7 +236,7 @@ published on 2026-11-28 (tag `v1.0.0`, commit `b3fc93e`). What that release reco
   so the plugin runs in its root-owned policy mode (0.3.13, see Configuration). The image
   copies this plugin's own policy templates and manifests there, root-owned and read-only
   (`images/workspace/Dockerfile`).
-- Four of the opt-in guards are registered through those managed settings, not through this
+- Four of the guards are registered through those managed settings, not through this
   plugin's `hooks/hooks.json`: destructive-action, credential-write, secret-output and the
   install gate. Each runs from a root-owned copy through the suite's launcher
   (`images/workspace/rootfs/etc/claude-code/managed-settings.json`,

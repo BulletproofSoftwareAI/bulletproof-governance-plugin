@@ -244,9 +244,16 @@ def main():
         # each audit step it is handed and prints the answer.
         engine = get_policy_engine()
         core = _core_policy_engine()
+        answer = None
         if core is not None:
             conductor_state = _read_conductor_state()
-            answer = _core_answer(core, engine, manifest, tool_name, conductor_state)
+            try:
+                answer = _core_answer(core, engine, manifest, tool_name, conductor_state)
+            except Exception as exc:  # noqa: BLE001 - a core that breaks must not pass the call
+                print("governance pre_tool_check: the vendored bulletproof-core did not decide "
+                      "(%s); governance's policy engine decides" % type(exc).__name__,
+                      file=sys.stderr)
+        if answer is not None:
             if answer.verdict.decision.value == "allow":
                 _finish({}, manifest, tool_name, answer.action, answer.audit_reason)
             else:
@@ -256,7 +263,8 @@ def main():
                 }, manifest, tool_name, answer.action, answer.audit_reason)
             return
 
-        # The core could not be loaded: governance's own engine decides, as before.
+        # The core could not be loaded or did not decide: governance's own engine does, as
+        # before (audit steps the core had already handed over stay written).
         decision = engine.evaluate(
             manifest, tool_name, tool_input, load_conductor_tier())
 
