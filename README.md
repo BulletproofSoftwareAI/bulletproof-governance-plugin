@@ -221,8 +221,7 @@ minor spelling artifacts.
 
 governance is one of the Claude Code plugins in the
 [Bulletproof suite](https://github.com/BulletproofSoftwareAI/bulletproofsoftware). What suite release
-v1.0.7 (in preparation; the latest published release is
-[v1.0.6](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases/tag/v1.0.6)) records:
+[v1.0.7](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases/tag/v1.0.7) records:
 
 - `components.lock` pins this repository at tag `governance--v0.6.1`, commit
   `3bd79a47643ffe56e4e3412efb0665e8fe7537a5` (the commit that tag points to), for the
