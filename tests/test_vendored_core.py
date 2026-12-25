@@ -1,7 +1,7 @@
 """The guards the plugin decides with bulletproof-core, vendored under guards/_vendor/.
 
-secret_output_guard, credential_write_guard and self_kill_guard are ported to
-bulletproof-core; guards/plugin_guard.py runs the core policy of the same name from
+destructive_action_guard, secret_output_guard, credential_write_guard and self_kill_guard
+are ported to bulletproof-core; guards/plugin_guard.py runs the core policy of the same name from
 guards/_vendor/bulletproof_core (guards/_vendor/VENDORED.json pins the source commit and
 every file's sha256; scripts/update_vendored_core.py is the only way those files change).
 Checked here:
@@ -13,6 +13,7 @@ Checked here:
   * a missing vendored core, a file that differs from its pin, a symlinked _vendor/ or a
     path that resolves outside it makes the launcher run the guard's own file, with a note
     on stderr; a bulletproof_core elsewhere (PYTHONPATH, preloaded) is never used.
+tests/test_vendored_core_hooks.py covers the hooks that load the core themselves.
 The full parity proof is bulletproof-core's golden corpus (tests/golden/claude_code),
 replayed against this plugin's launcher; see the CHANGELOG.
 """
@@ -35,7 +36,8 @@ ROOT = Path(__file__).resolve().parent.parent
 GUARDS = ROOT / "guards"
 VENDOR = GUARDS / "_vendor"
 RECORD = VENDOR / "VENDORED.json"
-CORE_GUARDS = ("secret_output_guard", "credential_write_guard", "self_kill_guard")
+CORE_GUARDS = ("destructive_action_guard", "secret_output_guard", "credential_write_guard",
+               "self_kill_guard")
 # Synthetic, built at runtime so this file holds no credential.
 FAKE_AWS = "AKIA" + "Q7RJ2MPLXV4NW8ZK"
 FAKE_HEX = "0123456789abcdef" * 4
@@ -205,6 +207,15 @@ def _comparable(out):
 
 
 SAMPLES = {
+    "destructive_action_guard": [
+        ("Bash", {"command": "git reset --hard HEAD~3"}),
+        ("Bash", {"command": "git push --force origin main"}),
+        ("Bash", {"command": "git clean -fdx"}),
+        ("Bash", {"command": "git status"}),
+        ("Bash", {"command": "ls -la"}),
+        ("mcp__obsidian__obsidian_delete_file", {"filepath": "x.md"}),
+        ("Read", {"file_path": "/w/a.py"}),
+    ],
     "self_kill_guard": [
         ("Bash", {"command": "kill -9 -1"}),
         ("Bash", {"command": "kill -9 0"}),
