@@ -14,7 +14,7 @@ requires-python = ">=3.11"
 dependencies = []
 
 [project.optional-dependencies]
-yaml = ["pyyaml>=6.0.3"]
+yaml = ["pyyaml>=6.0.5"]
 
 [project.scripts]
 governance-audit = "governance.audit_cli:main"
