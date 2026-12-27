@@ -228,13 +228,20 @@ class TrustBroker:
         max_delegations = source_manifest.get("max_delegation_count", 0)
         session_id = source_manifest.get("audit_session_id")
         agent_id_src = source_manifest.get("agent_id")
-        issued = self.audit_bus.query({
-            "event_type": "delegation_event",
-            "agent_id": agent_id_src,
-            "audit_session_id": session_id,
-            "outcome": "allow",
-        }, limit=max_delegations + 1)
-        current_count = len(issued)
+        try:
+            current_count = self.audit_bus.count_delegations(
+                agent_id_src, session_id, max_delegations + 1)
+        except Exception as exc:  # noqa: BLE001 - an unknown count is not zero
+            record_decision(
+                self.audit_bus, EventType.TRUST_DENY, source_manifest,
+                target_agent_id=target_agent_id, outcome="deny",
+                detail={"deny_reason": "delegation_count_unreadable",
+                        "error": type(exc).__name__})
+            return TrustDecision(
+                "deny",
+                "The number of delegations so far could not be read from the audit store "
+                f"({type(exc).__name__}), so the limit cannot be checked. Try again in a moment",
+                gate_type="count_unreadable")
         if current_count >= max_delegations:
             record_decision(
                 self.audit_bus, EventType.TRUST_DENY, source_manifest,

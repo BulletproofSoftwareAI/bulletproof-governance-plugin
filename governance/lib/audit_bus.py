@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import queue
+import re
 import secrets
 import shutil
 import sqlite3
@@ -719,10 +720,23 @@ def _migrate_budget() -> float:
 UNRECORDED_LOG = "pre-tool-check-failopen.log"
 
 
+def _report_text(value: str) -> str:
+    """Text a model may have chosen, as part of one report line: printable characters only,
+    without what the built-in restricted patterns match, at most 300 characters."""
+    text = "".join(c if c.isprintable() else " " for c in str(value)[:4096])
+    try:
+        from governance.lib.memory_governor import BUILTIN_RESTRICTED_PATTERNS
+        for pattern in BUILTIN_RESTRICTED_PATTERNS:
+            text = re.sub(pattern, "[REDACTED]", text, flags=re.IGNORECASE)
+    except Exception:  # noqa: BLE001 - no patterns: say nothing rather than guess
+        return "[text withheld]"
+    return text if len(text) <= 300 else text[:300] + "..."
+
+
 def report_unrecorded(what: str, why: str) -> None:
     """Say on stderr and in <data>/logs/pre-tool-check-failopen.log that an audit record
     was not written. Never raises."""
-    line = "governance: %s: not recorded (%s)" % (what, why)
+    line = "governance: %s: not recorded (%s)" % (_report_text(what), _report_text(why))
     try:
         sys.stderr.write(line + "\n")
     except Exception:  # noqa: BLE001
@@ -731,7 +745,9 @@ def report_unrecorded(what: str, why: str) -> None:
         from governance.lib import paths
         log = paths.log_dir() / UNRECORDED_LOG
         log.parent.mkdir(parents=True, exist_ok=True)
-        with open(log, "a", encoding="utf-8") as f:
+        fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as f:
+            os.fchmod(fd, 0o600)  # also a log that an earlier version created
             f.write("%s %s\n" % (datetime.now(timezone.utc).isoformat(), line))
     except Exception:  # noqa: BLE001
         pass
@@ -1323,6 +1339,44 @@ class AuditBus:
                 conn.close()
         except Exception:
             return []
+
+    def count_delegations(self, agent_id, session_id, limit: int) -> int:
+        """Allowed delegations of an agent in a session, up to `limit` from the store plus
+        those still waiting in the buffer. Raises when either exists and cannot be read
+        (query() answers [] then); a store that does not exist yet counts as zero."""
+        want = {"event_type": "delegation_event", "agent_id": agent_id,
+                "audit_session_id": session_id, "outcome": "allow"}
+        ids = set()
+        # Buffer before store, and the buffer again after its replay file: a replay in
+        # another process moves events between them, and this way none is missed.
+        for path in (self.buffer_path, self.buffer_path.with_suffix(".replaying"),
+                     self.buffer_path):
+            try:
+                lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            except FileNotFoundError:
+                continue
+            for line in lines:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue  # cut off or damaged: a replay cannot use it either
+                if isinstance(event, dict) and all(event.get(k) == v for k, v in want.items()):
+                    ids.add(event.get("event_id"))
+        try:
+            os.stat(self.db_path)
+        except FileNotFoundError:
+            return len(ids)
+        conn = self._get_connection()
+        try:
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                            "AND name = 'audit_events'").fetchone():
+                ids.update(r[0] for r in conn.execute(
+                    "SELECT event_id FROM audit_events WHERE event_type = ? AND agent_id = ? "
+                    "AND audit_session_id = ? AND outcome = ? LIMIT ?",
+                    (*want.values(), limit)))
+        finally:
+            conn.close()
+        return len(ids)
 
     # ------------------------------------------------------------------
     # Export

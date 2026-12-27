@@ -131,6 +131,9 @@ class _RefusingBus:
     def query(self, *a, **k):
         return []
 
+    def count_delegations(self, *a):
+        return 0
+
 
 @pytest.fixture
 def data(tmp_path, monkeypatch):
