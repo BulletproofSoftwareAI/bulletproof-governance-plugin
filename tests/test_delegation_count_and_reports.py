@@ -155,18 +155,33 @@ def report(tmp_path, monkeypatch, capsys):
 def test_report_is_one_line_of_printable_text(report, mark):
     for text in report("Bash%sgovernance: forged" % mark, "a%sb" % mark):
         assert text.count("\n") == 1 and mark not in text.rstrip("\n"), repr(text)
-        assert "policy_deny for Bash governance: forged" in text
+        gap = "" if mark == "\u202e" else " "  # a format character leaves no gap
+        assert "policy_deny for Bash%sgovernance: forged" % gap in text
 
 
 def test_report_is_short(report):
-    for text in report("T" * 5000, "W" * 5000):
-        assert len(text) < 1000 and "not recorded (RuntimeError: WWW" in text, len(text)
+    for text in report("T" * 5000, "W " * 2500):
+        assert len(text) < 1000 and "not recorded (RuntimeError: W W W" in text, len(text)
 
 
 def test_report_holds_no_secret(report):
     made_up = "made-up-value-4711"
     for text in report("pass" + "word=" + made_up, "x" * 200 + " api_" + "key: " + made_up):
         assert "made-up" not in text and "[REDACTED]" in text
+
+
+def test_report_holds_no_part_of_a_secret(report):
+    """A character that is not shown, inside a value or its name, does not hide the rest of it."""
+    for text in report("pass\u200bword=made-up\u200b-value-4711", "api_" + "key: made\u2060-up-value"):
+        assert "made" not in text and "value" not in text, repr(text)
+    for text in report("word\u200bAK" + "IAABCDEFGHIJKLMNOP", "why"):  # parts the value from a word
+        assert "AK" + "IA" not in text and "[REDACTED]" in text, repr(text)
+
+
+def test_report_drops_the_word_that_its_length_limit_cuts(report):
+    """The start of a value that is cut no longer looks like one."""
+    for text in report("pass" + "word=" + "y" * 4055 + " AK" + "IAABCDEFGHIJKLMNOP", "why"):
+        assert "AK" + "IA" not in text and "[REDACTED]" in text, repr(text)
 
 
 def test_report_log_is_owner_only(report):
@@ -178,6 +193,27 @@ def test_report_log_is_owner_only(report):
 
 
 # ---------- wait bounds ----------
+
+def test_approval_gate_leaves_its_record_in_the_buffer_of_a_locked_store(tmp_path):
+    """The gate gives its record two seconds; the bus must reach the buffer before that."""
+    data = tmp_path / "data"
+    env = {"HOME": str(tmp_path), "PATH": "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1",
+           "GOVERNANCE_DATA_DIR": str(data), "GOVERNANCE_LEGACY_ROOTS": ""}
+    code = ("import importlib.util, sys; s = importlib.util.spec_from_file_location('g', sys.argv[1]); "
+            "m = importlib.util.module_from_spec(s); s.loader.exec_module(m); "
+            "m._record_verdict('deny', 'because', True)")
+
+    def verdict():
+        p = subprocess.run([sys.executable, "-c", code, str(ROOT / "hooks" / "approval_gate_hook.py")],
+                           capture_output=True, text=True, env=env, timeout=60, cwd=str(ROOT))
+        assert p.returncode == 0, p.stderr
+        return p.stderr
+    assert "not audited" not in verdict()  # sets the data folder up
+    with _locked(data / "audit.db", "EXCLUSIVE"):
+        err = verdict()
+    assert "not audited" not in err, err
+    assert "gate_verdict" in (data / "audit-buffer.json").read_text(encoding="utf-8")
+
 
 @pytest.mark.parametrize("name, tool, tool_input", [
     ("pre_tool_security", "Bash", {"command": "ls"}),

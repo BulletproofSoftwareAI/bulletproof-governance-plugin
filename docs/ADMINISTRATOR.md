@@ -43,8 +43,9 @@ templates and are copied into the data directory on first run; edit the copies.
   `max_delegation_count` is never reached; only a limit of 0 still refuses.
 - **A decision does not depend on its record.** When the store is locked, full or cannot
   be opened, a refusal or human gate is still returned. Its record waits in
-  `audit-buffer.json` for a later replay, and stderr says so. Only a record that the buffer
-  cannot take either is lost; it is named on stderr and in the log above.
+  `audit-buffer.json` for a later replay, and stderr says so. A record that the buffer
+  cannot take either is lost; it is named on stderr and in the log above. The approval gate
+  gives its record two seconds and names a lost one on stderr only.
 - **The delegation limit needs a readable store.** Allowed delegations are counted from the
   store and the buffer. When the store exists but cannot be read, the delegation is refused
   with a request to try again; a store that does not exist yet counts as zero.
