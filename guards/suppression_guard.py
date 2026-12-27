@@ -776,10 +776,19 @@ def _header(text: str) -> Optional[str]:
 _TABLE_FILES = {".flake8", ".coveragerc", ".pylintrc", "pylintrc", ".bandit"}
 
 
+def _table_name(header: str, body: list[str]) -> str:
+    """The header; for one of several `[[tool.mypy.overrides]]` blocks also the modules it is for, if the hunk shows them."""
+    if not body[0].lstrip().startswith("[["):
+        return header
+    m = re.search(r"^[ \t]*module[ \t]*=[ \t]*(\[[^\]]*|.*)", "\n".join(map(_comment_free, body)), re.M)
+    return " ".join([header, *sorted(re.findall(r"""["']([^"']+)["']""", m.group(1)))]) if m else header
+
+
 def _tables(lines: list[Line]) -> list[Optional[str]]:
     """For each line of a TOML or INI file the table it is in, None where the hunk does not show the table's header."""
-    out: list[Optional[str]] = []
-    state: dict[tuple[int, str], Optional[str]] = {}
+    out: list[Optional[int]] = []
+    tables: list[tuple[str, list[str]]] = []
+    state: dict[tuple[int, str], int] = {}
     for ln in lines:
         name = PurePosixPath(ln.path)
         if name.suffix.lower() not in (".toml", ".cfg", ".ini") and name.name not in _TABLE_FILES:
@@ -787,11 +796,15 @@ def _tables(lines: list[Line]) -> list[Optional[str]]:
             continue
         sides = "-+" if ln.kind == " " else ln.kind
         header = _header(ln.text)
-        if header:
-            for side in sides:
-                state[(ln.hunk, side)] = header
+        for side in sides:
+            if header:
+                state[(ln.hunk, side)] = len(tables)
+                tables.append((header, []))
+            if (ln.hunk, side) in state:
+                tables[state[(ln.hunk, side)]][1].append(ln.text)
         out.append(state.get((ln.hunk, sides[-1])))
-    return out
+    names = [_table_name(*t) for t in tables]
+    return [None if i is None else names[i] for i in out]
 
 
 def _select_place(path: str, table: Optional[str]) -> Optional[str]:

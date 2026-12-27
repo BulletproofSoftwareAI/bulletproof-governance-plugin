@@ -28,6 +28,8 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   still stored in the row's detail; now only its length and hash are.
 - **The suppression guard sees a `- ` put before a check in a Makefile.** It was read as a YAML
   list dash; in a Makefile it means that a failure is ignored.
+- **The suppression guard tells `[[tool.mypy.overrides]]` blocks apart by their modules.** A
+  strictness setting moved from one block to another counted as unchanged.
 - **The Python 3.9 hook venv could not be built.** Dependabot bumps had pinned three packages
   in `scripts/governance-venv-requirements.txt` that need Python 3.10+: grpcio 1.86.0,
   portalocker 4.4.2 and hpack 4.2.0, so `pip install --require-hashes` stopped on

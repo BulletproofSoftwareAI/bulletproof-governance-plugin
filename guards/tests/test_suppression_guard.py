@@ -840,6 +840,26 @@ def test_a_dash_is_a_list_mark_only_in_yaml():
         passed(f"control: a list dash in {path}", _change(path, "      - run: pytest", "      - id: t\n        run: pytest"))
 
 
+def test_mypy_overrides_are_told_apart_by_their_modules():
+    def block(module, *settings):
+        return "\n".join(["[[tool.mypy.overrides]]", f"module = {module}", *settings])
+    strict, py = "disallow_untyped_defs = true", "pyproject.toml"
+    refused("a strict setting moves to the block of another module",
+            _change(py, block('"app.core"', strict) + "\n" + block('"app.old"'),
+                    block('"app.core"') + "\n" + block('"app.old"', strict)), "strict")
+    refused("the same under unchanged headers", _hunk(
+        py, " [[tool.mypy.overrides]]", ' module = "app.core"', f"-{strict}", " ", " [[tool.mypy.overrides]]",
+        ' module = "app.old"', f"+{strict}"), "strict")
+    refused("the same with the module below the setting", _hunk(
+        py, " [[tool.mypy.overrides]]", f"-{strict}", ' module = "app.core"', " [[tool.mypy.overrides]]",
+        f"+{strict}", ' module = "app.old"'), "strict")
+    passed("control: two whole blocks in another order",
+           _change(py, block('"app.core"', strict) + "\n" + block('"app.old"'),
+                   block('"app.old"') + "\n" + block('"app.core"', strict)))
+    passed("control: the module list of a block is only written another way",
+           _change(py, block('["a", "b"]', strict), block("[\n    'b',  # old\n    'a',\n]", strict)))
+
+
 def test_the_message_holds_a_ready_exception_entry():
     line = '      - run: pytest -k "a or b"'
     diff = _change(CI, line, "      - run: make")
@@ -976,7 +996,7 @@ if __name__ == "__main__":
                test_review_round_10_codex,
                test_each_threshold_comes_back_for_itself, test_selected_rules_stay_selected,
                test_nested_ignore_lists_are_seen, test_a_diff_cut_off_in_its_metadata_is_an_error, test_a_changed_check_line_is_refused,
-               test_a_check_line_that_stays_what_it_was_passes, test_a_dash_is_a_list_mark_only_in_yaml, test_the_message_holds_a_ready_exception_entry,
+               test_a_check_line_that_stays_what_it_was_passes, test_a_dash_is_a_list_mark_only_in_yaml, test_mypy_overrides_are_told_apart_by_their_modules, test_the_message_holds_a_ready_exception_entry,
                 test_lines_are_read_in_their_place, test_settings_come_back_as_settings,
                test_select_families, test_a_preset_an_exemption_and_a_list_keep_their_place,
                test_nothing_refused_before_the_added_checks_passes_now]:
