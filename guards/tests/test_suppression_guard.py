@@ -832,6 +832,14 @@ def test_a_check_line_that_stays_what_it_was_passes():
         passed(f"no check line changes: {name}", _change(path, old, new))
 
 
+def test_a_dash_is_a_list_mark_only_in_yaml():
+    refused("a Makefile check whose failure is now ignored", _change("Makefile", "\tpytest", "\t- pytest"), CHANGED)
+    refused("the same without the blank", _change("Makefile", "\tpytest", "\t-pytest"), CHANGED)
+    passed("control: a Makefile check that stays", _change("Makefile", "\t- pytest", "\t-  pytest"))
+    for path in (CI, ".gitlab-ci.yml", ".github/workflows/ci.YAML"):
+        passed(f"control: a list dash in {path}", _change(path, "      - run: pytest", "      - id: t\n        run: pytest"))
+
+
 def test_the_message_holds_a_ready_exception_entry():
     line = '      - run: pytest -k "a or b"'
     diff = _change(CI, line, "      - run: make")
@@ -968,7 +976,7 @@ if __name__ == "__main__":
                test_review_round_10_codex,
                test_each_threshold_comes_back_for_itself, test_selected_rules_stay_selected,
                test_nested_ignore_lists_are_seen, test_a_diff_cut_off_in_its_metadata_is_an_error, test_a_changed_check_line_is_refused,
-               test_a_check_line_that_stays_what_it_was_passes, test_the_message_holds_a_ready_exception_entry,
+               test_a_check_line_that_stays_what_it_was_passes, test_a_dash_is_a_list_mark_only_in_yaml, test_the_message_holds_a_ready_exception_entry,
                 test_lines_are_read_in_their_place, test_settings_come_back_as_settings,
                test_select_families, test_a_preset_an_exemption_and_a_list_keep_their_place,
                test_nothing_refused_before_the_added_checks_passes_now]:

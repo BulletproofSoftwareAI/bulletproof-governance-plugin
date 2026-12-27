@@ -957,9 +957,12 @@ _RUNS_NOTHING = _LISTS_NOTHING_RUNS | {"key", "name", "id"}
 _YAML_KEY = re.compile(r"""^\s*(?:-\s+)?["']?([\w-]+)["']?\s*:(?:\s|$)""")
 
 
-def _check_line(text: str) -> str:
-    """A CI line as the check rule compares it: no comment, no list dash, single blanks, `uses: x@REF` without REF."""
-    line = re.sub(r"^- ", "", " ".join(_comment_free(text).split()))
+def _check_line(ln: Line) -> str:
+    """A CI line as the check rule compares it: no comment, single blanks, `uses: x@REF` without REF. In YAML also no
+    list dash; in a Makefile the dash stays, since there it means that a failure is ignored."""
+    line = " ".join(_comment_free(ln.text).split())
+    if ln.path.lower().endswith((".yml", ".yaml")):
+        line = re.sub(r"^- ", "", line)
     return re.sub(r"^(uses: [\w./-]+)@\S+$", r"\1", line)
 
 
@@ -974,11 +977,11 @@ def _changed_checks(lines: list[Line], unchanged: set[int], key_at: list[Optiona
             return True
         own = _YAML_KEY.match(ln.text)
         return own.group(1) not in _RUNS_NOTHING if own else key_at[i] not in _LISTS_NOTHING_RUNS
-    added = Counter((ln.section, _check_line(ln.text)) for i, ln in enumerate(lines) if counts(i, "+"))
+    added = Counter((ln.section, _check_line(ln)) for i, ln in enumerate(lines) if counts(i, "+"))
     out = set()
     for i, ln in enumerate(lines):
         if counts(i, "-") and CHECK_COMMAND.search(_comment_free(ln.text)) and not _install_only(ln.text):
-            line = (ln.section, _check_line(ln.text))
+            line = (ln.section, _check_line(ln))
             if added[line] > 0:
                 added[line] -= 1
             else:
