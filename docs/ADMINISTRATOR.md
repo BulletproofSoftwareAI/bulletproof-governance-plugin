@@ -45,7 +45,7 @@ templates and are copied into the data directory on first run; edit the copies.
   be opened, a refusal or human gate is still returned. Its record waits in
   `audit-buffer.json` for a later replay, and stderr says so. A record that the buffer
   cannot take either is lost; it is named on stderr and in the log above. The approval gate
-  gives its record two seconds and names a lost one on stderr only.
+  gives its record two seconds; one that this limit loses is named on stderr only.
 - **The delegation limit needs a readable store.** Allowed delegations are counted from the
   store and the buffer. When the store exists but cannot be read, the delegation is refused
   with a request to try again; a store that does not exist yet counts as zero.

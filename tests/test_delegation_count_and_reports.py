@@ -155,8 +155,8 @@ def report(tmp_path, monkeypatch, capsys):
 def test_report_is_one_line_of_printable_text(report, mark):
     for text in report("Bash%sgovernance: forged" % mark, "a%sb" % mark):
         assert text.count("\n") == 1 and mark not in text.rstrip("\n"), repr(text)
-        gap = "" if mark == "\u202e" else " "  # a format character leaves no gap
-        assert "policy_deny for Bash%sgovernance: forged" % gap in text
+        shown = "[REDACTED]" if mark == "\u202e" else "Bash governance:"  # a format character: the whole word goes
+        assert "policy_deny for %s forged" % shown in text
 
 
 def test_report_is_short(report):
@@ -176,12 +176,15 @@ def test_report_holds_no_part_of_a_secret(report):
         assert "made" not in text and "value" not in text, repr(text)
     for text in report("word\u200bAK" + "IAABCDEFGHIJKLMNOP", "why"):  # parts the value from a word
         assert "AK" + "IA" not in text and "[REDACTED]" in text, repr(text)
+    for text in report("bearer abcdefghijklmnopqrst\u200bMADEUPREST", "why"):
+        assert "MADEUP" not in text and "[REDACTED]" in text, repr(text)
 
 
 def test_report_drops_the_word_that_its_length_limit_cuts(report):
     """The start of a value that is cut no longer looks like one."""
-    for text in report("pass" + "word=" + "y" * 4055 + " AK" + "IAABCDEFGHIJKLMNOP", "why"):
-        assert "AK" + "IA" not in text and "[REDACTED]" in text, repr(text)
+    for gap in " \n":
+        for text in report("pass" + "word=" + "y" * 4055 + gap + "AK" + "IAABCDEFGHIJKLMNOP", "why"):
+            assert "AK" + "IA" not in text and "[REDACTED]" in text, repr(text)
 
 
 def test_report_log_is_owner_only(report):

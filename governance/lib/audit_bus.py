@@ -724,18 +724,16 @@ UNRECORDED_LOG = "pre-tool-check-failopen.log"
 def _report_text(value: str) -> str:
     """Text a model may have chosen, as part of one report line: printable characters only,
     without what the built-in restricted patterns match, at most 300 characters."""
-    text = str(value)
+    text = "".join(c if c.isprintable() or unicodedata.category(c) == "Cf" else " "
+                   for c in str(value)[:4097])
     if len(text) > 4096:  # without the word that the cut splits: its rest would match nothing
-        text = (text[:4096].rpartition(" ")[0] or text[:4096]) + " ..."
-    text = "".join(c if c.isprintable() or unicodedata.category(c) == "Cf" else " " for c in text)
+        text = text[:4096].rpartition(" ")[0] + " ..."
+    # A format character (zero width, direction) can hide a match: its whole word goes.
+    text = " ".join(w if w.isprintable() else "[REDACTED]" for w in text.split(" "))
     try:
         from governance.lib.memory_governor import BUILTIN_RESTRICTED_PATTERNS
-        # Twice: a format character (zero width, direction) can part a value from the word
-        # before it, or stand inside the value. It is removed in between.
-        for _ in range(2):
-            for pattern in BUILTIN_RESTRICTED_PATTERNS:
-                text = re.sub(pattern, "[REDACTED]", text, flags=re.IGNORECASE)
-            text = "".join(c for c in text if c.isprintable())
+        for pattern in BUILTIN_RESTRICTED_PATTERNS:
+            text = re.sub(pattern, "[REDACTED]", text, flags=re.IGNORECASE)
     except Exception:  # noqa: BLE001 - no patterns: say nothing rather than guess
         return "[text withheld]"
     return text if len(text) <= 300 else text[:300] + "..."

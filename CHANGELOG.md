@@ -20,8 +20,9 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   also when the record cannot be written: write gate on, store locked, full or not possible to
   open. A busy or unusable store sends the record to `audit-buffer.json` for a later replay, and
   stderr says so. A record that is refused by the write gate, or that the buffer cannot take
-  either, is named on stderr and in `logs/pre-tool-check-failopen.log`; the approval gate names
-  its own on stderr only. When only the store is locked, its record now reaches the buffer.
+  either, is named on stderr and in `logs/pre-tool-check-failopen.log`. When only the store is
+  locked, the approval gate's record now reaches the buffer; a record that the gate's own time
+  limit loses is named on stderr only.
   `pre_tool_check` waits at most 4 seconds for a busy store. Other errors before a decision
   exists keep the documented fail-open behaviour.
 - **A delegation is refused when the delegations so far cannot be counted.** A store that exists
@@ -29,8 +30,9 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   to try again. Delegations that still wait in the buffer count too. A new installation without
   a store starts at zero as before.
 - **The report of a missing record is one short line.** Control characters are removed, each part
-  is cut to 300 characters, text that matches the built-in restricted patterns is redacted, and
-  each report makes the log readable by its owner only.
+  is cut to 300 characters, text that matches the built-in restricted patterns and words that
+  hold an invisible character are redacted, and each report makes the log readable by its owner
+  only.
 - **`GOVERNANCE_AUDIT_REQUIRE_TOKEN` now says what it does to the shipped hooks.** They do not
   hold the service token yet, so with the setting on their audit records are refused. Each hook
   process that opens the audit store says so on stderr and in
