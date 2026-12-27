@@ -95,7 +95,7 @@ the same directory reuses its own `migrated/` folder.
 | `GOVERNANCE_HUMAN_GATE_MODE` | `hooks/pre_tool_check.py` | `audit` records a policy-engine `human_gate` and lets the call proceed (the behaviour before the 2026-11-10 review fixes). Anything else blocks the call. | unset (block) |
 | `GOVERNANCE_PLUGIN_ROOT` | slash commands, `guards/telegram_approval.py` | Where to import the plugin code from. Since 0.3.0 it no longer decides where state is written. | slash commands: `${CLAUDE_PLUGIN_ROOT}`; `telegram_approval.py`: `~/.claude/plugins/local/governance` |
 | `GOVERNANCE_MANIFESTS_DIR` | `governance/lib/manifest.py` | Static agent manifests. | `<data dir>/manifests` |
-| `GOVERNANCE_AUDIT_REQUIRE_TOKEN` | audit bus | Enforce the service-token write gate. | advisory |
+| `GOVERNANCE_AUDIT_REQUIRE_TOKEN` | audit bus | Enforce the service-token write gate. The shipped hooks do not hold the token yet: with it on, their audit records are refused (decisions still apply, and a warning is shown at session start). | advisory |
 | `GOVERNANCE_AUDIT_CONTENT` | `hooks/audit_step.py` | `hash` stores only hashes and lengths of prompts, tool input and tool output, no text. Ignored with a root-owned policy directory. | `redacted` |
 | `GOVERNANCE_AUDIT_PAYLOAD_MAX` | `hooks/audit_step.py` | Bytes of redacted text kept per step (256 to 1048576). | `16384` |
 | `GOVERNANCE_APPROVAL_DIR` | approval gate | Local approval receipts (audit only — never consulted for a decision). | `~/.claude/state/approvals` |

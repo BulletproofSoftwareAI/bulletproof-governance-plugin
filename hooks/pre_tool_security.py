@@ -83,7 +83,9 @@ def main():
         tool_name = input_data.get("tool_name", "")
         tool_input = input_data.get("tool_input", {})
 
+        from governance.lib.audit_bus import report_unrecorded
         from governance.lib.singletons import (
+            get_audit_bus,
             get_threat_detection,
             get_identity_lifecycle,
             get_guardian_agent,
@@ -111,7 +113,9 @@ def main():
         if session_id:
             manifest["audit_session_id"] = session_id
 
-        # Initialize security modules
+        # Initialize security modules. The bus first, with a bound below this hook's
+        # timeout on the time it may wait for a locked store.
+        get_audit_bus(max_wait_s=4.0)
         threat_engine = get_threat_detection()
         identity_mgr = get_identity_lifecycle()
         guardian = get_guardian_agent()
@@ -126,9 +130,15 @@ def main():
 
         # If blocking threats found, send to Guardian and block
         if threats and threat_engine.has_blocking_threat(threats):
-            # Feed all threats to Guardian
+            # Feed all threats to Guardian. The block is decided: a failure here (its
+            # record, its notification) is reported and does not undo it.
             for threat in threats:
-                guardian.process_event(threat)
+                try:
+                    guardian.process_event(threat)
+                except Exception as exc:  # noqa: BLE001
+                    report_unrecorded("guardian event %s for %s (the block stands)"
+                                      % (threat.type, tool_name),
+                                      "%s: %s" % (type(exc).__name__, exc))
 
             # Build block reason from highest severity threat
             highest = max(threats, key=lambda t: {

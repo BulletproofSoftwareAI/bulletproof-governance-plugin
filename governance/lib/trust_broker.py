@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-from governance.lib.audit_bus import AuditBus, EventType
+from governance.lib.audit_bus import AuditBus, EventType, record_decision
 from governance.lib.manifest import (
     CLASSIFICATION_ORDER,
     resolve_manifest,
@@ -236,8 +236,8 @@ class TrustBroker:
         }, limit=max_delegations + 1)
         current_count = len(issued)
         if current_count >= max_delegations:
-            self.audit_bus.emit(
-                EventType.TRUST_DENY, source_manifest,
+            record_decision(
+                self.audit_bus, EventType.TRUST_DENY, source_manifest,
                 target_agent_id=target_agent_id, outcome="deny",
                 detail={
                     "deny_reason": "delegation_count_exceeded",
@@ -252,8 +252,8 @@ class TrustBroker:
 
         # 3. Autonomy depth budget
         if source_manifest.get("max_autonomy_depth", 0) <= 0:
-            self.audit_bus.emit(
-                EventType.TRUST_DENY, source_manifest,
+            record_decision(
+                self.audit_bus, EventType.TRUST_DENY, source_manifest,
                 target_agent_id=target_agent_id, outcome="deny",
                 detail={"deny_reason": "autonomy_depth_exhausted"})
             return TrustDecision(
@@ -266,8 +266,8 @@ class TrustBroker:
         target_class = target_manifest.get("data_classification", "public")
         if CLASSIFICATION_ORDER.index(target_class) > \
            CLASSIFICATION_ORDER.index(source_class):
-            self.audit_bus.emit(
-                EventType.TRUST_DENY, source_manifest,
+            record_decision(
+                self.audit_bus, EventType.TRUST_DENY, source_manifest,
                 target_agent_id=target_agent_id, outcome="deny",
                 detail={
                     "deny_reason": "classification_boundary_violation",
@@ -283,8 +283,8 @@ class TrustBroker:
         # 5. Trust level (defense-in-depth)
         if target_manifest.get("trust_level", 0) > \
            source_manifest.get("trust_level", 0):
-            self.audit_bus.emit(
-                EventType.TRUST_DENY, source_manifest,
+            record_decision(
+                self.audit_bus, EventType.TRUST_DENY, source_manifest,
                 target_agent_id=target_agent_id, outcome="deny",
                 detail={"deny_reason": "trust_escalation_attempt"})
             return TrustDecision(
@@ -294,8 +294,8 @@ class TrustBroker:
         # 6. Permitted delegation targets
         if not self._check_permitted_delegations(
                 source_manifest, target_agent_id):
-            self.audit_bus.emit(
-                EventType.TRUST_DENY, source_manifest,
+            record_decision(
+                self.audit_bus, EventType.TRUST_DENY, source_manifest,
                 target_agent_id=target_agent_id, outcome="deny",
                 detail={"deny_reason": "delegation_target_not_permitted"})
             return TrustDecision(
@@ -310,8 +310,8 @@ class TrustBroker:
         # 8. Issue delegation token and emit event
         token = self._issue_delegation_token(
             source_manifest, target_manifest, task_description)
-        self.audit_bus.emit(
-            EventType.DELEGATION_EVENT, source_manifest,
+        record_decision(
+            self.audit_bus, EventType.DELEGATION_EVENT, source_manifest,
             target_agent_id=target_agent_id, outcome="allow",
             detail={
                 "delegation_token": token,

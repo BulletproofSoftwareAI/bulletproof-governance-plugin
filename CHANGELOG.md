@@ -16,6 +16,14 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   `requires_python` mismatches, not macOS- or LibreSSL-specific breakage.
 
 ### Fixed
+- **A refusal or human gate no longer depends on its audit record.** The decision is returned
+  also when the record cannot be written: write gate on, store locked, full or not possible to
+  open. The missing record is named on stderr and in `logs/pre-tool-check-failopen.log`, and
+  `pre_tool_check` waits at most 4 seconds for a busy store. Errors before a decision exists
+  keep the documented fail-open behaviour.
+- **`GOVERNANCE_AUDIT_REQUIRE_TOKEN` now warns at session start.** The shipped hooks do not hold
+  the service token yet, so with the setting on their audit records are refused. The
+  documentation says so now.
 - **The Python 3.9 hook venv could not be built.** Dependabot bumps had pinned three packages
   in `scripts/governance-venv-requirements.txt` that need Python 3.10+: grpcio 1.86.0,
   portalocker 4.4.2 and hpack 4.2.0, so `pip install --require-hashes` stopped on

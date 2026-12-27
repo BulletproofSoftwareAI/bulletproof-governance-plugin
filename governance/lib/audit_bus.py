@@ -18,6 +18,7 @@ import sqlite3
 import stat
 import sys
 import threading
+import time
 import uuid
 from datetime import datetime, timezone
 from enum import Enum
@@ -42,8 +43,9 @@ logger = logging.getLogger("governance.audit_bus")
 #
 #   2. Service token: callers must possess a 32-byte (64-hex) audit service token to
 #      use the write path. The token is generated on first init and persisted
-#      to `<data dir>/audit.token` (0600). The singleton getter loads it; ad-hoc
-#      AuditBus() instantiations from agent code that lack the token fail.
+#      to `<data dir>/audit.token` (0600). The ingest receiver loads it. The
+#      shipped hooks do not hold it yet: with the gate on, their records are refused
+#      and each one is reported (report_unrecorded); their decisions stand.
 #
 #   3. Tamper evidence: every row is appended through the bp-chain v1 hash chain
 #      (governance/lib/audit_chain.py). Each row stores the previous row's hash, the
@@ -714,12 +716,46 @@ def _migrate_budget() -> float:
     return v if v >= 0 else 2.0
 
 
+UNRECORDED_LOG = "pre-tool-check-failopen.log"
+
+
+def report_unrecorded(what: str, why: str) -> None:
+    """Say on stderr and in <data>/logs/pre-tool-check-failopen.log that an audit record
+    was not written. Never raises."""
+    line = "governance: %s: not recorded (%s)" % (what, why)
+    try:
+        sys.stderr.write(line + "\n")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from governance.lib import paths
+        log = paths.log_dir() / UNRECORDED_LOG
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with open(log, "a", encoding="utf-8") as f:
+            f.write("%s %s\n" % (datetime.now(timezone.utc).isoformat(), line))
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def record_decision(bus, event_type: EventType, manifest: dict, **kwargs) -> None:
+    """Record a decision that has been taken. A record that cannot be written, for any
+    reason, is reported and never raised: the caller still returns its decision."""
+    try:
+        bus.emit(event_type, manifest, **kwargs)
+    except Exception as exc:  # noqa: BLE001 - the decision stands without its record
+        report_unrecorded("%s for %s (the decision stands)" % (
+            getattr(event_type, "value", event_type),
+            kwargs.get("tool_name") or kwargs.get("target_agent_id") or "-"),
+            "%s: %s" % (type(exc).__name__, exc))
+
+
 class AuditBus:
     QUEUE_MAX = 256
 
     def __init__(self, db_path: Path, buffer_path: Path,
                  service_token: Optional[str] = None,
-                 enforce_token: Optional[bool] = None):
+                 enforce_token: Optional[bool] = None,
+                 max_wait_s: Optional[float] = None):
         """Initialize the audit bus.
 
         REQ-RCA-007: audit writes are gated on `service_token`. When token
@@ -728,8 +764,15 @@ class AuditBus:
         token; calls without it raise AuditAccessDenied. Enforcement is
         advisory by default to preserve backwards compatibility with
         pre-Pillar-4 callers — bypass attempts are logged.
+
+        `max_wait_s` bounds the time this instance spends waiting for SQLite locks, over
+        all its writes. A hook sets it below its own timeout: a locked store must not
+        hold back the answer. An event that finds the store locked is buffered.
         """
         self.db_path = db_path
+        self._wait_deadline = (None if max_wait_s is None
+                               else time.monotonic() + max_wait_s)
+        self._schema_error: Optional[str] = None  # set when the store could not be opened
         self.buffer_path = buffer_path
         self._service_token = service_token
         self._enforce_token = (
@@ -743,8 +786,16 @@ class AuditBus:
         # Hook processes exit right after their decision; without this, events queued
         # by emit_nowait() would die with the daemon worker and the step would be lost.
         atexit.register(self.flush)
-        self._ensure_schema()
-        self._replay_buffer_if_needed()
+        try:
+            self._ensure_schema()
+            self._replay_buffer_if_needed()
+        except Exception as exc:  # noqa: BLE001
+            # As for a broken chain below: a store that is locked, full or unreadable must
+            # not raise into a caller that has yet to decide. Events are buffered, and the
+            # next write tries to open the store again.
+            self._schema_error = "%s: %s" % (type(exc).__name__, exc)
+            sys.stderr.write("governance: the audit store could not be opened (%s); events "
+                             "are buffered\n" % self._schema_error)
         # REQ-RCA-007: tighten file mode at the end of init (after the schema
         # and replay paths have created the file).
         _enforce_db_file_mode(self.db_path)
@@ -752,6 +803,19 @@ class AuditBus:
     # ------------------------------------------------------------------
     # Schema & connection
     # ------------------------------------------------------------------
+    def _busy_timeout(self) -> float:
+        """Seconds a connection may wait for a lock: 10, or what is left of max_wait_s."""
+        if self._wait_deadline is None:
+            return 10.0
+        return min(10.0, max(0.0, self._wait_deadline - time.monotonic()))
+
+    def _write_connection(self) -> sqlite3.Connection:
+        """A connection for a write; first opens the store if __init__ could not."""
+        if self._schema_error is not None:
+            self._ensure_schema()
+            self._schema_error = None
+        return self._get_connection()
+
     def _get_connection(self) -> sqlite3.Connection:
         # Set the umask before SQLite opens/creates the file so that the
         # initial inode permissions are 0600 (defense-in-depth on top of
@@ -760,7 +824,7 @@ class AuditBus:
         # the tighter setting.
         old_umask = os.umask(0o077)
         try:
-            conn = sqlite3.connect(self.db_path, timeout=10)
+            conn = sqlite3.connect(self.db_path, timeout=self._busy_timeout())
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA synchronous=NORMAL")
         finally:
@@ -905,7 +969,7 @@ class AuditBus:
             event_type, manifest, outcome,
             autonomy_depth_remaining, **kwargs)
         try:
-            conn = self._get_connection()
+            conn = self._write_connection()
             try:
                 with audit_chain.write_tx(conn):
                     self._insert_event(conn, event)
@@ -926,7 +990,7 @@ class AuditBus:
             event_type, manifest, outcome,
             autonomy_depth_remaining, **kwargs)
         try:
-            conn = self._get_connection()
+            conn = self._write_connection()
             try:
                 with audit_chain.write_tx(conn):
                     self._insert_event(conn, event)
@@ -952,7 +1016,6 @@ class AuditBus:
     def flush(self, timeout: float = 5.0) -> bool:
         """Wait (up to timeout seconds) until every emit_nowait() event is written or
         buffered. True when the queue drained."""
-        import time
         deadline = time.monotonic() + timeout
         while self._queue.unfinished_tasks:
             if time.monotonic() >= deadline:
@@ -1103,7 +1166,7 @@ class AuditBus:
                 }
         if valid:
             try:
-                conn = self._get_connection()
+                conn = self._write_connection()
                 try:
                     with audit_chain.write_tx(conn):
                         for index, event in valid:
@@ -1156,13 +1219,10 @@ class AuditBus:
             with os.fdopen(fd, "a") as f:
                 f.write(json.dumps(safe_event) + "\n")
         except Exception as exc:
-            # Last resort: the event is lost. Say so on stderr rather than silently.
-            try:
-                import sys
-                sys.stderr.write("governance: audit event %s LOST: store and buffer both "
-                                 "failed (%s)\n" % (event.get("event_id"), type(exc).__name__))
-            except Exception:
-                pass
+            # Last resort: the event is lost. Say so rather than silently.
+            report_unrecorded("audit event %s (%s) LOST"
+                              % (event.get("event_id"), event.get("event_type")),
+                              "store and buffer both failed: %s" % type(exc).__name__)
 
     # ------------------------------------------------------------------
     # Buffer replay
@@ -1187,7 +1247,6 @@ class AuditBus:
         # One transaction per event: an event that cannot be written stays in the buffer
         # and does not hold back the others. Bounded by REPLAY_BUDGET_S; a chain error
         # (every later write would fail the same way) stops the replay at once.
-        import time
         kept: list = []
         failed = 0
         try:

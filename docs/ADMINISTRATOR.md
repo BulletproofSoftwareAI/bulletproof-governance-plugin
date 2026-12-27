@@ -32,6 +32,13 @@ templates and are copied into the data directory on first run; edit the copies.
   `true`/`yes`/`on`) to enforce that only callers holding the token in
   `<data dir>/audit.token` may write. When unset, enforcement is *advisory* (writes
   proceed, bypass attempts are logged) for backwards compatibility.
+  **The shipped hooks do not hold the token yet**, so leave the setting unset when you
+  want their records: with it on, most of them are refused. The decisions still apply,
+  the session starts with a warning, and each decision that was not recorded is named on
+  stderr and in `<data dir>/logs/pre-tool-check-failopen.log`.
+- **A decision does not depend on its record.** When the store is locked, full or cannot
+  be opened, a refusal or human gate is still returned and the missing record is
+  reported in the same two places.
 - **Read access** does not require the token (auditors/dashboards must be able to
   query) but is intended to be further restricted at the OS level by running the
   plugin under a dedicated `gov-audit` user.

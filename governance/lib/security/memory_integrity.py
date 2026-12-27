@@ -17,7 +17,8 @@ from typing import Optional
 import httpx
 import numpy as np
 
-from governance.lib.audit_bus import AuditBus, EventType
+from governance.lib.audit_bus import (
+    AuditBus, EventType, record_decision, report_unrecorded)
 from governance.lib.security.security_config import SecurityConfig, redact_url, url_credential_refusal
 
 logger = logging.getLogger("governance.security.memory_integrity")
@@ -148,8 +149,8 @@ class QuarantineManager:
         # Emit audit event
         m = manifest or {"agent_id": payload["agent_id"],
                          "audit_session_id": payload["session_id"]}
-        self.audit_bus.emit(
-            EventType.SECURITY_QUARANTINE_ACTION,
+        record_decision(
+            self.audit_bus, EventType.SECURITY_QUARANTINE_ACTION,
             manifest=m,
             outcome="warn",
             detail={
@@ -295,11 +296,7 @@ class MemoryIntegrityVerifier:
         if not stage2.passed:
             result.passed = False
             if stage2.action == "quarantine":
-                qid = self.quarantine_mgr.quarantine(
-                    entry, stage2.reason, stage2.stage, manifest)
-                result.quarantined = True
-                result.quarantine_id = qid
-                result.blocked = True
+                self._quarantine(result, entry, stage2, manifest)
             self._emit_integrity_event(entry, stage2, manifest)
             return result
 
@@ -319,17 +316,13 @@ class MemoryIntegrityVerifier:
         if not stage4.passed:
             result.passed = False
             if stage4.action == "quarantine":
-                qid = self.quarantine_mgr.quarantine(
-                    entry, stage4.reason, stage4.stage, manifest)
-                result.quarantined = True
-                result.quarantine_id = qid
-                result.blocked = True
+                self._quarantine(result, entry, stage4, manifest)
             self._emit_integrity_event(entry, stage4, manifest)
             return result
 
         # All stages passed
-        self.audit_bus.emit(
-            EventType.SECURITY_MEMORY_INTEGRITY,
+        record_decision(
+            self.audit_bus, EventType.SECURITY_MEMORY_INTEGRITY,
             manifest=manifest or {"agent_id": entry.metadata.get("agent_id", "unknown"),
                                   "audit_session_id": entry.metadata.get("session_id", "unknown")},
             outcome="allow",
@@ -344,6 +337,20 @@ class MemoryIntegrityVerifier:
         )
 
         return result
+
+    def _quarantine(self, result: PipelineResult, entry: MemoryEntry,
+                    stage: StageResult, manifest: Optional[dict]) -> None:
+        """Block the write and keep it for review. When it cannot be kept (the quarantine
+        store failed) the write is still blocked, as a rejection."""
+        result.blocked = True
+        try:
+            result.quarantine_id = self.quarantine_mgr.quarantine(
+                entry, stage.reason, stage.stage, manifest)
+            result.quarantined = True
+        except Exception as exc:  # noqa: BLE001 - the refusal stands without its copy
+            result.rejection_reason = stage.reason
+            report_unrecorded("quarantined memory write (the block stands)",
+                              "%s: %s" % (type(exc).__name__, exc))
 
     # ------------------------------------------------------------------
     # Stage 1: Provenance Validation
@@ -507,8 +514,8 @@ class MemoryIntegrityVerifier:
             "agent_id": entry.metadata.get("agent_id", "unknown"),
             "audit_session_id": entry.metadata.get("session_id", "unknown"),
         }
-        self.audit_bus.emit(
-            EventType.SECURITY_MEMORY_INTEGRITY,
+        record_decision(
+            self.audit_bus, EventType.SECURITY_MEMORY_INTEGRITY,
             manifest=m,
             outcome="deny" if stage.action == "reject" else "warn",
             detail={

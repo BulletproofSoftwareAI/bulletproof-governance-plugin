@@ -298,6 +298,9 @@ def _record_verdict(action: str, reason: str, gated: bool) -> None:
     worker = threading.Thread(target=run, daemon=True, name="approval-audit")
     worker.start()
     worker.join(AUDIT_BUDGET_S)
+    if worker.is_alive():
+        sys.stderr.write("governance: approval gate verdict not audited within %.0fs (audit "
+                         "store busy)\n" % AUDIT_BUDGET_S)
 
 
 def _emit_deny(reason: str, notice: str = "") -> None:

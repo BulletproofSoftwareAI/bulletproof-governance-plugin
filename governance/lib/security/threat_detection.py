@@ -18,7 +18,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from governance.lib.audit_bus import AuditBus, EventType
+from governance.lib.audit_bus import AuditBus, EventType, record_decision
 from governance.lib.security.security_config import SecurityConfig, url_credential_refusal
 
 logger = logging.getLogger("governance.security.threat_detection")
@@ -672,8 +672,8 @@ class ThreatDetectionEngine:
         evidence_str = str(threat.evidence)
         evidence_hash = hashlib.sha256(evidence_str.encode()).hexdigest()[:16]
 
-        self.audit_bus.emit(
-            event_type,
+        record_decision(
+            self.audit_bus, event_type,
             manifest=manifest,
             outcome="deny" if threat.recommended_action == "BLOCK" else "warn",
             detail={

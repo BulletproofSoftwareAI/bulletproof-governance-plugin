@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone, timedelta
 from typing import Optional
 
-from governance.lib.audit_bus import AuditBus, EventType
+from governance.lib.audit_bus import AuditBus, EventType, record_decision
 from governance.lib.security.security_config import SecurityConfig
 
 logger = logging.getLogger("governance.security.identity_lifecycle")
@@ -432,8 +432,8 @@ class IdentityLifecycleManager:
         self._persist_credential(credential)
 
         # Emit audit event
-        self.audit_bus.emit(
-            EventType.SECURITY_IDENTITY_TRANSITION,
+        record_decision(
+            self.audit_bus, EventType.SECURITY_IDENTITY_TRANSITION,
             manifest=manifest,
             outcome="info",
             detail={
