@@ -155,8 +155,8 @@ def report(tmp_path, monkeypatch, capsys):
 def test_report_is_one_line_of_printable_text(report, mark):
     for text in report("Bash%sgovernance: forged" % mark, "a%sb" % mark):
         assert text.count("\n") == 1 and mark not in text.rstrip("\n"), repr(text)
-        shown = "[REDACTED]" if mark == "\u202e" else "Bash governance:"  # a format character: the whole word goes
-        assert "policy_deny for %s forged" % shown in text
+        # A format character withholds the whole text.
+        assert ("[text withheld]" if mark == "\u202e" else "for Bash governance: forged") in text
 
 
 def test_report_is_short(report):
@@ -175,9 +175,11 @@ def test_report_holds_no_part_of_a_secret(report):
     for text in report("pass\u200bword=made-up\u200b-value-4711", "api_" + "key: made\u2060-up-value"):
         assert "made" not in text and "value" not in text, repr(text)
     for text in report("word\u200bAK" + "IAABCDEFGHIJKLMNOP", "why"):  # parts the value from a word
-        assert "AK" + "IA" not in text and "[REDACTED]" in text, repr(text)
-    for text in report("bearer abcdefghijklmnopqrst\u200bMADEUPREST", "why"):
-        assert "MADEUP" not in text and "[REDACTED]" in text, repr(text)
+        assert "AK" + "IA" not in text and "[text withheld]" in text, repr(text)
+    for tool in ("bearer abcdefghijklmnopqrst\u200bMADEUPREST", "bearer\u200b MADEUPREST",
+                 "credential:\u200b MADEUPREST", "credential\u200b : MADEUPREST"):
+        for text in report(tool, "why"):
+            assert "MADEUP" not in text and "[text withheld]" in text, repr(text)
 
 
 def test_report_drops_the_word_that_its_length_limit_cuts(report):
