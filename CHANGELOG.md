@@ -24,6 +24,8 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 - **`GOVERNANCE_AUDIT_REQUIRE_TOKEN` now warns at session start.** The shipped hooks do not hold
   the service token yet, so with the setting on their audit records are refused. The
   documentation says so now.
+- **`GOVERNANCE_AUDIT_CONTENT=hash` covers refusal reasons and error messages.** Their text was
+  still stored in the row's detail; now only its length and hash are.
 - **The Python 3.9 hook venv could not be built.** Dependabot bumps had pinned three packages
   in `scripts/governance-venv-requirements.txt` that need Python 3.10+: grpcio 1.86.0,
   portalocker 4.4.2 and hpack 4.2.0, so `pip install --require-hashes` stopped on
