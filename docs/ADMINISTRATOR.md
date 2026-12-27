@@ -32,6 +32,23 @@ templates and are copied into the data directory on first run; edit the copies.
   `true`/`yes`/`on`) to enforce that only callers holding the token in
   `<data dir>/audit.token` may write. When unset, enforcement is *advisory* (writes
   proceed, bypass attempts are logged) for backwards compatibility.
+  **The shipped hooks do not hold the token yet**, so leave the setting unset when you
+  want their records: with it on, most of them are refused. The decisions still apply.
+  Each hook process that opens the audit store says that the setting is on, and names each
+  decision it could not record, on stderr and in
+  `<data dir>/logs/pre-tool-check-failopen.log` (the approval gate names its own on stderr
+  only). A warning at session start appears only where you have registered
+  `session_start.py`, which is not in the default set (HOW-TO-USE.md).
+  Allowed delegations are not recorded either, so with the setting on
+  `max_delegation_count` is never reached; only a limit of 0 still refuses.
+- **A decision does not depend on its record.** When the store is locked, full or cannot
+  be opened, a refusal or human gate is still returned. Its record waits in
+  `audit-buffer.json` for a later replay, and stderr says so. A record that the buffer
+  cannot take either is lost; it is named on stderr and in the log above. The approval gate
+  gives its record two seconds; one that this limit loses is named on stderr only.
+- **The delegation limit needs a readable store.** Allowed delegations are counted from the
+  store and the buffer. When the store exists but cannot be read, the delegation is refused
+  with a request to try again; a store that does not exist yet counts as zero.
 - **Read access** does not require the token (auditors/dashboards must be able to
   query) but is intended to be further restricted at the OS level by running the
   plugin under a dedicated `gov-audit` user.

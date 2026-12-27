@@ -776,10 +776,19 @@ def _header(text: str) -> Optional[str]:
 _TABLE_FILES = {".flake8", ".coveragerc", ".pylintrc", "pylintrc", ".bandit"}
 
 
+def _table_name(header: str, body: list[str]) -> str:
+    """The header; for one of several `[[tool.mypy.overrides]]` blocks also the modules it is for, if the hunk shows them."""
+    if not body[0].lstrip().startswith("[["):
+        return header
+    m = re.search(r"^[ \t]*module[ \t]*=[ \t]*(\[[^\]]*|.*)", "\n".join(map(_comment_free, body)), re.M)
+    return " ".join([header, *sorted(re.findall(r"""["']([^"']+)["']""", m.group(1)))]) if m else header
+
+
 def _tables(lines: list[Line]) -> list[Optional[str]]:
     """For each line of a TOML or INI file the table it is in, None where the hunk does not show the table's header."""
-    out: list[Optional[str]] = []
-    state: dict[tuple[int, str], Optional[str]] = {}
+    out: list[Optional[int]] = []
+    tables: list[tuple[str, list[str]]] = []
+    state: dict[tuple[int, str], int] = {}
     for ln in lines:
         name = PurePosixPath(ln.path)
         if name.suffix.lower() not in (".toml", ".cfg", ".ini") and name.name not in _TABLE_FILES:
@@ -787,11 +796,15 @@ def _tables(lines: list[Line]) -> list[Optional[str]]:
             continue
         sides = "-+" if ln.kind == " " else ln.kind
         header = _header(ln.text)
-        if header:
-            for side in sides:
-                state[(ln.hunk, side)] = header
+        for side in sides:
+            if header:
+                state[(ln.hunk, side)] = len(tables)
+                tables.append((header, []))
+            if (ln.hunk, side) in state:
+                tables[state[(ln.hunk, side)]][1].append(ln.text)
         out.append(state.get((ln.hunk, sides[-1])))
-    return out
+    names = [_table_name(*t) for t in tables]
+    return [None if i is None else names[i] for i in out]
 
 
 def _select_place(path: str, table: Optional[str]) -> Optional[str]:
@@ -957,9 +970,12 @@ _RUNS_NOTHING = _LISTS_NOTHING_RUNS | {"key", "name", "id"}
 _YAML_KEY = re.compile(r"""^\s*(?:-\s+)?["']?([\w-]+)["']?\s*:(?:\s|$)""")
 
 
-def _check_line(text: str) -> str:
-    """A CI line as the check rule compares it: no comment, no list dash, single blanks, `uses: x@REF` without REF."""
-    line = re.sub(r"^- ", "", " ".join(_comment_free(text).split()))
+def _check_line(ln: Line) -> str:
+    """A CI line as the check rule compares it: no comment, single blanks, `uses: x@REF` without REF. In YAML also no
+    list dash; in a Makefile the dash stays, since there it means that a failure is ignored."""
+    line = " ".join(_comment_free(ln.text).split())
+    if ln.path.lower().endswith((".yml", ".yaml")):
+        line = re.sub(r"^- ", "", line)
     return re.sub(r"^(uses: [\w./-]+)@\S+$", r"\1", line)
 
 
@@ -974,11 +990,11 @@ def _changed_checks(lines: list[Line], unchanged: set[int], key_at: list[Optiona
             return True
         own = _YAML_KEY.match(ln.text)
         return own.group(1) not in _RUNS_NOTHING if own else key_at[i] not in _LISTS_NOTHING_RUNS
-    added = Counter((ln.section, _check_line(ln.text)) for i, ln in enumerate(lines) if counts(i, "+"))
+    added = Counter((ln.section, _check_line(ln)) for i, ln in enumerate(lines) if counts(i, "+"))
     out = set()
     for i, ln in enumerate(lines):
         if counts(i, "-") and CHECK_COMMAND.search(_comment_free(ln.text)) and not _install_only(ln.text):
-            line = (ln.section, _check_line(ln.text))
+            line = (ln.section, _check_line(ln))
             if added[line] > 0:
                 added[line] -= 1
             else:

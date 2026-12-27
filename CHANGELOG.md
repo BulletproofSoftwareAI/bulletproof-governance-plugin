@@ -4,7 +4,7 @@ All notable changes to this plugin. Versions follow semver; the version source i
 `.claude-plugin/plugin.json` (mirrored in `plugin.json`, `.claude-plugin/marketplace.json`
 and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
-## Unreleased
+## 0.6.2 — 2026-12-26
 
 ### Added
 - **CI installs the Python 3.9 hook-venv set.** The `py39` job now installs
@@ -16,6 +16,35 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   `requires_python` mismatches, not macOS- or LibreSSL-specific breakage.
 
 ### Fixed
+- **A refusal or human gate no longer depends on its audit record.** The decision is returned
+  also when the record cannot be written: write gate on, store locked, full or not possible to
+  open. A busy or unusable store sends the record to `audit-buffer.json` for a later replay, and
+  stderr says so. A record that is refused by the write gate, or that the buffer cannot take
+  either, is named on stderr and in `logs/pre-tool-check-failopen.log`. When only the store is
+  locked, the approval gate's record now reaches the buffer; a record that the gate's own time
+  limit loses, or that the write gate refuses, is named on stderr only.
+  `pre_tool_check` waits at most 4 seconds for a busy store. Other errors before a decision
+  exists keep the documented fail-open behaviour.
+- **A delegation is refused when the delegations so far cannot be counted.** A store that exists
+  but could not be read counted as zero, so the limit did not apply. The refusal says so and asks
+  to try again. Delegations that still wait in the buffer count too. A new installation without
+  a store starts at zero as before.
+- **The report of a missing record is one short line.** Control characters are removed, each part
+  is cut to 300 characters, text that matches the built-in restricted patterns is redacted, a
+  part that holds a Unicode format character (zero width, direction) is withheld, and each
+  report makes the log readable by its owner only.
+- **`GOVERNANCE_AUDIT_REQUIRE_TOKEN` now says what it does to the shipped hooks.** They do not
+  hold the service token yet, so with the setting on their audit records are refused. Each hook
+  process that opens the audit store says so on stderr and in
+  `logs/pre-tool-check-failopen.log`; `session_start.py` shows it as a warning where you have
+  registered that hook (it is not registered by default). The documentation says so now.
+- **`GOVERNANCE_AUDIT_CONTENT=hash` covers refusal reasons and error messages in the step
+  recorder.** `hooks/audit_step.py` still stored their text in the row's detail; now only its
+  length and hash are. The setting applies to that hook only.
+- **The suppression guard sees a `- ` put before a check in a Makefile.** It was read as a YAML
+  list dash; in a Makefile it means that a failure is ignored.
+- **The suppression guard tells `[[tool.mypy.overrides]]` blocks apart by their modules.** A
+  strictness setting moved from one block to another counted as unchanged.
 - **The Python 3.9 hook venv could not be built.** Dependabot bumps had pinned three packages
   in `scripts/governance-venv-requirements.txt` that need Python 3.10+: grpcio 1.86.0,
   portalocker 4.4.2 and hpack 4.2.0, so `pip install --require-hashes` stopped on

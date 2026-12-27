@@ -290,7 +290,12 @@ def record(payload: dict) -> bool:
         if value is None or key == field:
             continue
         if isinstance(value, str):
+            size = len(value.encode("utf-8", "replace"))
             value = redact(value[:4096])[:1024]
+            if key in ("reason", "error", "error_details") and _content_mode() == "hash":
+                detail[key + "_bytes"] = size
+                detail[key + "_sha256"] = hashlib.sha256(value.encode("utf-8", "replace")).hexdigest()
+                continue
         elif not isinstance(value, (bool, int)):
             continue
         detail[key] = value

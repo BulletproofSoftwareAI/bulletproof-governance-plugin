@@ -282,7 +282,8 @@ def _record_verdict(action: str, reason: str, gated: bool) -> None:
                     text = re.sub(pattern, "[REDACTED]", text, flags=re.IGNORECASE)
             except Exception:  # noqa: BLE001 - no patterns: store nothing rather than guess
                 text = ""
-            get_audit_bus().emit(
+            # Less than AUDIT_BUDGET_S: a locked store leaves time to write the buffer.
+            get_audit_bus(max_wait_s=AUDIT_BUDGET_S * 0.6).emit(
                 EventType.GATE_VERDICT, manifest,
                 outcome="deny" if action == "deny" else "allow",
                 tool_name=_TOOL_SEEN or None, tool_use_id=_PAYLOAD.get("tool_use_id"),
@@ -298,6 +299,9 @@ def _record_verdict(action: str, reason: str, gated: bool) -> None:
     worker = threading.Thread(target=run, daemon=True, name="approval-audit")
     worker.start()
     worker.join(AUDIT_BUDGET_S)
+    if worker.is_alive():
+        sys.stderr.write("governance: approval gate verdict not audited within %.0fs (audit "
+                         "store busy)\n" % AUDIT_BUDGET_S)
 
 
 def _emit_deny(reason: str, notice: str = "") -> None:

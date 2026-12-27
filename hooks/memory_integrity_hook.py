@@ -94,6 +94,7 @@ def main():
             return
 
         from governance.lib.singletons import (
+            get_audit_bus,
             get_memory_integrity,
             get_guardian_agent,
             load_session_state,
@@ -149,6 +150,7 @@ def main():
         )
 
         # Run integrity pipeline
+        get_audit_bus(max_wait_s=4.0)  # below this hook's timeout: see pre_tool_check
         integrity = get_memory_integrity()
         result = integrity.verify(entry, manifest)
 

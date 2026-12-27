@@ -10,7 +10,7 @@ import json
 from typing import Optional
 
 from governance.lib import paths
-from governance.lib.audit_bus import AuditBus
+from governance.lib.audit_bus import AuditBus, _is_token_required, report_unrecorded
 from governance.lib.memory_governor import MemoryGovernor
 from governance.lib.policy_engine import PolicyEngine, load_tool_tiers
 from governance.lib.trust_broker import ManifestRegistry, TrustBroker
@@ -35,13 +35,22 @@ _threat_detection = None
 _guardian_agent = None
 
 
-def get_audit_bus() -> AuditBus:
+def get_audit_bus(max_wait_s: Optional[float] = None) -> AuditBus:
+    """The shipped callers' bus. max_wait_s (see AuditBus) counts on the first call."""
     global _audit_bus
     if _audit_bus is None:
+        if _is_token_required():
+            # Said once per process, before anything is decided: with the write gate on,
+            # the shipped callers have nothing to present to it and their records are refused.
+            report_unrecorded("GOVERNANCE_AUDIT_REQUIRE_TOKEN is on",
+                              "the shipped hooks do not hold the service token, so the bus "
+                              "refuses their records; decisions still apply. Unset it to "
+                              "record them")
         # Per-user data dir, outside the versioned plugin directory (governance/lib/paths.py).
         _audit_bus = AuditBus(
             db_path=paths.audit_db_path(),
-            buffer_path=paths.audit_buffer_path())
+            buffer_path=paths.audit_buffer_path(),
+            max_wait_s=max_wait_s)
     return _audit_bus
 
 
