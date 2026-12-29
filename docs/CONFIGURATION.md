@@ -342,7 +342,8 @@ is read, `audit_key_guard.py` refuses the usual ways to read, copy or change
 tool given its path; a `Bash` or `Monitor` command that names it or reaches it with a glob, a
 variable or a `cd`; reading or copying the whole directory it is in (`grep -r`, `cp -R`,
 `tar`, a `Grep` over it); and `governance-audit init-token`. Listing files (`ls`, `stat`,
-`Glob`) stays possible. With the setting off and no key, nothing is refused.
+`Glob`) stays possible. The check is meant for installs with the setting on or a key in place;
+where it cannot tell whether there is a key, it assumes one.
 
 It also refuses some harmless commands, for example a commit message that contains the
 file's name.
