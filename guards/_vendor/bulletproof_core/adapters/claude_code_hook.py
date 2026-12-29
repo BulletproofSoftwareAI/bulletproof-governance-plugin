@@ -83,6 +83,8 @@ if __name__ == "__main__":
 import json
 
 from bulletproof_core.adapters.claude_code import HOOK_KINDS, render, to_core_event
+from bulletproof_core.events import _replace
+from bulletproof_core.person import resolve_person
 from bulletproof_core.policies import (BUILTIN_FAIL_CLOSED, HostEnv, PolicyContext,
                                        PolicyLoadError, declares_fail_closed, get_policy,
                                        type_name)
@@ -749,6 +751,9 @@ def run(
     ``HostEnv``, whose repr shows no value); ``state_dir``, when
     given, returns the directory passed as ``ctx.state_dir`` (``""`` otherwise).
 
+    The event's person comes from ``person.resolve_person`` (``BULLETPROOF_PERSON``), never
+    from the payload. A setting that cannot be used is noted and changes nothing else.
+
     A policy may opt out of failing open with ``error_verdict(payload, exc)``. When
     translating the event, building the context, evaluating, rendering or writing
     raises, a deny it already decided is kept. Otherwise ``error_verdict`` names the
@@ -856,6 +861,10 @@ def run(
             return 0
         if chain_pass is not None and chain_pass(payload, policy, hook_event):
             return 0
+        person, person_note = resolve_person()
+        if person_note:
+            _note(person_note, label, "the check goes on")
+        event = _replace(event, person=person)
         if judge_problem:
             _note(judge_problem, label, "a judged claim is refused")
             judge = MisconfiguredJudge(judge_problem)

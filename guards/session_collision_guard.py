@@ -40,6 +40,14 @@ Configuration (environment):
 
 Output contract (PreToolUse): a deny decision when enforcing and a collision is found;
 otherwise no output (the normal permission flow is left untouched).
+
+BULLETPROOF-CORE. Run as a hook, this file hands the call to the vendored bulletproof-core
+policy of the same name (guards/_vendor, loaded pinned by guards/plugin_guard.py), which
+makes the same detections and writes the same state files. Two things stay here as well:
+main() records the session's own write (PostToolUse of a write tool), as the core does, and
+the STALE READ sentence is worded as below. main() is also the fallback: it runs, as before, when the core
+cannot be loaded (with a note on stderr), for --report, and for any input that is not a
+PreToolUse or PostToolUse payload.
 """
 import json
 import os
@@ -100,19 +108,24 @@ def _load_reads(session_id):
         return {}
 
 
+def _owner_only(path, flags):
+    return os.open(path, flags, 0o600)
+
+
 def _save_reads(session_id, data):
     now = time.time()
     pruned = {k: v for k, v in data.items() if now - v.get("at", 0) < READ_TTL_S}
     target = _reads_file(session_id)
     tmp = target.with_suffix(".tmp")
-    tmp.write_text(json.dumps(pruned))
+    with open(tmp, "w", opener=_owner_only) as fh:
+        fh.write(json.dumps(pruned))
     tmp.replace(target)
 
 
 def _append(path, row):
     # O_APPEND with a single small write is atomic enough for concurrent sessions;
     # this is a log, not a ledger.
-    with open(path, "a") as fh:
+    with open(path, "a", opener=_owner_only) as fh:
         fh.write(json.dumps(row) + "\n")
 
 
@@ -146,7 +159,8 @@ def _trim_writes():
             return
         lines = WRITES_LOG.read_text().splitlines()
         if len(lines) > MAX_WRITES_KEPT:
-            WRITES_LOG.write_text("\n".join(lines[-MAX_WRITES_KEPT:]) + "\n")
+            with open(WRITES_LOG, "w", opener=_owner_only) as fh:
+                fh.write("\n".join(lines[-MAX_WRITES_KEPT:]) + "\n")
     except OSError:
         pass
 
@@ -285,5 +299,87 @@ def main():
     return 0
 
 
+def _plugin_guard():
+    """guards/plugin_guard.py from this file's own directory (never from sys.path)."""
+    import importlib.util  # noqa: PLC0415
+    path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "plugin_guard.py")
+    spec = importlib.util.spec_from_file_location("_governance_plugin_guard", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _stdin_from(raw):
+    """A text stdin that gives ``raw`` back, as the one it was read from would have."""
+    import io  # noqa: PLC0415
+    enc = getattr(sys.stdin, "encoding", None) or "utf-8"
+    return io.TextIOWrapper(io.BytesIO(raw), encoding=enc,
+                            errors=getattr(sys.stdin, "errors", None) or "strict")
+
+
+# The core's wording of the STALE READ sentence, and this guard's.
+_CORE_SAYS = "Another session or a background job wrote it."
+_GUARD_SAYS = "Another session, a background job or a shell command wrote it."
+
+
+def _word_as_here(policy):
+    """Make the loaded core policy log and answer in this guard's words."""
+    append, reason = policy._append, policy.denial_reason
+
+    def reworded(findings):
+        return [f.replace(_CORE_SAYS, _GUARD_SAYS) for f in findings]
+
+    policy._append = lambda path, row: append(
+        path, dict(row, findings=reworded(row["findings"])) if "findings" in row else row)
+    policy.denial_reason = lambda findings: reason(reworded(findings))
+
+
+def decide_with_core():
+    """Run the vendored bulletproof-core policy on this hook call: its exit code, or None
+    when main() is to run instead (stdin is then put back as it was). The core hook takes
+    the event from its argument, this guard from the payload, so the payload's
+    hook_event_name is passed on; the session's own finished write and any other input are
+    left to main()."""
+    try:
+        raw = sys.stdin.buffer.read()
+    except Exception:  # noqa: BLE001 - main() reads (and fails open) as before
+        return None
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+        event = payload.get("hook_event_name") if isinstance(payload, dict) else None
+        if event == "PostToolUse" and payload.get("tool_name") in WRITE_TOOLS:
+            event = None   # the core does not record it
+    except Exception:  # noqa: BLE001
+        event = None
+    if event not in ("PreToolUse", "PostToolUse"):
+        sys.stdin = _stdin_from(raw)
+        return None
+    try:
+        hook = _plugin_guard().load_core_hook("session_collision_guard")
+        _word_as_here(sys.modules["bulletproof_core.policies.session_collision_guard"])
+    except BaseException as exc:  # noqa: BLE001 - a missing, broken or foreign core
+        try:
+            sys.stderr.write("governance session_collision_guard: the vendored bulletproof-core "
+                             "could not be loaded (%s); running this file's own check\n"
+                             % type(exc).__name__)
+        except Exception:  # noqa: BLE001
+            pass
+        sys.stdin = _stdin_from(raw)
+        return None
+    sys.stdin = _stdin_from(raw)
+    try:
+        return hook.main(["session_collision_guard", "--hook-event", event])
+    except BaseException as exc:  # noqa: BLE001 - the core's entry answers for its policies' faults
+        try:
+            sys.stderr.write("governance session_collision_guard: the vendored bulletproof-core "
+                             "did not decide (%s); running this file's own check\n"
+                             % type(exc).__name__)
+        except Exception:  # noqa: BLE001
+            pass
+        sys.stdin = _stdin_from(raw)
+        return None
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    code = None if "--report" in sys.argv else decide_with_core()
+    sys.exit(main() if code is None else code)

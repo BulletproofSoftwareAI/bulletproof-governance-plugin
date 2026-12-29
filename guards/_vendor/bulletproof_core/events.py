@@ -203,6 +203,68 @@ class ToolRecord(_Frozen):
         )
 
 
+# How a person's id is known. "verified" is reserved in the format for a component that
+# has checked a sign-in; there is none yet, so ``Person`` refuses it.
+PERSON_ASSURANCES = ("unknown", "self-declared", "verified")
+PERSON_ID_MAX = 128
+_ID_FIRST = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
+_ID_REST = _ID_FIRST | frozenset("._:@-")
+
+
+class Person(_Frozen):
+    """The person behind an event: a stable ``id`` and how it is known, ``assurance``.
+
+    ``Person("alice")`` is "self-declared" and ``Person()`` is "unknown"; the id is None
+    exactly when the person is unknown. An id is 1 to ``PERSON_ID_MAX`` ASCII letters,
+    digits and ``. _ : @ -``, starting with a letter or digit: any stable handle, and an
+    e-mail address is not needed. There is no display name, because names change and
+    audit rows do not; a project maps ids to names where it needs them.
+
+    Every way in ends in this constructor (settings, ``from_dict``, copy, pickle), and it
+    refuses "verified". Errors never quote the value.
+    """
+
+    __slots__ = ("id", "assurance")
+    __match_args__ = __slots__
+
+    id: Optional[str]
+    assurance: str
+
+    def __init__(self, id: Optional[str] = None, assurance: Optional[str] = None) -> None:
+        if assurance is None:
+            assurance = "unknown" if id is None else "self-declared"
+        if type(assurance) is not str or assurance not in PERSON_ASSURANCES:
+            raise SchemaError("person.assurance is not a known value")
+        if assurance == "verified":
+            raise SchemaError("person.assurance cannot be \"verified\": nothing here has checked a sign-in")
+        if (id is None) != (assurance == "unknown"):
+            raise SchemaError("person.id must be null exactly when the person is unknown")
+        if id is not None and not (type(id) is str and 0 < len(id) <= PERSON_ID_MAX
+                                   and id[0] in _ID_FIRST and _ID_REST.issuperset(id)):
+            raise SchemaError("person.id must be 1 to %d ASCII letters, digits or ._:@- and start with "
+                              "a letter or digit" % PERSON_ID_MAX)
+        self._init(id, assurance)
+
+    def to_dict(self) -> dict:
+        return {"id": self.id, "assurance": self.assurance}
+
+    @classmethod
+    def from_dict(cls, d: Any) -> "Person":
+        _require_object(d, "person", ("id", "assurance"), ("id", "assurance"))
+        if d["assurance"] is None:
+            raise SchemaError("person.assurance is not a known value")
+        return cls(d["id"], d["assurance"])
+
+
+def _copy_person(person: Any) -> Optional[Person]:
+    """A checked copy of a ``Person``, None for None; ``SchemaError`` for anything else."""
+    if person is None:
+        return None
+    if type(person) is not Person:
+        raise SchemaError("person must be a Person")
+    return Person(person.id, person.assurance)
+
+
 _EVENT_REQUIRED = ("kind", "session_id", "framework", "adapter_version")
 _EVENT_FIELDS = _EVENT_REQUIRED + (
     "build_id",
@@ -213,6 +275,7 @@ _EVENT_FIELDS = _EVENT_REQUIRED + (
     "result",
     "claim",
     "evidence",
+    "person",
 )
 
 
@@ -230,6 +293,7 @@ class CoreEvent(_Frozen):
         "result",
         "claim",
         "evidence",
+        "person",
     )
     __match_args__ = __slots__
 
@@ -245,6 +309,7 @@ class CoreEvent(_Frozen):
     result: Any
     claim: Optional[str]
     evidence: Tuple[ToolRecord, ...]
+    person: Optional[Person]
 
     def __init__(
         self,
@@ -260,7 +325,10 @@ class CoreEvent(_Frozen):
         result: Any = None,
         claim: Optional[str] = None,
         evidence: Tuple[ToolRecord, ...] = (),
+        person: Optional[Person] = None,
     ) -> None:
+        if person is not None and type(person) is not Person:
+            raise SchemaError("person must be a Person")
         self._init(
             kind,
             session_id,
@@ -274,10 +342,13 @@ class CoreEvent(_Frozen):
             result,
             claim,
             evidence,
+            person,
         )
 
     def to_dict(self) -> dict:
-        return {
+        """The JSON shape. ``person`` is left out when None, so an event without one is
+        written exactly as before the field existed."""
+        d = {
             "kind": self.kind.value,
             "session_id": self.session_id,
             "framework": self.framework,
@@ -291,11 +362,15 @@ class CoreEvent(_Frozen):
             "claim": self.claim,
             "evidence": [r.to_dict() for r in self.evidence],
         }
+        if self.person is not None:
+            d["person"] = self.person.to_dict()
+        return d
 
     @classmethod
     def from_dict(cls, d: Any) -> "CoreEvent":
         _require_object(d, "event", _EVENT_FIELDS, _EVENT_REQUIRED)
         tool = d.get("tool")
+        person = d.get("person")
         evidence = d.get("evidence", [])
         if not isinstance(evidence, list):
             raise SchemaError("evidence must be an array")
@@ -314,6 +389,7 @@ class CoreEvent(_Frozen):
             evidence=tuple(
                 ToolRecord.from_dict(r, "evidence[%d]" % i) for i, r in enumerate(evidence)
             ),
+            person=None if person is None else Person.from_dict(person),
         )
 
 

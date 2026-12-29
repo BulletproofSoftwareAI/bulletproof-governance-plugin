@@ -4,6 +4,21 @@ All notable changes to this plugin. Versions follow semver; the version source i
 `.claude-plugin/plugin.json` (mirrored in `plugin.json`, `.claude-plugin/marketplace.json`
 and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
+## Unreleased
+
+### Changed
+- **More guards and the approval hooks decide with bulletproof-core.** Besides the three guards
+  of 0.6.0, `destructive_action_guard`, `install_gate_guard`, `session_collision_guard`, the
+  approval gate (`hooks/approval_gate_hook.py`, with its list of outbound tools) and the policy
+  engine step of `hooks/pre_tool_check.py` run as the bulletproof-core policies for the same job.
+  The vendored copy is commit `ec23531`. The decisions are meant to be the same as before. State
+  files `session_collision_guard` creates give no rights to the group or to others, so sessions of
+  different system users can no longer share one state folder. The guard compares a file's time and
+  size, so a time changed by more than 1 ms (`touch`) can also count as a write by somebody else. When
+  the core cannot be loaded, the hook's own code decides, with a note on stderr. The hooks that `plugin_guard.py` does not start have no 4-second limit on the core, because the
+  install gate and the approval gate may wait for a registry or a person. `hooks/hooks.json` is
+  unchanged.
+
 ## 0.7.0 — 2026-12-29
 
 ### Added

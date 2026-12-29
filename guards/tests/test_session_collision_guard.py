@@ -154,6 +154,18 @@ def main():
           len(reads) == 1 and not list(SCRATCH.glob("escaped*"))
           and not list((SCRATCH / "traversal").glob("escaped*")), str(reads))
 
+    # --- state files are the owner's only, also after the session's own edit ---
+    before = os.umask(0)
+    try:
+        state, f = fresh("modes")
+        read(f, "s", state)
+        write(f, "s", state)
+        wrote(f, "s", state)
+    finally:
+        os.umask(before)
+    modes = {p.name: oct(p.stat().st_mode & 0o777) for p in state.iterdir() if p.is_file()}
+    check("state files are the owner's only", modes and set(modes.values()) == {"0o600"}, str(modes))
+
     # --- report ---
     out = run("", SCRATCH / "shadow", args=("--report",))
     check("--report prints the fire rate", "observations : 1" in out and "FIRE RATE" in out, out)

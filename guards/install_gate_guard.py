@@ -97,6 +97,16 @@ LIMITS, STATED PLAINLY
 
 Standard library only, Python 3.9+. Exit 0 with no output: no decision. A refusal is a
 PreToolUse deny on stdout. An internal error when run as a script is exit 2 (blocks).
+
+BULLETPROOF-CORE. Run as a hook, this file hands the call to the vendored bulletproof-core
+policy of the same name (guards/_vendor, loaded pinned by guards/plugin_guard.py), which
+holds this guard's decision with byte parity (its golden corpus replays this guard's
+recorded answers, log lines and request files). The machine is still this file's: the
+policy tiers (ROOT_POLICY_DIRS, USER_POLICY_DIR), the default log (_default_log), the web
+approver beside this file (_web, _approver_config) and the clock are handed to the core's
+InstallGateHost. The core fails closed as this file does: an internal error is exit 2.
+main() below is the fallback, run as before when the core cannot be loaded (with a note
+on stderr).
 """
 from __future__ import annotations
 
@@ -2287,7 +2297,63 @@ def main() -> None:
         _deny(reason)
 
 
-if __name__ == "__main__":
+def _core_host_approver():
+    """The web approver beside this file, as InstallGateHost asks for it: ``(module,
+    config)``, or what loading it raises (NotConfigured: no approver)."""
+    return _web(), _approver_config()
+
+
+def _load_core():
+    """The core's hook module, with the vendored core's install_gate_guard registered
+    on a host that is this file's machine; None when the core cannot be loaded."""
+    try:
+        import importlib.util  # noqa: PLC0415
+        path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "plugin_guard.py")
+        spec = importlib.util.spec_from_file_location("_governance_plugin_guard", path)
+        pg = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(pg)
+        hook, policies, guard, host = pg.load_core([
+            "bulletproof_core.adapters.claude_code_hook", "bulletproof_core.policies",
+            "bulletproof_core.policies.install_gate_guard",
+            "bulletproof_core.policies.install_gate_host"])
+        policies.register("install_gate_guard", guard.InstallGateGuard(host.InstallGateHost(
+            root_policy_dirs=ROOT_POLICY_DIRS, user_policy_dir=USER_POLICY_DIR,
+            default_log=_default_log, approver=_core_host_approver,
+            clock=lambda: time.time(), monotonic=lambda: time.monotonic())))
+        return hook
+    except BaseException as exc:  # noqa: BLE001 - a missing, broken or foreign core
+        print(f"install gate: the vendored bulletproof-core could not be loaded "
+              f"({type(exc).__name__}); running this file's own check", file=sys.stderr)
+        return None
+
+
+def _is_object(raw):
+    try:
+        return isinstance(json.loads(raw.decode("utf-8")), dict)
+    except Exception:  # noqa: BLE001 - main() blocks it, in this file's words
+        return False
+
+
+def run_hook():
+    """The hook: the vendored core decides; this file's main() when it cannot be loaded or
+    breaks before it answers, and for input that is not a JSON object (blocked either way).
+    Never returns."""
+    hook = _load_core()
+    if hook is not None:
+        import io  # noqa: PLC0415
+        first, raw = sys.stdin, b""
+        try:
+            raw = first.buffer.read()
+            sys.stdin = io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8")
+            code = hook.main(["install_gate_guard"]) if _is_object(raw) else None
+        except BaseException as exc:  # noqa: BLE001 - its entry blocks on a policy's faults;
+            # this is for an entry that breaks itself: an uncaught error would pass the call
+            print(f"install gate: the vendored bulletproof-core did not decide "
+                  f"({type(exc).__name__}); running this file's own check", file=sys.stderr)
+            sys.stdin = io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8")
+        else:
+            if code is not None:
+                hook.exit_hook(code)
     try:
         main()
     except Exception as exc:  # noqa: BLE001
@@ -2295,3 +2361,7 @@ if __name__ == "__main__":
         print(f"install gate: blocked: internal error ({type(exc).__name__})", file=sys.stderr)
         sys.exit(2)
     sys.exit(0)
+
+
+if __name__ == "__main__":
+    run_hook()
