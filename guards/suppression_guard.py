@@ -102,7 +102,9 @@ rule that moves to another tool's list is not noticed either when the list's key
 (`lint.select`), when the other tool's quoted name starts with the first one's name and a dot,
 when a CI job writes the config file itself, or when an INI header has other text than a comment
 after its `]`. With --diff, a binary change to a file without a known code extension is not
-noticed. Changes inside a submodule are read only when git is set to show them
+noticed. A separator inside quotes counts as one: removing or changing
+`pip install 'pytest; python_version < "3.12"'` is refused although it removes no check.
+Changes inside a submodule are read only when git is set to show them
 (`diff.submodule=diff`). A warnings
 filter that comes back weaker (filterwarnings error to default) is not judged, unless the new
 line itself matches an added-line rule. package.json is not checked (its dependency names
@@ -543,26 +545,21 @@ def _comment_free(text: str) -> str:
     return text
 
 
-_INSTALL_SEGMENT = re.compile(r"\s*(?:-\s*)?(?:sudo\s+)?(?:(?:python3?\s+-m\s+)?pip3?\s+install|"
+_INSTALL_SEGMENT = re.compile(r"\s*(?:-\s*)?(?:run:\s*)?(?:sudo\s+)?(?:(?:python3?\s+-m\s+)?pip3?\s+install|"
                               r"uv\s+pip\s+install|npm\s+(?:install|ci|i)|pnpm\s+(?:install|add)|"
                               r"yarn\s+(?:install|add)|apt(?:-get)?\s+install|brew\s+install|gem\s+install|"
                               r"go\s+install)(?=\s|$)[^&|;`$()]*")
 
 
-_RUN_KEY = re.compile(r"\s*(?:-\s*)?run:\s")
-_QUOTED = re.compile(r"""'[^'$`]*'|"[^"$`]*\"""")
+_RUN_KEY = re.compile(r"\s*(?:-\s*)?run:")
 
 
 def _install_only(text: str, path: str) -> bool:
     """True when every shell segment of a CI line is a package install (`pip install pytest`), so removing it
     removes no check. A line that also runs anything else (`pip install x && echo ok`, `npm i; true`) is not.
-    `run:` is a key in a YAML file only: in a Makefile it is a target, and the words after it name other targets.
-    A quoted argument separates no commands (`'pytest; python_version < "3.12"'`), unless the line has a backslash,
-    which could escape the quote."""
-    if path.lower().endswith((".yml", ".yaml")):
-        text = _RUN_KEY.sub("", text, count=1) if _RUN_KEY.match(text) else text
-    if "\\" not in text:
-        text = _QUOTED.sub("_", text)
+    `run:` is a key in a YAML file only: in a Makefile it is a target, and the words after it name other targets."""
+    if _RUN_KEY.match(text) and not path.lower().endswith((".yml", ".yaml")):
+        return False
     segments = [seg for seg in re.split(r"&&|\|\||;|\||\n", text) if seg.strip()]
     return bool(segments) and all(_INSTALL_SEGMENT.fullmatch(seg) for seg in segments)
 

@@ -502,21 +502,23 @@ def test_install_exemption_is_anchored():
             "removes a check command")
 
 
-def test_run_is_a_key_only_in_yaml_and_quotes_separate_nothing():
+def test_run_is_a_key_only_in_yaml():
     ci = ".github/workflows/ci.yml"
     refused("Makefile: a target named run loses its test prerequisite",
             diff_of("Makefile", removed=["run: pip install pytest"], added=["run: pip install"]),
             "removes a check command")
     passed("Makefile: an install recipe removed is no removed check",
            diff_of("Makefile", removed=["\tpip install pytest"]))
-    marker = "pip install 'pytest; python_version < \"3.12\"'"
-    passed("workflow: a quoted semicolon belongs to the install", diff_of(ci, removed=["      - run: " + marker]))
-    for name, line in (("after the quoted argument", marker + "; pytest"),
-                       ("between two quoted arguments", "pip install 'a'; pytest 'b'"),
-                       ("after an escaped quote", "pip install \\'a; pytest \\'b"),
-                       ("inside a substitution in double quotes", 'pip install "$(pytest -q)"')):
-        refused(f"workflow: a check {name} is still seen", diff_of(ci, removed=["      - run: " + line]),
-                "removes a check command")
+    passed("workflow: an install step removed is no removed check",
+           diff_of(ci, removed=["      - run: pip install pytest"]))
+    refused("workflow (cmd): apostrophes in file names hide no check",
+            diff_of(ci, removed=["      - run: pip install -r team's/requirements.txt && pytest team's/tests"],
+                    added=["      - run: pip install -r team's/requirements.txt"]),
+            "removes a check command")
+    refused("workflow: a quote opened on the line before hides no check",
+            diff_of(ci, removed=['          pip install -r requirements.txt" && pytest -m "unit"'],
+                    added=['          pip install -r requirements.txt"']),
+            "removes a check command")
 
 
 def test_review_round_7():
@@ -1086,7 +1088,7 @@ if __name__ == "__main__":
                test_review_round_4, test_review_round_4_codex,
                test_review_round_5, test_review_round_5_codex,
                test_review_round_6_codex, test_install_exemption_is_anchored,
-               test_run_is_a_key_only_in_yaml_and_quotes_separate_nothing,
+               test_run_is_a_key_only_in_yaml,
                test_review_round_7, test_review_round_8, test_review_round_9_codex,
                test_review_round_10_codex,
                test_each_threshold_comes_back_for_itself, test_selected_rules_stay_selected,
