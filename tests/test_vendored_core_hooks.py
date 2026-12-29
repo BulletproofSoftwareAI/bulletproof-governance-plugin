@@ -132,7 +132,8 @@ def test_the_core_and_the_hook_s_own_code_give_the_same_answer(plugins, tmp_path
         raw = tool_input if tool is None else _call(tool, tool_input, home)
         code, out, err = _run(python, plugin / HOOKS[hook], raw, home,
                               {k: v.replace("HOME", str(home)) for k, v in extra.items()})
-        _check_note(kind, err)
+        # Input that is not JSON is not handed to the core, so a core that breaks is not noticed.
+        _check_note("shipped" if tool is None and kind == "breaks" else kind, err)
         assert _outcome(code, out) == expected, (kind, code, out, err)
         answers[kind] = out.replace(str(plugin), "PLUGIN")
     assert answers["shipped"] == answers["unloadable"] == answers["breaks"]

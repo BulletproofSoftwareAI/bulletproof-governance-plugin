@@ -2327,9 +2327,16 @@ def _load_core():
         return None
 
 
+def _is_object(raw):
+    try:
+        return isinstance(json.loads(raw.decode("utf-8")), dict)
+    except Exception:  # noqa: BLE001 - main() blocks it, in this file's words
+        return False
+
+
 def run_hook():
     """The hook: the vendored core decides; this file's main() when it cannot be loaded or
-    breaks before it answers.
+    breaks before it answers, and for input that is not a JSON object (blocked either way).
     Never returns."""
     hook = _load_core()
     if hook is not None:
@@ -2338,14 +2345,15 @@ def run_hook():
         try:
             raw = first.buffer.read()
             sys.stdin = io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8")
-            code = hook.main(["install_gate_guard"])
+            code = hook.main(["install_gate_guard"]) if _is_object(raw) else None
         except BaseException as exc:  # noqa: BLE001 - its entry blocks on a policy's faults;
             # this is for an entry that breaks itself: an uncaught error would pass the call
             print(f"install gate: the vendored bulletproof-core did not decide "
                   f"({type(exc).__name__}); running this file's own check", file=sys.stderr)
             sys.stdin = io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8")
         else:
-            hook.exit_hook(code)
+            if code is not None:
+                hook.exit_hook(code)
     try:
         main()
     except Exception as exc:  # noqa: BLE001
