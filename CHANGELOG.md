@@ -13,9 +13,8 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   key.
 - **The session is kept away from that key.** A check on the destructive-action guard's hook,
   with no switch of its own, refuses tool calls that would read, search, copy or change it,
-  and `init-token` itself. While there is a key it also refuses a call it cannot judge. With
-  the setting off and no key it refuses nothing. It reads the text of the call and is not a
-  sandbox (docs/CONFIGURATION.md, "The session may not read the audit key").
+  and `init-token` itself. It reads the text of the call and is not a sandbox
+  (docs/CONFIGURATION.md, "The session may not read the audit key").
 
 ### Fixed
 - **With `GOVERNANCE_AUDIT_REQUIRE_TOKEN` on, the shipped hooks' audit records are written.**
