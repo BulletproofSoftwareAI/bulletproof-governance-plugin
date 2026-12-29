@@ -4,6 +4,16 @@ All notable changes to this plugin. Versions follow semver; the version source i
 `.claude-plugin/plugin.json` (mirrored in `plugin.json`, `.claude-plugin/marketplace.json`
 and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
+## Unreleased
+
+### Fixed
+- **The suppression guard reads `run:` as a key in YAML files only.** In a Makefile `run` is a target, so
+  `run: pip install pytest` names other targets. Taking `pytest` out of that line passed as a changed install line;
+  it is refused now.
+- **A separator inside quotes no longer splits an install line.** Removing or changing
+  `pip install 'pytest; python_version < "3.12"'` was refused as a removed check. A line with a backslash is still
+  read as before.
+
 ## 0.7.0 — 2026-12-29
 
 ### Added
