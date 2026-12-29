@@ -33,8 +33,10 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   tool's list and added to the list of another tool in the same change was read as a mere
   move and passed. It is now refused like the same change in one-line lists. This also holds
   when a comment follows the table header (`[tool.other]# settings`), when a comment in the
-  list names the rule (`; F401`), and when a comma stands at the start of a line. Whatever
-  the guard refused before, it still refuses: the new reading only adds refusals.
+  list names the rule (`; F401`), and when a comma stands at the start of a line. Some
+  other settings that move to another tool's table are noticed now as well, for example
+  `strict = true` out of `[tool.mypy]`, or `--cov-fail-under` out of `[tool:pytest]`.
+  Whatever the guard refused before, it still refuses: the new reading only adds refusals.
 
 ## 0.6.2 — 2026-12-26
 
