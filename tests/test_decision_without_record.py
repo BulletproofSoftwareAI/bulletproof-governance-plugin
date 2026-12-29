@@ -53,6 +53,8 @@ def test_refusal_stands_when_the_write_gate_refuses_the_record(tmp_path):
     assert out.get("decision") == "block", (out, err[-600:])
     for text in (err, _log(tmp_path)):
         assert "policy_deny for Bash (the decision stands): not recorded" in text, text
+        assert text.count("(the decision stands)") == 1, text   # decided once, reported once
+    assert "did not decide" not in err, err   # a lost record is not a core that broke
 
 
 def test_human_gate_stands_when_the_write_gate_refuses_the_record(tmp_path):

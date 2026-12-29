@@ -43,10 +43,12 @@ otherwise no output (the normal permission flow is left untouched).
 
 BULLETPROOF-CORE. Run as a hook, this file hands the call to the vendored bulletproof-core
 policy of the same name (guards/_vendor, loaded pinned by guards/plugin_guard.py), which
-makes the same detections, writes the same state files and prints the same answers (its
-golden corpus replays this guard's recorded calls with no difference). main() below is
-the fallback: it runs, as before, when the core cannot be loaded (with a note on stderr),
-for --report, and for any input that is not a PreToolUse or PostToolUse payload.
+makes the same detections and writes the same state files. Two things this guard gained
+after the core copied it stay here until the core has them: main() records the session's
+own write (PostToolUse of a write tool; the core records reads only), and the STALE READ
+sentence is worded as below. main() is also the fallback: it runs, as before, when the core
+cannot be loaded (with a note on stderr), for --report, and for any input that is not a
+PreToolUse or PostToolUse payload.
 """
 import json
 import os
@@ -310,11 +312,29 @@ def _stdin_from(raw):
                             errors=getattr(sys.stdin, "errors", None) or "strict")
 
 
+# The core's wording of the STALE READ sentence, and this guard's.
+_CORE_SAYS = "Another session or a background job wrote it."
+_GUARD_SAYS = "Another session, a background job or a shell command wrote it."
+
+
+def _word_as_here(policy):
+    """Make the loaded core policy log and answer in this guard's words."""
+    append, reason = policy._append, policy.denial_reason
+
+    def reworded(findings):
+        return [f.replace(_CORE_SAYS, _GUARD_SAYS) for f in findings]
+
+    policy._append = lambda path, row: append(
+        path, dict(row, findings=reworded(row["findings"])) if "findings" in row else row)
+    policy.denial_reason = lambda findings: reason(reworded(findings))
+
+
 def decide_with_core():
     """Run the vendored bulletproof-core policy on this hook call: its exit code, or None
     when main() is to run instead (stdin is then put back as it was). The core hook takes
     the event from its argument, this guard from the payload, so the payload's
-    hook_event_name is passed on; any other input is left to main()."""
+    hook_event_name is passed on; the session's own finished write and any other input are
+    left to main()."""
     try:
         raw = sys.stdin.buffer.read()
     except Exception:  # noqa: BLE001 - main() reads (and fails open) as before
@@ -322,6 +342,8 @@ def decide_with_core():
     try:
         payload = json.loads(raw.decode("utf-8"))
         event = payload.get("hook_event_name") if isinstance(payload, dict) else None
+        if event == "PostToolUse" and payload.get("tool_name") in WRITE_TOOLS:
+            event = None   # the core does not record it
     except Exception:  # noqa: BLE001
         event = None
     if event not in ("PreToolUse", "PostToolUse"):
@@ -329,6 +351,7 @@ def decide_with_core():
         return None
     try:
         hook = _plugin_guard().load_core_hook("session_collision_guard")
+        _word_as_here(sys.modules["bulletproof_core.policies.session_collision_guard"])
     except BaseException as exc:  # noqa: BLE001 - a missing, broken or foreign core
         try:
             sys.stderr.write("governance session_collision_guard: the vendored bulletproof-core "

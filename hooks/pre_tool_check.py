@@ -114,7 +114,7 @@ def _read_conductor_state():
 def _core_answer(core, engine, manifest, tool_name, conductor_state):
     """bulletproof-core's answer for this call; each audit step it makes is written
     through governance's own audit bus as it is made, as the engine wrote it."""
-    from governance.lib.audit_bus import EventType
+    from governance.lib.audit_bus import EventType, record_decision
     from governance.lib.policy_engine import _emit_human_gate
 
     bus = engine.audit_bus
@@ -127,7 +127,9 @@ def _core_answer(core, engine, manifest, tool_name, conductor_state):
             kwargs = {"tool_name": tool_name, "outcome": step.outcome}
             if step.detail is not None:
                 kwargs["detail"] = step.detail
-            bus.emit(EventType(step.event_type), manifest, **kwargs)
+            # A record that cannot be written is reported there and does not raise here: it
+            # must not look like a core that could not decide.
+            record_decision(bus, EventType(step.event_type), manifest, **kwargs)
         elif step.call == core.HUMAN_GATE:
             _emit_human_gate(bus, manifest, tool_name, gate_reason=step.gate_reason,
                              gate_kind=step.gate_kind, extra_detail=step.detail)
@@ -251,15 +253,13 @@ def main():
         # each audit step it is handed and prints the answer.
         engine = get_policy_engine()
         core = _core_policy_engine()
-        answer = None
+        answer = broke = None
         if core is not None:
             conductor_state = _read_conductor_state()
             try:
                 answer = _core_answer(core, engine, manifest, tool_name, conductor_state)
             except Exception as exc:  # noqa: BLE001 - a core that breaks must not pass the call
-                print("governance pre_tool_check: the vendored bulletproof-core did not decide "
-                      "(%s); governance's policy engine decides" % type(exc).__name__,
-                      file=sys.stderr)
+                broke = type(exc).__name__
         if answer is not None:
             if answer.verdict.decision.value == "allow":
                 _finish({}, manifest, tool_name, answer.action, answer.audit_reason)
@@ -274,6 +274,10 @@ def main():
         # before (audit steps the core had already handed over stay written).
         decision = engine.evaluate(
             manifest, tool_name, tool_input, load_conductor_tier())
+        # Said only now: input that breaks both (a manifest with a wrong type) ends as before.
+        if broke:
+            print("governance pre_tool_check: the vendored bulletproof-core did not decide "
+                  "(%s); governance's policy engine decided" % broke, file=sys.stderr)
 
         if decision.action == "allow":
             _finish({}, manifest, tool_name, "allow")

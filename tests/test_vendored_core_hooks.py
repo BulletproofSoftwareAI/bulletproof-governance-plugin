@@ -13,6 +13,7 @@ tests/test_vendored_core.py covers the vendored copy itself and the guards the l
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -138,6 +139,16 @@ def test_the_core_and_the_hook_s_own_code_give_the_same_answer(plugins, tmp_path
 
 
 @pytest.mark.parametrize("python", INTERPRETERS)
+def test_input_that_breaks_the_core_and_the_engine_ends_as_before(plugins, tmp_path, python):
+    """A tool name that is a number: the engine raises, as it did before it had a core. No
+    note claims that the engine decided."""
+    code, out, err = _run(python, plugins["shipped"] / HOOKS["policy_engine"],
+                          _call(7, {"command": "ls"}, tmp_path), tmp_path)
+    assert (code, out) == (0, "{}\n"), err
+    assert "TypeError" in err and "did not decide" not in err, err
+
+
+@pytest.mark.parametrize("python", INTERPRETERS)
 @pytest.mark.parametrize("kind", ["shipped", "unloadable", "breaks"])
 def test_the_session_collision_guard_sees_the_other_session_s_write(plugins, tmp_path, python, kind):
     script = plugins[kind] / HOOKS["session_collision"]
@@ -224,3 +235,40 @@ def test_nothing_else_is_recorded_and_nothing_raises(launcher, monkeypatch, raw,
     monkeypatch.setenv("CLAUDE_REMEMBER_CHILD", child)
     mod._record_child_curation(_Curation(), raw)
     assert not log.exists()
+
+
+@pytest.mark.parametrize("python", INTERPRETERS)
+@pytest.mark.parametrize("tool", ["Edit", "Write", "MultiEdit", "NotebookEdit"])
+def test_the_session_s_own_edit_is_not_somebody_else_s(plugins, tmp_path, python, tool):
+    """Read, edit, edit again: silent. After a foreign write: the same refusal and the same
+    log line from the core as from the guard's own code."""
+    said, logged = {}, {}
+    for kind in ("shipped", "unloadable", "breaks"):
+        target, state = tmp_path / "own.txt", tmp_path / ("state-" + kind)
+        target.write_text("original\n")
+        enforce = {"SESSION_COLLISION_ENFORCE": "1", "SESSION_COLLISION_STATE": str(state)}
+
+        def step(event, name):
+            raw = _call(name, {"notebook_path" if name == "NotebookEdit" else "file_path": str(target)},
+                        tmp_path, event)
+            code, out, err = _run(python, plugins[kind] / HOOKS["session_collision"], raw,
+                                  tmp_path, enforce)
+            assert "Traceback" not in err, err
+            return _outcome(code, out), out
+
+        assert step("PostToolUse", "Read")[0] == "pass"
+        assert step("PreToolUse", tool)[0] == "pass"
+        target.write_text("my own first edit, longer\n")
+        assert step("PostToolUse", tool)[0] == "pass"
+        assert step("PreToolUse", tool) == ("pass", ""), kind
+        assert not (state / "shadow.jsonl").exists(), kind
+        target.write_text("and then somebody else wrote it, longer still\n")
+        verdict, out = step("PreToolUse", tool)
+        assert verdict == "deny", kind
+        age = re.compile(r"\b\d+s ago")
+        said[kind] = age.sub("Ns ago", out)
+        row = json.loads((state / "shadow.jsonl").read_text())
+        logged[kind] = [age.sub("Ns ago", f) for f in row["findings"]]
+    assert "a background job or a shell command wrote it" in said["shipped"]
+    assert said["shipped"] == said["unloadable"] == said["breaks"]
+    assert logged["shipped"] == logged["unloadable"] == logged["breaks"]
