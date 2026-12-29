@@ -730,6 +730,18 @@ def test_selected_rules_stay_selected():
                            ("split over lines", ['select = ["E", "F"]'], ["select = [", '    "E",', '    "F",', "]"]),
                            ("joined from lines", ["select = [", '    "E",', '    "F",', "]"], ['select = ["E", "F"]'])]:
         passed(f"select: {name} passes", diff_of("ruff.toml", old, new))
+    item, end = '     "E",', " ]"
+    refused("select: an item moved to the multi-line list of another tool is refused",
+            shown("pyproject.toml", [" [tool.ruff.lint]", " select = [", item, '-    "F",', end,
+                                     " [tool.other]", " select = [", item, '+    "F",', end]), lost)
+    refused("select: an extend-select item moved to another tool is refused",
+            shown("pyproject.toml", [" [tool.other]", " extend-select = [", item, '+    "F",', end,
+                                     " [tool.ruff.lint]", " extend-select = [", item, '-    "F",', end]), lost)
+    passed("select: an item moved between the lists of one tool passes",
+           shown("pyproject.toml", [" [tool.ruff]", " select = [", item, '-    "F",', end,
+                                    " [tool.ruff.lint]", " extend-select = [", item, '+    "F",', end]))
+    passed("select: an item moved inside its list passes",
+           shown("pyproject.toml", [" [tool.ruff.lint]", " select = [", '-    "F",', item, '+    "F",', end]))
     passed("select: moved from [tool.ruff] to [tool.ruff.lint] passes",
            shown("pyproject.toml", [" [tool.ruff]", '-select = ["E"]', "+[tool.ruff.lint]", '+select = ["E"]']))
 

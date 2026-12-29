@@ -763,6 +763,7 @@ def classify(sections: list[Section], lines: Iterable[Line], exceptions_path: st
 # ---------- added checks: they only add refusals, `classify` above is never overruled ----------
 
 SELECT_RULE = next(rx for label, rx, _ in TIGHTEN_REMOVED if label == "removes selected rules")
+_SELECT_KEYS = ("select", "extend-select")
 
 
 def _header(text: str) -> Optional[str]:
@@ -837,7 +838,7 @@ def _lost_codes(lines: list[Line], gov_at: list[Optional[str]], table_at: list[O
     """For each removed line the selected rules that no line of the same file and tool still selects."""
     def selects(i: int) -> bool:
         return bool(_is_config(lines[i].path) and (SELECT_RULE.match(lines[i].text) or
-                                                   (gov_at[i] or "").lower() in ("select", "extend-select")))
+                                                   (gov_at[i] or "").lower() in _SELECT_KEYS))
     kept: dict[int, set[tuple[Optional[str], str]]] = {}
     for i, ln in enumerate(lines):
         if ln.kind != "-" and selects(i):
@@ -1007,7 +1008,8 @@ def additions(sections: list[Section], lines: list[Line], exceptions_path: str) 
     its own table, a rule taken out of `select`, an entry of an ignore list nested under another key, a changed
     CI line that names a check tool."""
     key_at, table_at = _nested_keys(lines), _tables(lines)
-    keyed = [ln._replace(section=(ln.section, key_at[i], table_at[i] if any(
+    # An item of a multi-line `select` names no setting itself: the key it stands under tells that its table counts.
+    keyed = [ln._replace(section=(ln.section, key_at[i], table_at[i] if (key_at[i] or "").lower() in _SELECT_KEYS or any(
         rx.search(ln.text) for _, rx, _ in TIGHTEN_REMOVED) else None)) for i, ln in enumerate(lines)]
     unchanged = _pairs_cancel(keyed, lambda ln: ln.section)
     weaker = _weaker_settings(lines, unchanged, table_at)
