@@ -362,8 +362,8 @@ Not judged for an MCP tool: a relative pattern made only of wildcards (`src/*`; 
 splits the name, `{audit,x}.{token,md}`, counts as one); and, in a field not named like a
 path, a text whose normalised path is longer than 4096 characters, a path inside a longer
 text, or a relative one with a space that leads to the key only from a folder of the
-server's own. A plain `find` with a name filter that leaves the key out passes, also when an
-`-o` lets the key in; one with `!` or `-not` does not. Quoted text that itself looks like a
+server's own. A `find -exec` with a name filter that leaves the key out passes, also when an
+`-o` lets the key in. Quoted text that itself looks like a
 recursive search (`echo 'rg x'`) is judged as one.
 
 **Which file names the secret-output guard takes for an env file.** The bare name
