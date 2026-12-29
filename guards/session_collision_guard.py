@@ -109,19 +109,24 @@ def _load_reads(session_id):
         return {}
 
 
+def _owner_only(path, flags):
+    return os.open(path, flags, 0o600)
+
+
 def _save_reads(session_id, data):
     now = time.time()
     pruned = {k: v for k, v in data.items() if now - v.get("at", 0) < READ_TTL_S}
     target = _reads_file(session_id)
     tmp = target.with_suffix(".tmp")
-    tmp.write_text(json.dumps(pruned))
+    with open(tmp, "w", opener=_owner_only) as fh:
+        fh.write(json.dumps(pruned))
     tmp.replace(target)
 
 
 def _append(path, row):
     # O_APPEND with a single small write is atomic enough for concurrent sessions;
     # this is a log, not a ledger.
-    with open(path, "a") as fh:
+    with open(path, "a", opener=_owner_only) as fh:
         fh.write(json.dumps(row) + "\n")
 
 
