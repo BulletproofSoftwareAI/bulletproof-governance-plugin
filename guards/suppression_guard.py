@@ -78,7 +78,8 @@ another file or into a script, a tool replaced by another one, a cache key or st
 a tool's name, two jobs that trade their thresholds, a one-line JSON config that is only
 reformatted, a removed `extend-select` whose rules `select` still covers, a threshold moved to
 another table or written in another TOML spelling (`report.fail_under`), a selected rule that
-the tool has renamed, a routine exclusion (the rules match words such as `exclude` and `skip`),
+the tool has renamed, one moved so far inside its list that the diff does not show the list's
+key beside its new place, a routine exclusion (the rules match words such as `exclude` and `skip`),
 a step added to a job whose name holds such a word, and a config file moved to another folder.
 
 LIMITS. Check lines are compared as text, one by one. NOT noticed: a check line that stays word
@@ -92,8 +93,10 @@ name. A weaker threshold added next to one that stays is not noticed, nor is a s
 is a value (`typeCheckingMode = "strict"`) moved to another table, nor a `strict:` whose value
 is an expression and that is dropped from one of two jobs. A table is known only when the hunk
 shows its header, and a list only when it shows the list's key: a rule taken out far below
-`select` is not seen, nor are rules on unchanged lines that end up under another key. With
---diff, a binary change to a file without a known code extension is not noticed. Changes inside
+`select` is not seen, nor are rules on unchanged lines that end up under another key. A selected
+rule that moves to another tool's list is not noticed either when the list's key is dotted
+(`lint.select`), when the other tool's quoted name starts with the first one's name and a dot,
+or when a CI job writes the config file itself. With --diff, a binary change to a file without a known code extension is not noticed. Changes inside
 a submodule are read only when git is set to show them (`diff.submodule=diff`). A warnings
 filter that comes back weaker (filterwarnings error to default) is not judged, unless the new
 line itself matches an added-line rule. package.json is not checked (its dependency names
@@ -1008,9 +1011,13 @@ def additions(sections: list[Section], lines: list[Line], exceptions_path: str) 
     its own table, a rule taken out of `select`, an entry of an ignore list nested under another key, a changed
     CI line that names a check tool."""
     key_at, table_at = _nested_keys(lines), _tables(lines)
-    # An item of a multi-line `select` names no setting itself: the key it stands under tells that its table counts.
-    keyed = [ln._replace(section=(ln.section, key_at[i], table_at[i] if (key_at[i] or "").lower() in _SELECT_KEYS or any(
-        rx.search(ln.text) for _, rx, _ in TIGHTEN_REMOVED) else None)) for i, ln in enumerate(lines)]
+
+    def table_counts(i: int, text: str) -> bool:
+        """For a strictness setting, and for an item of a multi-line `select`, which names no setting itself."""
+        return any(rx.search(text) for _, rx, _ in TIGHTEN_REMOVED) or (
+            (key_at[i] or "").lower() in _SELECT_KEYS and text.strip()[:1] not in ("#", ";"))
+    keyed = [ln._replace(section=(ln.section, key_at[i], table_at[i] if table_counts(i, ln.text) else None))
+             for i, ln in enumerate(lines)]
     unchanged = _pairs_cancel(keyed, lambda ln: ln.section)
     weaker = _weaker_settings(lines, unchanged, table_at)
     lost = _lost_codes(lines, key_at, table_at)

@@ -742,6 +742,10 @@ def test_selected_rules_stay_selected():
                                     " [tool.ruff.lint]", " extend-select = [", item, '+    "F",', end]))
     passed("select: an item moved inside its list passes",
            shown("pyproject.toml", [" [tool.ruff.lint]", " select = [", '-    "F",', item, '+    "F",', end]))
+    for note in ("; keep sorted", "# keep sorted"):
+        passed(f"select: a comment `{note}` moved from one tool's list to another's passes",
+               shown("setup.cfg", [" [flake8]", " select =", "     B,", f"-    {note}", "     C",
+                                   " [other]", " select =", "     E,", f"+    {note}", "     F"]))
     passed("select: moved from [tool.ruff] to [tool.ruff.lint] passes",
            shown("pyproject.toml", [" [tool.ruff]", '-select = ["E"]', "+[tool.ruff.lint]", '+select = ["E"]']))
 
