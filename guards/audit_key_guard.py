@@ -24,6 +24,8 @@ ALLOWED: ls, stat and test on the key, and a plain grep for its name in other fi
 LIMIT: this reads the text of the call. A script file, or a name built or encoded at run
 time, gets past it, as does any process outside the session that runs as the same user. It
 covers the key file, not the audit store or what is copied or unpacked over the folder.
+Relative patterns of an MCP tool made only of wildcards (`src/*`; a brace counts as one) are
+not judged.
 """
 import fnmatch
 import importlib.util
@@ -141,6 +143,12 @@ def _is_key(text, cwds, keys):
 def _glob_parts(want, have):
     return len(want) == len(have) and all(
         fnmatch.fnmatchcase(h, w) for h, w in zip(have, want))
+
+
+def _names_key(text):
+    """True when the last part is the key's name, or a pattern for it with a letter of it."""
+    last = os.path.basename(os.path.normpath(_BRACES.sub("*", text))).lower()
+    return bool(re.search(r"[a-z]", last)) and _glob_parts([last], [NAME])
 
 
 def _above(directory, key):
@@ -334,8 +342,7 @@ def refusal(payload, keys, installed):
         try:
             if check(path, [cwd], keys) or (
                     tool.startswith("mcp__") and not os.path.isabs(os.path.expanduser(path))
-                    and _glob_parts([os.path.basename(os.path.normpath(
-                        _BRACES.sub("*", path))).lower()], [NAME])):
+                    and _names_key(path)):
                 return REASON
         except (ValueError, TypeError, AttributeError, OSError):
             reason = unclear

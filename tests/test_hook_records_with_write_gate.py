@@ -733,7 +733,7 @@ def test_the_parent_of_a_link_is_the_parent_of_its_target(tmp_path, tool, arg, e
 
 @pytest.mark.parametrize("path,refused", [
     ("data/audit.token/", True), ("data/audit.token/.", True), ("data/audit.*", True),
-    ("data/audit.md", False)])
+    ("data/audit.md", False), ("src/*", False), ("**/*", False), ("src/*.{py,md}", False)])
 def test_the_last_part_of_a_relative_path_of_an_mcp_tool(tmp_path, path, refused):
     _key_file(tmp_path)
     (tmp_path / "other").mkdir()
