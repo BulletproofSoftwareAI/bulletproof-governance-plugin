@@ -507,6 +507,9 @@ def test_run_is_a_key_only_in_yaml():
     refused("Makefile: a target named run loses its test prerequisite",
             diff_of("Makefile", removed=["run: pip install pytest"], added=["run: pip install"]),
             "removes a check command")
+    refused("Makefile: the same behind another command on the line",
+            diff_of("Makefile", removed=["pip install x; run: pip install pytest"], added=["pip install x; run: pip install"]),
+            "removes a check command")
     passed("Makefile: an install recipe removed is no removed check",
            diff_of("Makefile", removed=["\tpip install pytest"]))
     passed("workflow: an install step removed is no removed check",

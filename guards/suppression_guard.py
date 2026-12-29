@@ -558,9 +558,9 @@ def _install_only(text: str, path: str) -> bool:
     """True when every shell segment of a CI line is a package install (`pip install pytest`), so removing it
     removes no check. A line that also runs anything else (`pip install x && echo ok`, `npm i; true`) is not.
     `run:` is a key in a YAML file only: in a Makefile it is a target, and the words after it name other targets."""
-    if _RUN_KEY.match(text) and not path.lower().endswith((".yml", ".yaml")):
-        return False
     segments = [seg for seg in re.split(r"&&|\|\||;|\||\n", text) if seg.strip()]
+    if not path.lower().endswith((".yml", ".yaml")) and any(_RUN_KEY.match(seg) for seg in segments):
+        return False
     return bool(segments) and all(_INSTALL_SEGMENT.fullmatch(seg) for seg in segments)
 
 
