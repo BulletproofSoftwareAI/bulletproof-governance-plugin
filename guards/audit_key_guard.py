@@ -13,14 +13,16 @@ REFUSED
     the key is in (grep -r, cp -R, tar, find -exec ...); `governance-audit init-token`.
   * Every other tool: a path argument that is the key, and a Grep over a directory the key
     is in, whatever its output mode and file filter: a count or a file name answers a
-    question about the content too.
+    question about the content too. An MCP server may resolve a relative path against a
+    folder of its own, so there a relative path that ends in the key's name is refused.
   * With a key there, a call that cannot be judged: a path or command with a NUL byte or
     text that cannot be encoded, arguments of the wrong type, more than MAX_DIRS
     directories or MAX_TEXT characters to follow, or no answer in time (plugin_guard.py).
 ALLOWED: ls, stat and test on the key, and a plain grep for its name in other files.
 
 LIMIT: this reads the text of the call. A script file, or a name built or encoded at run
-time, gets past it, as does any process outside the session that runs as the same user.
+time, gets past it, as does any process outside the session that runs as the same user. It
+covers the key file, not the audit store or what is copied or unpacked over the folder.
 """
 import fnmatch
 import importlib.util
@@ -100,11 +102,20 @@ def _absolute(text, cwd):
     return os.path.normpath(os.path.join(cwd, os.path.expanduser(_sound(text))))
 
 
+def _places(text, cwds):
+    """Where the text can lead: `link/..` is the parent of the link's target when the system
+    opens it, and the link's own directory when a program shortens the path first."""
+    for cwd in cwds:
+        yield _absolute(text, cwd)
+        joined = os.path.join(cwd, os.path.expanduser(text))
+        if ".." in joined:
+            yield os.path.realpath(joined)
+
+
 def _is_key(text, cwds, keys):
     """True when the path text is the key: its place, a glob that takes it in, or a link."""
     text = re.sub(r"\{[^{}]*,[^{}]*\}", "*", text)
-    for cwd in cwds:
-        full = _absolute(text, cwd)
+    for full in _places(text, cwds):
         for key in keys:
             if _GLOB.search(full):
                 want, have = full.lower().split("/"), key.lower().split("/")
@@ -136,8 +147,8 @@ def _above(directory, key):
 
 def _holds_key(text, cwds, keys):
     """True when the path text is a directory with the key somewhere under it."""
-    return any(_above(os.path.realpath(_absolute(text, cwd)), key)
-               for cwd in cwds for key in keys)
+    return any(_above(os.path.realpath(full), key)
+               for full in _places(text, cwds) for key in keys)
 
 
 def _words(cmd):
@@ -319,7 +330,9 @@ def refusal(payload, keys, installed):
     reason = None
     for check, path in checks:   # each on its own: one bad entry does not hide the others
         try:
-            if check(path, [cwd], keys):
+            if check(path, [cwd], keys) or (
+                    tool.startswith("mcp__") and os.path.basename(path).lower() == NAME
+                    and not os.path.isabs(os.path.expanduser(path))):
                 return REASON
         except (ValueError, TypeError, AttributeError, OSError):
             reason = unclear

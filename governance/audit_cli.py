@@ -19,10 +19,10 @@ export   writes one session's or one build's rows. jsonl is bp-chain v1: every r
 checkpoint  commits to the current chain (RFC 6962 root in a C2SP checkpoint note) and
          prints the line; --out also appends it to a file kept somewhere else.
 migrate  brings an existing audit DB to bp-chain v1 in place. Safe to repeat.
-init-token  sets up the write gate (GOVERNANCE_AUDIT_REQUIRE_TOKEN): creates
-         <data dir>/audit.token (0600) if there is none and pins its SHA-256 in the
-         database the hooks use. --replace makes a new key, for one that was lost or
-         seen. Never prints the key. Run it yourself, in your own terminal.
+init-token  sets up the write gate (GOVERNANCE_AUDIT_REQUIRE_TOKEN): makes a new key in
+         <data dir>/audit.token (0600) and pins its SHA-256 in the database the hooks
+         use. With a pinned key it changes nothing; --replace makes a new one, for a key
+         that was lost or seen. Never prints the key. Run it yourself, in your own terminal.
 
 The database is GOVERNANCE_AUDIT_DB, else <data dir>/audit.db (GOVERNANCE_DATA_DIR,
 CLAUDE_PLUGIN_DATA, ...; see governance/lib/paths.py). Standard library only.
@@ -317,67 +317,35 @@ def _write_new_key(path: Path, token: str) -> Path:
     return tmp
 
 
-def _pin_is(conn, token: str) -> bool:
-    """Whether the store, as committed, has this token's pin."""
-    try:
-        if conn.in_transaction:
-            conn.rollback()
-        return audit_chain.writer_key_pin(conn) == audit_chain.writer_key_sha256(token)
-    except sqlite3.Error:
-        return False
-
-
-def _set_up_key(conn, path: Path, db: Path, replace: bool) -> str:
-    """Make file and pin match, both under the store's write lock, so that set-ups run one
-    after the other. On an error the old file is put back and the old pin still counts.
-    Returns what to say about the file."""
+def _set_up_key(conn, path: Path, db: Path, replace: bool) -> None:
+    """Make a key file and its pin, under the store's write lock, so that set-ups run one
+    after the other. The file is replaced last: only a COMMIT that fails after it, or a kill,
+    leaves a pair that does not match. A file that was never pinned is not used."""
     from governance.lib.audit_bus import read_service_token
-    token, tmp, old, moved = None, None, None, False
+    tmp = None
     try:
         with audit_chain.write_tx(conn):
             pin = audit_chain.writer_key_pin(conn)
-            if not replace:
+            if pin is not None and not replace:
                 try:
-                    have = read_service_token(path)
+                    have = audit_chain.writer_key_sha256(read_service_token(path))
                 except FileNotFoundError:
                     have = None
                 except (OSError, ValueError) as exc:
                     raise ValueError("%s cannot be used: %s" % (path, exc))
-                if pin is not None:
-                    if have is None or audit_chain.writer_key_sha256(have) != pin:
-                        raise ValueError(
-                            "%s is missing or does not hold the key pinned in %s; restore it, "
-                            "or make a new one with --replace" % (path, db))
-                    return ""
-                if have is not None:
-                    audit_chain.pin_writer_key(conn, have)
-                    return ("The key file was already there and is now pinned. If neither you "
-                            "nor a service of yours made it, run init-token --replace.")
-            if path.is_dir() and not path.is_symlink():
-                raise ValueError("%s is a directory" % path)
+                if have != pin:
+                    raise ValueError(
+                        "%s is missing or does not hold the key pinned in %s; restore it, "
+                        "or make a new one with --replace" % (path, db))
+                return
             token = secrets.token_hex(32)
             tmp = _write_new_key(path, token)
             audit_chain.pin_writer_key(conn, token)
-            if os.path.lexists(str(path)):
-                old = path.with_name(".%s.%s.old" % (path.name, secrets.token_hex(16)))
-                os.rename(str(path), str(old))
-            moved = True
             os.replace(str(tmp), str(path))
             tmp = None
-    except BaseException:
-        # A COMMIT that reported an error may still have been made: the store says.
-        if moved and not _pin_is(conn, token):
-            if old is not None:
-                keep, old = old, None   # never removed below, also when this fails
-                os.replace(str(keep), str(path))
-            elif tmp is None:
-                path.unlink()
-        raise
     finally:
-        for left in (tmp, old):
-            if left is not None:
-                left.unlink()
-    return ""
+        if tmp is not None:
+            tmp.unlink()
 
 
 def cmd_init_token(args) -> int:
@@ -393,15 +361,13 @@ def cmd_init_token(args) -> int:
             raise ValueError("the audit store cannot be used: %s" % problem)
         conn = _open(db, readonly=False)
         try:
-            note = _set_up_key(conn, path, db, args.replace)
+            _set_up_key(conn, path, db, args.replace)
         finally:
             conn.close()
     except (OSError, ValueError, sqlite3.Error, audit_chain.ChainError) as exc:
         print("governance-audit: init-token failed: %s" % exc, file=sys.stderr)
         return EXIT_USAGE
     print("audit key ready: %s (its SHA-256 is pinned in %s)" % (path, db))
-    if note:
-        print(note)
     print("Set GOVERNANCE_AUDIT_REQUIRE_TOKEN=1 for the hooks, and restart services that "
           "were already running.")
     return EXIT_OK

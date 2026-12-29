@@ -188,12 +188,14 @@ def read_service_token(token_path: Path) -> str:
             raise ValueError("it belongs to another user")
         if st.st_mode & 0o077:
             raise ValueError("group or others have access to it (it must be mode 0600)")
-        raw = os.read(fd, 256)
+        raw = os.read(fd, 66)   # one byte more than a key and its newline
     finally:
         os.close(fd)
-    token = raw.decode("ascii", "replace").strip()
-    if not _TOKEN_REGEX.match(token):
-        raise ValueError("it does not hold 64 lowercase hex characters")
+    token = raw.decode("ascii", "replace")
+    if len(raw) == 65 and token.endswith("\n"):
+        token = token[:-1]
+    if len(token) != 64 or not _TOKEN_REGEX.match(token):
+        raise ValueError("it does not hold 64 lowercase hex characters and nothing else")
     return token
 
 

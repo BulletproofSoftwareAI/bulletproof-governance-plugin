@@ -382,7 +382,86 @@ def test_a_replacement_inside_another_leaves_a_matching_pair(tmp_path, monkeypat
     assert have == pinned and _leftovers(tmp_path) == []
 
 
-@pytest.mark.parametrize("failing", ["INSERT INTO audit_chain_meta", "COMMIT"])
+def test_a_failed_replacement_does_not_undo_a_later_one(tmp_path, monkeypatch):
+    """The second one runs from start to end as soon as the failed one gives up the lock."""
+    from governance import audit_cli
+    assert _init(tmp_path).returncode == 0
+    ran = []
+
+    class Overtaken(sqlite3.Connection):
+        def execute(self, sql, *args):
+            done = super().execute(sql, *args)
+            if sql == "ROLLBACK" and not ran:
+                ran.append(_init(tmp_path, "--replace"))
+            return done
+
+    def failing(*_args):
+        raise OSError("no space left")
+    for name, value in _env(tmp_path).items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(audit_cli, "_open", lambda db, readonly: sqlite3.connect(
+        str(db), timeout=5, factory=Overtaken))
+    with monkeypatch.context() as m:
+        real = os.replace
+        m.setattr(os, "replace", lambda a, b: failing() if str(a).endswith(".new")
+                  else real(a, b))
+        assert audit_cli.main(["init-token", "--replace"]) != 0
+    assert ran[0].returncode == 0
+    have, pinned = _pins(tmp_path)
+    assert have == pinned and _leftovers(tmp_path) == []
+
+
+def test_replace_repairs_a_set_up_whose_commit_failed(tmp_path, monkeypatch):
+    from governance import audit_cli
+    assert _init(tmp_path).returncode == 0
+
+    class Failing(sqlite3.Connection):
+        def execute(self, sql, *args):
+            if sql == "COMMIT":
+                raise sqlite3.OperationalError("disk I/O error")
+            return super().execute(sql, *args)
+    with monkeypatch.context() as m:
+        for name, value in _env(tmp_path).items():
+            m.setenv(name, value)
+        m.setattr(audit_cli, "_open", lambda db, readonly: sqlite3.connect(
+            str(db), timeout=5, factory=Failing))
+        assert audit_cli.main(["init-token", "--replace"]) != 0
+    p = _run([ROOT / "hooks" / "audit_step.py"], tmp_path, BASH)
+    assert "does not hold the key pinned" in p.stderr
+    assert _init(tmp_path, "--replace").returncode == 0
+    have, pinned = _pins(tmp_path)
+    assert have == pinned and _leftovers(tmp_path) == []
+
+
+def test_a_key_file_that_was_never_pinned_is_not_used(tmp_path):
+    """A planted or older key: init-token makes a new one, and the old value is refused."""
+    _key_file(tmp_path)
+    path = tmp_path / "data" / "audit.token"
+    p = _init(tmp_path)
+    assert p.returncode == 0 and path.read_text() != KEY and KEY not in p.stdout + p.stderr
+    have, pinned = _pins(tmp_path)
+    assert have == pinned
+    path.write_text(KEY)
+    p = _run([ROOT / "hooks" / "audit_step.py"], tmp_path, BASH)
+    assert "does not hold the key pinned" in p.stderr and _types(tmp_path) == []
+
+
+def test_a_key_file_holds_the_key_and_nothing_else(tmp_path):
+    from governance.lib.audit_bus import read_service_token
+    path = tmp_path / "k"
+    for text, good in ((KEY, True), (KEY + "\n", True), (KEY + " " * 192 + "x", False),
+                       (KEY + " ", False), (" " + KEY, False), (KEY + "\n\n", False),
+                       (KEY[:-1] + "\n", False), (KEY + "\r\n", False)):
+        path.write_bytes(text.encode())
+        path.chmod(0o600)
+        if good:
+            assert read_service_token(path) == KEY
+        else:
+            with pytest.raises(ValueError):
+                read_service_token(path)
+
+
+@pytest.mark.parametrize("failing", ["INSERT INTO audit_chain_meta"])
 def test_a_failed_replacement_keeps_the_old_key_and_pin(tmp_path, monkeypatch, capsys, failing):
     from governance import audit_cli
     assert _init(tmp_path).returncode == 0
@@ -634,6 +713,35 @@ def test_the_guards_own_deny_wins_over_the_key_refusal(stand_in):
     assert stand_in("echo STOP-ME") == "stand-in deny"
     assert stand_in("cat data/audit.token; echo STOP-ME") == "stand-in deny"
     assert "audit key" in stand_in("cat data/audit.token")
+
+
+@pytest.mark.parametrize("tool,arg,end", [("Read", "file_path", "/../audit.token"),
+                                          ("Grep", "path", "/..")])
+def test_the_parent_of_a_link_is_the_parent_of_its_target(tmp_path, tool, arg, end):
+    _key_file(tmp_path)
+    (tmp_path / "data" / "sub").mkdir()
+    (tmp_path / "work").mkdir()
+    link = tmp_path / "work" / "link"
+    link.symlink_to(tmp_path / "data" / "sub")
+
+    def said(path):
+        return _guard(tmp_path, {"tool_name": tool, "cwd": str(tmp_path / "work"),
+                                 "tool_input": {"pattern": "^a", arg: path}})[0]
+    assert "audit key" in (said(str(link) + end) or "")
+    assert not said("../work")
+
+
+def test_a_relative_path_of_an_mcp_tool(tmp_path):
+    """The server may resolve it against a folder of its own."""
+    _key_file(tmp_path)
+    (tmp_path / "other").mkdir()
+
+    def said(path, tool="mcp__files__read_file"):
+        return _guard(tmp_path, {"tool_name": tool, "cwd": str(tmp_path / "other"),
+                                 "tool_input": {"path": path}})[0]
+    assert "audit key" in said("audit.token") and "audit key" in said("data/Audit.Token")
+    assert not said(str(tmp_path / "other" / "audit.token"))
+    assert not said("notes.txt") and not said("fixtures/audit.token", "Read")
 
 
 LONG = {

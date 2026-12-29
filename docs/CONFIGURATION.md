@@ -339,7 +339,8 @@ administrator's root-owned file (1.) in hardened mode is the real answer.
 **The session may not read the audit key.** On the same hook, before any switch or override
 is read, `audit_key_guard.py` refuses a tool call that would read, copy or change
 `<data dir>/audit.token`, the key of the audit write gate: any tool whose path argument is
-that file (also through a link), a `Bash` or `Monitor` command that names it or reaches it
+that file (also through a link; for an MCP tool, also a relative path that ends in its
+name), a `Bash` or `Monitor` command that names it or reaches it
 with a glob, a variable or a `cd` in the same command, one that reads or copies a whole
 directory the key is in (`grep -r`, `cp -R`, `tar`, `find -exec`), a `Grep` over such a
 directory in every output mode and with any file filter, and `governance-audit init-token`.
@@ -348,8 +349,9 @@ harmless commands, for example a commit message that contains the file's name. W
 there, a call the check cannot judge is refused too: malformed, more than 128 working
 directories, or no answer within 2 seconds. The destructive-action guard still decides, and
 its refusal is the one shown. With the setting off and no key, nothing is refused; with the
-setting on, the key's place is protected before there is a key. This too is a guard against the obvious ways, not a sandbox: a script file, or
-a name built or encoded at run time, gets past it.
+setting on, the key's place is protected before there is a key. This too is a guard against
+the obvious ways, not a sandbox: a script file, or a name built or encoded at run time, gets
+past it.
 
 **Which file names the secret-output guard takes for an env file.** The bare name
 (`.env`, `app.env`, `.env.local`), every name that begins with `.env` (`.envrc`), and a
