@@ -272,7 +272,7 @@ def _audit_key_refusal(payload):
     """The refusal text, or None. Never raises. A check that fails or takes too long refuses
     when a key was found, and passes the call when none was. Before the data directory has
     been looked at, it refuses with the write gate on and passes with it off, key or no key;
-    a check that cannot be loaded passes."""
+    a check that cannot be loaded, or not in time, passes."""
     installed, unclear = False, "Refused: the audit key (audit.token) check could not run."
 
     def too_slow(_signum, _frame):

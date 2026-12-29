@@ -29,6 +29,7 @@ Not judged for an MCP tool: a relative pattern made only of wildcards (`src/*`; 
 splits the name, `{audit,x}.{token,md}`, counts as one); and, in a field not named like a
 path, a path inside a longer text, or a relative one with a space that leads to the key only
 from a folder of the server's own.
+Quoted text that itself looks like a recursive search (`echo 'rg x'`) is judged as one.
 """
 import fnmatch
 import glob
@@ -133,9 +134,10 @@ def _is_key(text, cwds, keys):
     for full in _places(_BRACES.sub("*", text), cwds):
         for key in keys:
             if _GLOB.search(full):
-                folder = os.path.dirname(key).lower()
-                want = full.lower().replace(folder, glob.escape(folder)).split("/")
-                have = key.lower().split("/")
+                folder, last = os.path.split(full)
+                if os.path.isdir(folder):   # there as written: its name is no pattern
+                    folder = glob.escape(os.path.realpath(folder))
+                want, have = (folder + "/" + last).lower().split("/"), key.lower().split("/")
                 real = os.path.realpath(full.split("*")[0].split("?")[0].split("[")[0]
                                         .rpartition("/")[0] or "/")
                 if "**" in full and _above(real, key) and fnmatch.fnmatchcase(NAME, want[-1]):
@@ -144,7 +146,8 @@ def _is_key(text, cwds, keys):
                     return True
                 # The directory before the first wildcard may be reached through a link.
                 rest = full[len(re.split(r"[*?\[]", full)[0].rpartition("/")[0]) + 1:]
-                if _glob_parts((real.rstrip("/") + "/" + rest).lower().split("/"), have):
+                if _glob_parts((glob.escape(real.rstrip("/")) + "/" + rest).lower().split("/"),
+                               have):
                     return True
     return False
 

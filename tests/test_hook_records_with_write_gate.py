@@ -477,6 +477,30 @@ def test_init_token_refuses_a_store_that_is_the_key_file(tmp_path, how):
     assert sorted(f.name for f in data.glob("audit.token*")) == ["audit.token"]
 
 
+def test_init_token_never_replaces_a_database(tmp_path):
+    """An older store at the key's path, with the setting now naming another one."""
+    key = tmp_path / "data" / "audit.token"
+    key.parent.mkdir()
+    conn = sqlite3.connect(key)
+    conn.execute("CREATE TABLE t (x)")
+    conn.commit()
+    conn.close()
+    before = key.read_bytes()
+    for args in ((), ("--replace",)):
+        p = _init(tmp_path, *args)
+        same = key.read_bytes() == before
+        assert same and p.returncode != 0 and "is a database" in p.stderr
+    assert [f.name for f in key.parent.glob("*audit*")] == ["audit.token"]   # no store made
+
+
+def test_a_store_whose_name_differs_only_in_case_is_another_file(tmp_path):
+    (tmp_path / "probe").touch()
+    p = _init(tmp_path, GOVERNANCE_AUDIT_DB=str(tmp_path / "data" / "AUDIT.TOKEN"))
+    assert "same file" not in p.stderr
+    if not (tmp_path / "PROBE").exists():   # a file system that tells them apart
+        assert p.returncode == 0, p.stderr
+
+
 def test_a_key_file_holds_the_key_and_nothing_else(tmp_path):
     from governance.lib.audit_bus import read_service_token
     path = tmp_path / "k"
@@ -538,6 +562,9 @@ def test_a_new_key_never_uses_a_file_that_is_already_there(tmp_path, monkeypatch
 
 
 # --- the guard ------------------------------------------------------------------------
+KEY_REFUSAL = "could read, copy or change the governance audit key"   # not "could not judge"
+
+
 def _guard(tmp_path, payload, root=ROOT, raw=None, **env):
     """The command hooks.json registers: (the reason of its deny or None, stderr)"""
     p = subprocess.run(["/bin/bash", "-p", str(root / "hooks" / "guard_run.sh"),
@@ -770,7 +797,7 @@ def test_the_last_part_of_a_relative_path_of_an_mcp_tool(tmp_path, path, refused
     (tmp_path / "other").mkdir()
     said = _guard(tmp_path, {"tool_name": "mcp__files__read_file", "tool_input": {"path": path},
                              "cwd": str(tmp_path / "other")})[0]
-    assert ("audit key" in (said or "")) == refused, said
+    assert (KEY_REFUSAL in (said or "")) if refused else said is None, said
 
 
 def test_a_relative_path_of_an_mcp_tool(tmp_path):
@@ -800,7 +827,7 @@ def test_every_text_of_an_mcp_tool_is_judged_as_one_path(tmp_path, tool_input, r
     text = json.dumps(tool_input).replace("KEY", str(key)).replace("FOLDER", str(key.parent))
     said = _guard(tmp_path, {"tool_name": "mcp__files__get", "tool_input": json.loads(text),
                              "cwd": str(tmp_path / "other")})[0]
-    assert ("audit key" in (said or "")) == refused, said
+    assert (KEY_REFUSAL in (said or "")) if refused else said is None, said
 
 
 @pytest.mark.parametrize("name", ["governance[prod]", "a{b,c}d"])
@@ -812,10 +839,20 @@ def test_a_data_directory_whose_name_reads_like_a_pattern(tmp_path, name):
     def said(tool, cwd=tmp_path, **tool_input):
         return _guard(tmp_path, {"tool_name": tool, "cwd": str(cwd), "tool_input": tool_input},
                       GOVERNANCE_DATA_DIR=str(data))[0]
-    assert "audit key" in (said("Read", file_path=str(data / "audit.token")) or "")
-    assert "audit key" in (said("Write", file_path=name + "/audit.token", content="x") or "")
-    assert "audit key" in (said("Bash", data, command="cat audit.*") or "")
-    assert not said("Read", file_path=str(data / "notes.md"))
+    link = tmp_path / "current"
+    link.symlink_to(data)
+    odd = tmp_path / "link[a]"
+    odd.symlink_to(data)
+    for answer in (said("Read", file_path=str(data / "audit.token")),
+                   said("Write", file_path=name + "/audit.token", content="x"),
+                   said("Bash", data, command="cat audit.*"),
+                   said("Bash", command="cat current/audit.*"),
+                   said("Bash", link, command="cat audit.*"),
+                   said("Bash", command="cat 'link[a]'/audit.*"),
+                   said("Bash", command="cat c*t/audit.token; cat curren?/a*n")):
+        assert KEY_REFUSAL in (answer or ""), answer
+    assert said("Read", file_path=str(data / "notes.md")) is None
+    assert said("Bash", command="cat current/notes.*") is None
 
 
 @pytest.mark.parametrize("cmd,refused", [
@@ -829,7 +866,7 @@ def test_what_a_command_runs_over_the_folder_of_the_key(tmp_path, cmd, refused):
     _key_file(tmp_path)
     said = _guard(tmp_path, {"tool_name": "Bash", "cwd": str(tmp_path),
                              "tool_input": {"command": cmd}})[0]
-    assert ("audit key" in (said or "")) == refused, said
+    assert (KEY_REFUSAL in (said or "")) if refused else said is None, said
 
 
 LONG = {

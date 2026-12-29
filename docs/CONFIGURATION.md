@@ -348,17 +348,19 @@ directory in every output mode and with any file filter, and `governance-audit i
 `ls`, `stat` and a plain `grep` for the name in other files pass. It also refuses some
 harmless commands, for example a commit message that contains the file's name. When a key is
 there, a call the check cannot judge is refused too: malformed, or more than 128 working
-directories. When there is no answer within 2 seconds, the call is refused if a key had been
-found by then and passes if there was none; if the data directory had not been read by then,
-it is refused with the setting on and passes with it off, even when a key is there. The
-destructive-action guard still decides, and
+directories. When there is no answer within 2 seconds, it depends on how far the check got.
+Not loaded yet: the call passes, also with the setting on and a key there. Loaded, but the
+data directory not read yet: it is refused with the setting on and passes with it off, also
+with a key there. Data directory read: it is refused when there is a key. The destructive-action guard still decides, and
 its refusal is the one shown. With the setting off and no key, nothing is refused; with the
 setting on, the key's place is protected before there is a key. This too is a guard against
 the obvious ways, not a sandbox: a script file, or a name built or encoded at run time, gets
 past it. Not judged for an MCP tool: a relative pattern made only of wildcards (`src/*`; a
 brace that splits the name, `{audit,x}.{token,md}`, counts as one); and, in a field not named
-like a path, a path inside a longer text, or a relative one with a space that leads to the
-key only from a folder of the server's own.
+like a path, a text of more than 4096 characters, a path inside a longer text, or a relative
+one with a space that leads to the key only from a folder of the server's own. A `find` whose
+name filter leaves the key out passes, also when an `-o` beside it lets the key in. Quoted
+text that itself looks like a recursive search (`echo 'rg x'`) is judged as one.
 
 **Which file names the secret-output guard takes for an env file.** The bare name
 (`.env`, `app.env`, `.env.local`), every name that begins with `.env` (`.envrc`), and a
