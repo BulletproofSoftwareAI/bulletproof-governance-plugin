@@ -354,7 +354,7 @@ the one shown. With the setting off and no key, nothing is refused; with the set
 key's place is protected before there is a key. This too is a guard against the obvious
 ways, not a sandbox: a script file, or a name built or encoded at run time, gets past it.
 So does a wildcard that matches the name of a link to the key's directory
-(`cat curren*/a*n`); the link's name written out does not.
+(`cat curren*/a*n`).
 Not judged for an MCP tool: a relative pattern made only of wildcards (`src/*`; a brace that
 splits the name, `{audit,x}.{token,md}`, counts as one); and, in a field not named like a
 path, a text whose normalised path is longer than 4096 characters, a path inside a longer
