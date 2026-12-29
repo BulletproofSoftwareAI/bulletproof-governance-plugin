@@ -4,7 +4,7 @@ All notable changes to this plugin. Versions follow semver; the version source i
 `.claude-plugin/plugin.json` (mirrored in `plugin.json`, `.claude-plugin/marketplace.json`
 and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
-## Unreleased
+## 0.8.0 — 2026-12-29
 
 ### Changed
 - **More guards and the approval hooks decide with bulletproof-core.** Besides the three guards
@@ -14,10 +14,17 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   The vendored copy is commit `ec23531`. The decisions are meant to be the same as before. State
   files `session_collision_guard` creates give no rights to the group or to others, so sessions of
   different system users can no longer share one state folder. The guard compares a file's time and
-  size, so a time changed by more than 1 ms (`touch`) can also count as a write by somebody else. When
+  size, so a time changed by more than 1 ms (`touch`) can also count as a write by somebody else.
+  A `writes.jsonl` in that folder that is a symbolic link is no longer written to, so other writers can go
+  unnoticed: replace it by a regular file. The folder itself may be a link. When
   the core cannot be loaded, the hook's own code decides, with a note on stderr. The hooks that `plugin_guard.py` does not start have no 4-second limit on the core, because the
   install gate and the approval gate may wait for a registry or a person. `hooks/hooks.json` is
   unchanged.
+
+### Fixed
+- **The suppression guard reads `run:` as a key in YAML files only.** In a Makefile `run` is a target, so
+  `run: pip install pytest` names other targets. Taking `pytest` out of that line passed as a changed install line;
+  it is refused now: such a line is judged like any other line that names a check tool.
 
 ## 0.7.0 — 2026-12-29
 

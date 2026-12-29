@@ -102,7 +102,9 @@ rule that moves to another tool's list is not noticed either when the list's key
 (`lint.select`), when the other tool's quoted name starts with the first one's name and a dot,
 when a CI job writes the config file itself, or when an INI header has other text than a comment
 after its `]`. With --diff, a binary change to a file without a known code extension is not
-noticed. Changes inside a submodule are read only when git is set to show them
+noticed. A separator inside quotes counts as one: removing or changing
+`pip install 'pytest; python_version < "3.12"'` is refused although it removes no check.
+Changes inside a submodule are read only when git is set to show them
 (`diff.submodule=diff`). A warnings
 filter that comes back weaker (filterwarnings error to default) is not judged, unless the new
 line itself matches an added-line rule. package.json is not checked (its dependency names
@@ -549,10 +551,16 @@ _INSTALL_SEGMENT = re.compile(r"\s*(?:-\s*)?(?:run:\s*)?(?:sudo\s+)?(?:(?:python
                               r"go\s+install)(?=\s|$)[^&|;`$()]*")
 
 
-def _install_only(text: str) -> bool:
+_RUN_KEY = re.compile(r"\s*(?:-\s*)?run:")
+
+
+def _install_only(text: str, path: str) -> bool:
     """True when every shell segment of a CI line is a package install (`pip install pytest`), so removing it
-    removes no check. A line that also runs anything else (`pip install x && echo ok`, `npm i; true`) is not."""
+    removes no check. A line that also runs anything else (`pip install x && echo ok`, `npm i; true`) is not.
+    `run:` is a key in a YAML file only: in a Makefile it is a target, and the words after it name other targets."""
     segments = [seg for seg in re.split(r"&&|\|\||;|\||\n", text) if seg.strip()]
+    if not path.lower().endswith((".yml", ".yaml")) and any(_RUN_KEY.match(seg) for seg in segments):
+        return False
     return bool(segments) and all(_INSTALL_SEGMENT.fullmatch(seg) for seg in segments)
 
 
@@ -760,7 +768,7 @@ def classify(sections: list[Section], lines: Iterable[Line], exceptions_path: st
                 if hit:
                     break
             whole = ln.text
-            if hit is None and _is_ci(path) and not stripped.startswith("#") and not re.match(r"\s*-?\s*name:", whole) and not _install_only(whole):
+            if hit is None and _is_ci(path) and not stripped.startswith("#") and not re.match(r"\s*-?\s*name:", whole) and not _install_only(whole, path):
                 tools = {re.sub(r"\s+", " ", m.group(1).lower()) for m in CHECK_COMMAND.finditer(whole)}
                 if tools - readded_tools.get(ln.section, set()):
                     hit = "removes a check command from CI"
@@ -1020,7 +1028,7 @@ def _changed_checks(lines: list[Line], unchanged: set[int], key_at: list[Optiona
     added = Counter((ln.section, _check_line(ln)) for i, ln in enumerate(lines) if counts(i, "+"))
     out = set()
     for i, ln in enumerate(lines):
-        if counts(i, "-") and CHECK_COMMAND.search(_comment_free(ln.text)) and not _install_only(ln.text):
+        if counts(i, "-") and CHECK_COMMAND.search(_comment_free(ln.text)) and not _install_only(ln.text, ln.path):
             line = (ln.section, _check_line(ln))
             if added[line] > 0:
                 added[line] -= 1
