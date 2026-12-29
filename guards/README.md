@@ -10,7 +10,9 @@ in `~/.claude/governance/guards.json` in your account's home (for example
 `examples/guards.example.json` and
 [docs/CONFIGURATION.md](../docs/CONFIGURATION.md#guards-armed-on-install)). A guard that
 cannot run (no Python 3.9+, a missing file) passes the call. None of them ever answers
-`allow`, so Claude Code's own permission prompts are unchanged.
+`allow`, so Claude Code's own permission prompts are unchanged. The first one's hook also
+runs two checks with no switch: nothing in the session changes `guards.json`
+(`plugin_guard.py`) or reaches the audit write gate's key (`audit_key_guard.py`).
 
 **Opt-in:** every other guard here. You register each one yourself, one at a time, in
 `~/.claude/settings.json` (or, in hardened mode, root-owned managed settings — see

@@ -5,6 +5,7 @@
                             [--payloads FILE] [--no-checkpoint] [--db PATH]
     governance-audit checkpoint [--db PATH] [--out FILE]
     governance-audit migrate [--db PATH]
+    governance-audit init-token [--replace]
 
 verify   walks the whole hash chain and every checkpoint and names the first broken link.
          --checkpoint adds checkpoint lines kept outside the database (the anchors that
@@ -18,6 +19,10 @@ export   writes one session's or one build's rows. jsonl is bp-chain v1: every r
 checkpoint  commits to the current chain (RFC 6962 root in a C2SP checkpoint note) and
          prints the line; --out also appends it to a file kept somewhere else.
 migrate  brings an existing audit DB to bp-chain v1 in place. Safe to repeat.
+init-token  sets up the write gate (GOVERNANCE_AUDIT_REQUIRE_TOKEN): creates
+         <data dir>/audit.token (0600) if there is none and pins its SHA-256 in the
+         database the hooks use. --replace makes a new key, for one that was lost or
+         seen. Never prints the key. Run it yourself, in your own terminal.
 
 The database is GOVERNANCE_AUDIT_DB, else <data dir>/audit.db (GOVERNANCE_DATA_DIR,
 CLAUDE_PLUGIN_DATA, ...; see governance/lib/paths.py). Standard library only.
@@ -295,6 +300,62 @@ def cmd_export(args) -> int:
     return EXIT_OK
 
 
+def _create_token(path: Path, replace: bool) -> str:
+    """A new key in ``path``, 0600 from the start."""
+    from governance.lib.audit_bus import load_or_generate_service_token
+    if not replace:
+        return load_or_generate_service_token(path)
+    tmp = path.with_name(".%s.%d.new" % (path.name, os.getpid()))
+    try:
+        token = load_or_generate_service_token(tmp)
+        os.replace(str(tmp), str(path))
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+    return token
+
+
+def cmd_init_token(args) -> int:
+    from governance.lib import paths
+    from governance.lib.audit_bus import TOKEN_FILE, AuditBus, read_service_token
+    try:
+        path = paths.ensure_data_dir() / TOKEN_FILE
+        db = paths.audit_db_path()
+        # Creates the store when there is none. enforce_token without a key: no replay here.
+        bus = AuditBus(db_path=db, buffer_path=paths.audit_buffer_path(), enforce_token=True)
+        problem = bus._schema_error or bus.chain_error
+        if problem:
+            raise ValueError("the audit store cannot be used: %s" % problem)
+        conn = _open(db, readonly=False)
+        try:
+            pin = audit_chain.writer_key_pin(conn)
+            token = None
+            if not args.replace:
+                try:
+                    token = read_service_token(path)
+                except FileNotFoundError:
+                    pass
+                except (OSError, ValueError) as exc:
+                    raise ValueError("%s cannot be used: %s" % (path, exc))
+                if pin is not None and (token is None
+                                        or audit_chain.writer_key_sha256(token) != pin):
+                    raise ValueError("%s is missing or does not hold the key pinned in %s; "
+                                     "restore it, or make a new one with --replace" % (path, db))
+            if token is None:
+                token = _create_token(path, args.replace)
+            if audit_chain.writer_key_sha256(token) != pin:
+                audit_chain.pin_writer_key(conn, token)
+        finally:
+            conn.close()
+    except (OSError, ValueError, sqlite3.Error, audit_chain.ChainError) as exc:
+        print("governance-audit: init-token failed: %s" % exc, file=sys.stderr)
+        return EXIT_USAGE
+    print("audit key ready: %s (its SHA-256 is pinned in %s)" % (path, db))
+    print("Set GOVERNANCE_AUDIT_REQUIRE_TOKEN=1 for the hooks, and restart services that "
+          "were already running.")
+    return EXIT_OK
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="governance-audit",
                                 description="Verify and export the governance audit trail "
@@ -325,6 +386,9 @@ def build_parser() -> argparse.ArgumentParser:
     m = sub.add_parser("migrate", help="bring an audit DB to bp-chain v1 in place")
     m.add_argument("--db")
     m.set_defaults(func=cmd_migrate)
+    t = sub.add_parser("init-token", help="create and pin the audit write gate's key")
+    t.add_argument("--replace", action="store_true", help="make and pin a new key")
+    t.set_defaults(func=cmd_init_token)
     return p
 
 

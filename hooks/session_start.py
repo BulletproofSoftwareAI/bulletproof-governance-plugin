@@ -106,12 +106,12 @@ def main():
     except Exception:
         warnings = []
     try:
-        from governance.lib.audit_bus import _is_token_required
-        if _is_token_required():
+        from governance.lib.singletons import audit_key_problem
+        problem = audit_key_problem()
+        if problem:
             warnings = list(warnings) + [
-                "[Governance] GOVERNANCE_AUDIT_REQUIRE_TOKEN is on, and the shipped hooks do not "
-                "hold the service token: decisions still apply, but their audit records are "
-                "refused. Unset it to record them."]
+                "[Governance] GOVERNANCE_AUDIT_REQUIRE_TOKEN is on, but %s. Decisions still "
+                "apply; the hooks' audit records are refused." % problem]
     except Exception:
         pass
     if warnings:

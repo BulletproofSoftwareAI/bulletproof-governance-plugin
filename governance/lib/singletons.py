@@ -7,10 +7,12 @@ WI-11 extension: adds lazy getters for 8 security modules.
 """
 
 import json
+import time
 from typing import Optional
 
 from governance.lib import paths
-from governance.lib.audit_bus import AuditBus, _is_token_required, report_unrecorded
+from governance.lib.audit_bus import (
+    TOKEN_FILE, AuditBus, _is_token_required, load_writer_key, report_unrecorded)
 from governance.lib.memory_governor import MemoryGovernor
 from governance.lib.policy_engine import PolicyEngine, load_tool_tiers
 from governance.lib.trust_broker import ManifestRegistry, TrustBroker
@@ -19,6 +21,7 @@ from governance.lib.trust_broker import ManifestRegistry, TrustBroker
 # Module-level singletons
 # ---------------------------------------------------------------------------
 _audit_bus: Optional[AuditBus] = None
+_audit_key_problem: Optional[str] = None
 _policy_engine: Optional[PolicyEngine] = None
 _trust_broker: Optional[TrustBroker] = None
 _registry: Optional[ManifestRegistry] = None
@@ -37,21 +40,34 @@ _guardian_agent = None
 
 def get_audit_bus(max_wait_s: Optional[float] = None) -> AuditBus:
     """The shipped callers' bus. max_wait_s (see AuditBus) counts on the first call."""
-    global _audit_bus
+    global _audit_bus, _audit_key_problem
     if _audit_bus is None:
+        key = None
         if _is_token_required():
-            # Said once per process, before anything is decided: with the write gate on,
-            # the shipped callers have nothing to present to it and their records are refused.
-            report_unrecorded("GOVERNANCE_AUDIT_REQUIRE_TOKEN is on",
-                              "the shipped hooks do not hold the service token, so the bus "
-                              "refuses their records; decisions still apply. Unset it to "
-                              "record them")
+            start = time.monotonic()
+            key, _audit_key_problem = load_writer_key(
+                paths.ensure_data_dir() / TOKEN_FILE, paths.audit_db_path(),
+                timeout=1.0 if max_wait_s is None else min(1.0, max_wait_s / 2))
+            if max_wait_s is not None:
+                max_wait_s = max(0.0, max_wait_s - (time.monotonic() - start))
+            if _audit_key_problem:
+                # Said once per process, before anything is decided.
+                report_unrecorded("GOVERNANCE_AUDIT_REQUIRE_TOKEN is on",
+                                  "%s. The bus refuses this process's records; decisions "
+                                  "still apply" % _audit_key_problem)
         # Per-user data dir, outside the versioned plugin directory (governance/lib/paths.py).
         _audit_bus = AuditBus(
             db_path=paths.audit_db_path(),
             buffer_path=paths.audit_buffer_path(),
-            max_wait_s=max_wait_s)
+            max_wait_s=max_wait_s,
+            service_token=key, own_writer=key is not None)
     return _audit_bus
+
+
+def audit_key_problem() -> Optional[str]:
+    """Why the write gate refuses this process's records; None when it does not."""
+    get_audit_bus()
+    return _audit_key_problem
 
 
 def get_registry() -> ManifestRegistry:

@@ -25,7 +25,7 @@ import uuid
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Tuple
 
 from governance.lib import audit_chain
 
@@ -44,10 +44,13 @@ logger = logging.getLogger("governance.audit_bus")
 #      Production deployments should run as a dedicated `gov-audit` user.
 #
 #   2. Service token: callers must possess a 32-byte (64-hex) audit service token to
-#      use the write path. The token is generated on first init and persisted
-#      to `<data dir>/audit.token` (0600). The ingest receiver loads it. The
-#      shipped hooks do not hold it yet: with the gate on, their records are refused
-#      and each one is reported (report_unrecorded); their decisions stand.
+#      use the write path. The operator creates it with `governance-audit init-token`:
+#      the token goes to `<data dir>/audit.token` (0600) and its SHA-256 is pinned in the
+#      store. With the gate on, the shipped hooks and services read the file
+#      (load_writer_key) and compare it with the pin. Without the right token their
+#      records are refused and reported (report_unrecorded); their decisions stand.
+#      This does not stop a process of the same OS user that reads the file, writes the
+#      database directly or runs without the setting.
 #
 #   3. Tamper evidence: every row is appended through the bp-chain v1 hash chain
 #      (governance/lib/audit_chain.py). Each row stores the previous row's hash, the
@@ -167,6 +170,64 @@ def load_or_generate_service_token(token_path: Path) -> str:
             pass
         raise
     return token
+
+
+TOKEN_FILE = "audit.token"
+
+
+def read_service_token(token_path: Path) -> str:
+    """The token in an existing file. Raises OSError or ValueError, without the content,
+    when the file is a symlink, not a regular file, not the caller's own, open to group or
+    others, or does not hold exactly one token. Never creates it."""
+    fd = os.open(str(token_path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError("it is not a regular file")
+        if st.st_uid != os.geteuid():
+            raise ValueError("it belongs to another user")
+        if st.st_mode & 0o077:
+            raise ValueError("group or others have access to it (it must be mode 0600)")
+        raw = os.read(fd, 256)
+    finally:
+        os.close(fd)
+    token = raw.decode("ascii", "replace").strip()
+    if not _TOKEN_REGEX.match(token):
+        raise ValueError("it does not hold 64 lowercase hex characters")
+    return token
+
+
+def load_writer_key(token_path: Path, db_path: Path,
+                    timeout: float = 1.0) -> Tuple[Optional[str], Optional[str]]:
+    """(token, None) when the token file holds the key pinned in the store, else
+    (None, reason). The reason never contains the key. Never raises."""
+    setup = "run governance-audit init-token"
+    try:
+        token = read_service_token(token_path)
+    except FileNotFoundError:
+        return None, "there is no %s; %s" % (TOKEN_FILE, setup)
+    except ValueError as exc:
+        return None, "%s cannot be used: %s" % (TOKEN_FILE, exc)
+    except OSError as exc:
+        return None, "%s cannot be read (%s)" % (TOKEN_FILE, type(exc).__name__)
+    if not db_path.exists():
+        return None, "the store does not exist yet, so no key is pinned; %s" % setup
+    try:
+        # mode=rw: a store that disappears here is not created again, empty.
+        conn = sqlite3.connect(db_path.absolute().as_uri() + "?mode=rw", uri=True,
+                               timeout=timeout)
+        try:
+            pin = audit_chain.writer_key_pin(conn)
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        return None, "the key pinned in the store cannot be read (%s)" % type(exc).__name__
+    if pin is None:
+        return None, "no key is pinned in the store; %s" % setup
+    if not hmac.compare_digest(audit_chain.writer_key_sha256(token).encode(),
+                               str(pin).encode("utf-8", "replace")):
+        return None, "%s does not hold the key pinned in the store" % TOKEN_FILE
+    return token, None
 
 
 # ---------------------------------------------------------------------------
@@ -777,7 +838,8 @@ class AuditBus:
     def __init__(self, db_path: Path, buffer_path: Path,
                  service_token: Optional[str] = None,
                  enforce_token: Optional[bool] = None,
-                 max_wait_s: Optional[float] = None):
+                 max_wait_s: Optional[float] = None,
+                 own_writer: bool = False):
         """Initialize the audit bus.
 
         REQ-RCA-007: audit writes are gated on `service_token`. When token
@@ -790,6 +852,9 @@ class AuditBus:
         `max_wait_s` bounds the time this instance spends waiting for SQLite locks, over
         all its writes. A hook sets it below its own timeout: a locked store must not
         hold back the answer. An event that finds the store locked is buffered.
+
+        `own_writer` is for a process that read the token itself (singletons.get_audit_bus):
+        a write that names no token uses this instance's.
         """
         self.db_path = db_path
         self._wait_deadline = (None if max_wait_s is None
@@ -797,6 +862,7 @@ class AuditBus:
         self._schema_error: Optional[str] = None  # set when the store could not be opened
         self.buffer_path = buffer_path
         self._service_token = service_token
+        self._own_writer = own_writer
         self._enforce_token = (
             enforce_token if enforce_token is not None else _is_token_required()
         )
@@ -956,6 +1022,8 @@ class AuditBus:
             raise AuditAccessDenied(
                 "audit service token not configured but enforcement is on; "
                 "deployment misconfiguration — refusing write")
+        if caller_token is None and self._own_writer:
+            return
         if caller_token is None:
             self._access_violations.append({
                 "ts": datetime.now(timezone.utc).isoformat(),
@@ -982,9 +1050,8 @@ class AuditBus:
         Token enforcement (REQ-RCA-007) is the one exception: a missing or
         bad token surfaces as AuditAccessDenied so the calling layer (which
         is necessarily privileged code, never an NHI agent) can refuse to
-        proceed. Production deployments set GOVERNANCE_AUDIT_REQUIRE_TOKEN=1
-        and pass `service_token` from a 0600 token file readable only by the
-        audit service user.
+        proceed. With GOVERNANCE_AUDIT_REQUIRE_TOKEN=1 a caller passes
+        `service_token`, or uses a bus made with `own_writer`.
         """
         self._check_service_token(service_token)
         event = self._build_event(
@@ -1028,7 +1095,15 @@ class AuditBus:
     # ------------------------------------------------------------------
     def emit_nowait(self, event_type: EventType, manifest: dict,
                     **kwargs) -> None:
-        """Daemon thread emit. For exempt/low-risk tool invocations."""
+        """Daemon thread emit. For exempt/low-risk tool invocations. Never raises: a
+        record that the write gate refuses is reported."""
+        try:
+            self._check_service_token(kwargs.pop("service_token", None))
+        except AuditAccessDenied as exc:
+            report_unrecorded("%s for %s" % (getattr(event_type, "value", event_type),
+                                             kwargs.get("tool_name") or "-"),
+                              "%s: %s" % (type(exc).__name__, exc))
+            return
         try:
             self._queue.put_nowait(
                 (event_type, manifest, kwargs))
@@ -1256,6 +1331,8 @@ class AuditBus:
     def _replay_buffer_if_needed(self) -> None:
         if not self.buffer_path.exists():
             return
+        if self._enforce_token and not self._service_token:
+            return  # a replay writes records too: it waits for a process with the key
         if self.chain_error:
             # The chain refuses every write until it is repaired: replaying would only
             # re-read a growing buffer on every call. Leave it for after the repair.

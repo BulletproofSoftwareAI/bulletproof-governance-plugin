@@ -6,7 +6,25 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
 ## Unreleased
 
+### Added
+- **`governance-audit init-token`** creates the audit write gate's key
+  (`<data dir>/audit.token`, mode `0600`) and pins its SHA-256 in the audit store.
+  `--replace` makes a new key. It never prints the key.
+- **The session is kept away from that key.** A check on the destructive-action guard's hook,
+  with no switch of its own, refuses tool calls that would read, copy or change it, and
+  `init-token` itself. It reads the text of the call and is not a sandbox
+  (docs/CONFIGURATION.md, "The session may not read the audit key").
+
 ### Fixed
+- **With `GOVERNANCE_AUDIT_REQUIRE_TOKEN` on, the shipped hooks' audit records are written.**
+  They were all refused, because no hook held the key. After `init-token` each hook reads the
+  key from its file and compares it with the pin. Without the right key the records are still
+  refused, with the reason, and the decisions still apply. If you already use the setting, run
+  `init-token` once. With the setting off nothing changes.
+- **The write gate now also covers the two paths that skipped it:** the background records of
+  low-risk tool calls, and the replay of `audit-buffer.json`.
+- The documentation says what the gate does not protect against: another process of the same
+  OS user (docs/ADMINISTRATOR.md, "Audit bus").
 - **The suppression guard notices a selected rule that moves to another tool's list.** In a
   `select` or `extend-select` list written over several lines, an entry taken out of one
   tool's list and added to the list of another tool in the same change was read as a mere

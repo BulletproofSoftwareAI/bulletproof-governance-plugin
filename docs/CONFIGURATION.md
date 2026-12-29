@@ -95,7 +95,7 @@ the same directory reuses its own `migrated/` folder.
 | `GOVERNANCE_HUMAN_GATE_MODE` | `hooks/pre_tool_check.py` | `audit` records a policy-engine `human_gate` and lets the call proceed (the behaviour before the 2026-11-10 review fixes). Anything else blocks the call. | unset (block) |
 | `GOVERNANCE_PLUGIN_ROOT` | slash commands, `guards/telegram_approval.py` | Where to import the plugin code from. Since 0.3.0 it no longer decides where state is written. | slash commands: `${CLAUDE_PLUGIN_ROOT}`; `telegram_approval.py`: `~/.claude/plugins/local/governance` |
 | `GOVERNANCE_MANIFESTS_DIR` | `governance/lib/manifest.py` | Static agent manifests. | `<data dir>/manifests` |
-| `GOVERNANCE_AUDIT_REQUIRE_TOKEN` | audit bus | Enforce the service-token write gate. The shipped hooks do not hold the token yet: with it on, their audit records are refused (decisions still apply) and `max_delegation_count` is never reached. The hooks say so on stderr and in `logs/pre-tool-check-failopen.log`; `session_start.py` also shows a warning where you have registered it. | advisory |
+| `GOVERNANCE_AUDIT_REQUIRE_TOKEN` | audit bus | Refuse audit records from a process without the key in `<data dir>/audit.token`. Run `scripts/governance-audit init-token` first; without a usable key the hooks' records are refused (decisions still apply), `max_delegation_count` is never reached, and the hooks say why on stderr and in `logs/pre-tool-check-failopen.log`. Set-up and limits: [ADMINISTRATOR.md](ADMINISTRATOR.md#audit-bus). | advisory |
 | `GOVERNANCE_AUDIT_CONTENT` | `hooks/audit_step.py` | `hash` stores only hashes and lengths of prompts, tool input, tool output, refusal reasons and error messages, no text. Ignored with a root-owned policy directory. | `redacted` |
 | `GOVERNANCE_AUDIT_PAYLOAD_MAX` | `hooks/audit_step.py` | Bytes of redacted text kept per step (256 to 1048576). | `16384` |
 | `GOVERNANCE_APPROVAL_DIR` | approval gate | Local approval receipts (audit only — never consulted for a decision). | `~/.claude/state/approvals` |
@@ -335,6 +335,17 @@ and `LS` are not refused. Only you change the file, by hand, outside the session
 refusal does not name the file's switches. This is a guard against the obvious ways, not
 a sandbox: commands that reach the file without naming it are not noticed. The
 administrator's root-owned file (1.) in hardened mode is the real answer.
+
+**The session may not read the audit key.** On the same hook, before any switch or override
+is read, `audit_key_guard.py` refuses a tool call that would read, copy or change
+`<data dir>/audit.token`, the key of the audit write gate: any tool whose path argument is
+that file (also through a link), a `Bash` or `Monitor` command that names it or reaches it
+with a glob, a variable or a `cd` in the same command, one that reads or copies a whole
+directory the key is in (`grep -r`, `cp -R`, `tar`, `find -exec`), and
+`governance-audit init-token`. `ls`, `stat` and a plain `grep` for the name in other files
+pass. It also refuses some harmless commands, for example a commit message that contains the
+file's name. This too is a guard against the obvious ways, not a sandbox: a script file, or
+a name built or encoded at run time, gets past it.
 
 **Which file names the secret-output guard takes for an env file.** The bare name
 (`.env`, `app.env`, `.env.local`), every name that begins with `.env` (`.envrc`), and a

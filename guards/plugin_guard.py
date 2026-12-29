@@ -263,6 +263,21 @@ def targets_switch_file(payload):
         return False
 
 
+# AUDIT-KEY PROTECTION. Same hook and same reasons: audit_key_guard.py refuses a tool call
+# that would read, copy or change the audit write gate's key (<data dir>/audit.token).
+def _audit_key_refusal(payload):
+    """The refusal text, or None. Never raises."""
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "audit_key_guard", os.path.join(HERE, "audit_key_guard.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.refusal(payload)
+    except Exception as exc:  # noqa: BLE001 - never crash the hook; the guard itself still runs
+        _note("the audit-key check did not run (%s)" % type(exc).__name__)
+        return None
+
+
 def _vendor_dir():
     return os.path.join(os.path.dirname(os.path.realpath(__file__)), "_vendor")
 
@@ -572,11 +587,13 @@ def main(argv):
             payload = json.loads(raw)
         except (ValueError, RecursionError):
             payload = None
-        if targets_switch_file(payload):
+        reason = (SWITCH_DENY_REASON if targets_switch_file(payload)
+                  else _audit_key_refusal(payload))
+        if reason:
             print(json.dumps({"hookSpecificOutput": {
                 "hookEventName": "PreToolUse",
                 "permissionDecision": "deny",
-                "permissionDecisionReason": SWITCH_DENY_REASON}}))
+                "permissionDecisionReason": reason}}))
             return 0
         sys.stdin = io.StringIO(raw)  # the guard reads the same payload
     if not guard_enabled(name):

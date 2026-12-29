@@ -97,7 +97,7 @@ The hook commands and modules read the following environment variables:
 | `GOVERNANCE_PYTHON` | Interpreter for the hook wrappers (must have `requirements.txt` installed). Not read by the approval gate. | `/usr/local/governance-venv/bin/python3`, then the `python3` on `PATH`, then `/usr/bin/python3` |
 | `GOVERNANCE_SECRETS_HELPER` | Bash file defining `vault_export_secrets NAME...`, sourced by the hook wrappers when `QDRANT_API_KEY` is not already set. | `~/.claude/scripts/vault-env.sh` |
 | `CONDUCTOR_STATE_PATH` | Path to `conductor-state.json`, read to determine the current conductor tier. | `conductor-state.json` |
-| `GOVERNANCE_AUDIT_REQUIRE_TOKEN` | When truthy (`1`/`true`/`yes`/`on`), enforce the audit service-token write gate. Advisory by default. The shipped hooks do not hold the token yet, so with it on their audit records are refused. | unset (advisory) |
+| `GOVERNANCE_AUDIT_REQUIRE_TOKEN` | When truthy (`1`/`true`/`yes`/`on`), enforce the audit service-token write gate. Advisory by default. Run `scripts/governance-audit init-token` first, or the hooks' audit records are refused. See [ADMINISTRATOR.md](ADMINISTRATOR.md#audit-bus). | unset (advisory) |
 
 > The approval gate in `hooks/hooks.json` runs through `hooks/approval_gate_run.sh`,
 > which takes its interpreter from a fixed list (`/usr/bin/python3`, `/bin/python3`,
