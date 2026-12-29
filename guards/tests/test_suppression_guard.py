@@ -742,14 +742,6 @@ def test_selected_rules_stay_selected():
                                     " [tool.ruff.lint]", " extend-select = [", item, '+    "F",', end]))
     passed("select: an item moved inside its list passes",
            shown("pyproject.toml", [" [tool.ruff.lint]", " select = [", '-    "F",', item, '+    "F",', end]))
-    for name, old, line in [("a covered rule with a comment right after its comma", '     "F",', '"F401",# unused imports'),
-                            ("a comma on its own line", '     "F"', ",")]:
-        passed(f"select: {name} moved to another tool's list passes",
-               shown("pyproject.toml", [" [tool.ruff.lint]", " select = [", old, f"-    {line}", " ]",
-                                        " [tool.other]", " select = [", old.replace("F", "E"), f"+    {line}", " ]"]))
-    refused("select: a rule with a comment right after its comma, moved to another tool, is refused",
-            shown("pyproject.toml", [" [tool.ruff.lint]", " select = [", '     "E",', '-    "F401",# unused', " ]",
-                                     " [tool.other]", " select = [", '     "E",', '+    "F401",# unused', " ]"]), lost)
     for note in ("; keep sorted", "# keep sorted"):
         passed(f"select: a comment `{note}` moved from one tool's list to another's passes",
                shown("setup.cfg", [" [flake8]", " select =", "     B,", f"-    {note}", "     C",

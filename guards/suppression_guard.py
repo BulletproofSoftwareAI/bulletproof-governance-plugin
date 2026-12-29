@@ -831,10 +831,10 @@ def _covers(kept: str, code: str) -> bool:
 
 def _codes(text: str) -> set[str]:
     """The rule codes a `select` line or an entry of its list names."""
-    body = _comment_free(text).split("#")[0]  # TOML needs no blank before a comment, and no code holds a `#`
+    body = _comment_free(text)
     body = re.sub(r"""^\s*["']?(?:extend-)?select["']?\s*[:=]""", "", body, flags=re.I)
     codes = {c.upper() for c in re.split(r"""[\s,\[\]"']+""", body) if re.fullmatch(r"[A-Za-z]+\d*|[A-Za-z\d]+(?:-[A-Za-z\d]+)+", c)}
-    return codes or ({body.strip()} if body.strip(" \t[],") else set())  # `select = CODES`: comes back as it was
+    return codes or ({body.strip()} if body.strip(" \t[]") else set())  # `select = CODES`: comes back as it was
 
 
 def _lost_codes(lines: list[Line], gov_at: list[Optional[str]], table_at: list[Optional[str]]) -> dict[int, set[str]]:
