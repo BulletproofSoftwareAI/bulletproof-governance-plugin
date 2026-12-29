@@ -13,7 +13,8 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   engine step of `hooks/pre_tool_check.py` run as the bulletproof-core policies for the same job.
   The vendored copy is commit `ec23531`. The decisions are meant to be the same as before. State
   files `session_collision_guard` creates give no rights to the group or to others, so sessions of
-  different system users can no longer share one state folder. When
+  different system users can no longer share one state folder. The guard compares a file's time and
+  size, so a changed time alone (`touch`) also counts as a write by somebody else. When
   the core cannot be loaded, the hook's own code decides, with a note on stderr. The hooks that `plugin_guard.py` does not start have no 4-second limit on the core, because the
   install gate and the approval gate may wait for a registry or a person. `hooks/hooks.json` is
   unchanged.

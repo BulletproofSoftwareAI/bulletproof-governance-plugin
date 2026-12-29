@@ -43,10 +43,9 @@ otherwise no output (the normal permission flow is left untouched).
 
 BULLETPROOF-CORE. Run as a hook, this file hands the call to the vendored bulletproof-core
 policy of the same name (guards/_vendor, loaded pinned by guards/plugin_guard.py), which
-makes the same detections and writes the same state files. Two things this guard gained
-after the core copied it stay here until the core has them: main() records the session's
-own write (PostToolUse of a write tool; the core records reads only), and the STALE READ
-sentence is worded as below. main() is also the fallback: it runs, as before, when the core
+makes the same detections and writes the same state files. Two things stay here as well:
+main() records the session's own write (PostToolUse of a write tool), as the core does, and
+the STALE READ sentence is worded as below. main() is also the fallback: it runs, as before, when the core
 cannot be loaded (with a note on stderr), for --report, and for any input that is not a
 PreToolUse or PostToolUse payload.
 """
@@ -160,7 +159,8 @@ def _trim_writes():
             return
         lines = WRITES_LOG.read_text().splitlines()
         if len(lines) > MAX_WRITES_KEPT:
-            WRITES_LOG.write_text("\n".join(lines[-MAX_WRITES_KEPT:]) + "\n")
+            with open(WRITES_LOG, "w", opener=_owner_only) as fh:
+                fh.write("\n".join(lines[-MAX_WRITES_KEPT:]) + "\n")
     except OSError:
         pass
 
