@@ -349,10 +349,8 @@ filter, and `governance-audit init-token`. `ls`, `stat` and a plain `grep` for t
 other files pass. It also refuses some harmless commands, for example a commit message that
 contains the file's name. When a key is there, a call the check cannot judge is refused too:
 malformed, or more than 128 working directories. When there is no answer within 2 seconds,
-it depends on how far the check got. Not loaded yet: the call passes, also with the setting
-on and a key there. Loaded, but the search for the key's files not finished: it is refused
-with the setting on and passes with it off, also with a key there. Search finished: it is
-refused when there is a key. The destructive-action guard still decides, and its refusal is
+the call is refused if the check had already found a key or the setting on, and passes if
+not. The destructive-action guard still decides, and its refusal is
 the one shown. With the setting off and no key, nothing is refused; with the setting on, the
 key's place is protected before there is a key. This too is a guard against the obvious
 ways, not a sandbox: a script file, or a name built or encoded at run time, gets past it.
@@ -362,9 +360,9 @@ Not judged for an MCP tool: a relative pattern made only of wildcards (`src/*`; 
 splits the name, `{audit,x}.{token,md}`, counts as one); and, in a field not named like a
 path, a text whose normalised path is longer than 4096 characters, a path inside a longer
 text, or a relative one with a space that leads to the key only from a folder of the
-server's own. A `find -exec` with a name filter that leaves the key out passes, also when an
-`-o` lets the key in. Quoted text that itself looks like a
-recursive search (`echo 'rg x'`) is judged as one.
+server's own. A `find -exec` with a name filter that leaves the key out can pass although an
+`-o` lets the key in. Quoted text that itself looks like a recursive search
+(`echo 'rg x'`) is judged as one.
 
 **Which file names the secret-output guard takes for an env file.** The bare name
 (`.env`, `app.env`, `.env.local`), every name that begins with `.env` (`.envrc`), and a
