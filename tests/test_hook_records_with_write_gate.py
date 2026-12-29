@@ -762,6 +762,8 @@ def stand_in(tmp_path):
     (root / "hooks").mkdir()
     shutil.copy(ROOT / "hooks" / "guard_run.sh", root / "hooks")
     (root / "guards" / "destructive_action_guard.py").write_text(STAND_IN)
+    # Without its pins the vendored core is not used, so the stand-in decides.
+    (root / "guards" / "_vendor" / "VENDORED.json").unlink()
     _key_file(tmp_path)
     return lambda cmd: _guard(tmp_path, {"tool_name": "Bash", "cwd": str(tmp_path),
                                          "tool_input": {"command": cmd}}, root=root)[0]
@@ -771,6 +773,20 @@ def test_the_guards_own_deny_wins_over_the_key_refusal(stand_in):
     assert stand_in("echo STOP-ME") == "stand-in deny"
     assert stand_in("cat data/audit.token; echo STOP-ME") == "stand-in deny"
     assert "audit key" in stand_in("cat data/audit.token")
+
+
+def test_the_shipped_guards_deny_wins_over_the_key_refusal(tmp_path):
+    """The same with the shipped guard."""
+    _key_file(tmp_path)
+
+    def said(cmd):
+        return _guard(tmp_path, {"tool_name": "Bash", "cwd": str(tmp_path),
+                                 "tool_input": {"command": cmd}})
+    alone = said("git push --force origin main")
+    assert alone[0] and KEY_REFUSAL not in alone[0], alone
+    both = said("cat data/audit.token; git push --force origin main")[0]
+    assert both.replace("cat data/audit.token; ", "") == alone[0]
+    assert KEY_REFUSAL in said("cat data/audit.token")[0]
 
 
 @pytest.mark.parametrize("tool,arg,end", [("Read", "file_path", "/../audit.token"),
