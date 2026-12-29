@@ -337,31 +337,22 @@ a sandbox: commands that reach the file without naming it are not noticed. The
 administrator's root-owned file (1.) in hardened mode is the real answer.
 
 **The session may not read the audit key.** On the same hook, before any switch or override
-is read, `audit_key_guard.py` refuses a tool call that would read, copy or change
-`<data dir>/audit.token`, the key of the audit write gate: any tool whose path argument is
-that file (also through a link; of an MCP tool every text is judged, whatever its field is
-called, but only as one path, and a relative path is refused too when it contains the file's
-name or its last part is a pattern that takes it in, such as `data/audit.*`), a `Bash` or
-`Monitor` command that names it or reaches it with a glob, a variable or a `cd` in the same
-command, one that reads or copies a whole directory the key is in (`grep -r`, `cp -R`,
-`tar`, `find -exec`), a `Grep` over such a directory in every output mode and with any file
-filter, and `governance-audit init-token`. `ls`, `stat` and a plain `grep` for the name in
-other files pass. It also refuses some harmless commands, for example a commit message that
-contains the file's name. When a key is there, a call the check cannot judge is refused too:
-malformed, or more than 128 working directories. When there is no answer within 2 seconds,
-the call can pass. The destructive-action guard still decides, and its refusal is
-the one shown. With the setting off and no key, nothing is refused; with the setting on, the
-key's place is protected before there is a key. This too is a guard against the obvious
-ways, not a sandbox: a script file, or a name built or encoded at run time, gets past it.
-So does a wildcard that matches the name of a link to the key's directory
-(`cat curren*/a*n`).
-Not judged for an MCP tool: a relative pattern made only of wildcards (`src/*`; a brace that
-splits the name, `{audit,x}.{token,md}`, counts as one); and, in a field not named like a
-path, a text whose normalised path is longer than 4096 characters, a path inside a longer
-text, or a relative one with a space that leads to the key only from a folder of the
-server's own. A `find -exec` with a name filter that leaves the key out can pass although an
-`-o` lets the key in. Quoted text that itself looks like a recursive search
-(`echo 'rg x'`) is judged as one.
+is read, `audit_key_guard.py` refuses the usual ways to read, copy or change
+`<data dir>/audit.token`, the key of the audit write gate. Examples: `Read`, `Edit` or an MCP
+tool given its path; a `Bash` or `Monitor` command that names it or reaches it with a glob, a
+variable or a `cd`; reading or copying the whole directory it is in (`grep -r`, `cp -R`,
+`tar`, a `Grep` over it); and `governance-audit init-token`. Listing files (`ls`, `stat`,
+`Glob`) stays possible. With the setting off and no key, nothing is refused.
+
+It also refuses some harmless commands, for example a commit message that contains the
+file's name.
+
+This is a guard against the obvious ways, not a sandbox, and these examples of what gets past
+it are not complete: a script file; a name built or encoded at run time; a wildcard that
+matches the name of a link to the key's directory (`cat curren*/a*n`); some `find -exec`
+commands with `-o`; for an MCP tool, a relative pattern made only of wildcards (`src/*`), a
+very long text, or a path inside a longer text; and some calls the check cannot finish within 2
+seconds.
 
 **Which file names the secret-output guard takes for an env file.** The bare name
 (`.env`, `app.env`, `.env.local`), every name that begins with `.env` (`.envrc`), and a
