@@ -981,6 +981,42 @@ def test_a_preset_an_exemption_and_a_list_keep_their_place():
             shown("ruff.toml", ["-select = [", "+fixable = [", '     "E",', '     "F",', " ]"]), "removes selected rules")
 
 
+def test_a_rule_counts_as_kept_only_when_that_is_certain():
+    """Shapes from a review: a rule leaves the real selection, and a comment, a comma or a `#` hides it."""
+    lost = "removes selected rules"
+    ruff, other = [" [tool.ruff.lint]", " select = ["], [" select = [", '     "W",']
+    expression = '    select = [r.partition("#")[0] for r in ("F401", "F841")]'
+    refused("select: a rule taken out of an expression with a quoted `#` is refused",
+            shown("noxfile.py", [" def lint(session):", "-" + expression, "+" + expression.replace('"F401", ', ""),
+                                 '     session.run("ruff", "check", "--select", ",".join(select), ".")']), lost)
+    refused("select: a rule taken out after a comma at the line's start is refused",
+            shown("pyproject.toml", ruff + ['     "E"', " ,", '-    "F401",', " ]"]), lost)
+    passed("select: a moved rule still covered after a comma at the line's start passes",
+           shown("pyproject.toml", ruff + ['-    "F401",', '     "E"', " ,", '     "F",', " ]", " [tool.other]"]
+                 + other + ['+    "F401",', " ]"]))
+    for path, header in [("pyproject.toml", "[tool.other]# settings"), ("pyproject.toml", "[tool.other]#"),
+                         ("pyproject.toml", '[tool."a#b"] # settings')]:
+        refused(f"select: a rule moved below the header `{header}` is refused",
+                shown(path, ruff + ['     "E",', '-    "F401",', " ]", " " + header] + other + ['+    "F401",', " ]"]), lost)
+    for header in ("[other]", "[other]; settings", "[other] ; settings"):
+        for note in ("    ; F401", "    # F401", "; F401"):
+            refused(f"select: a rule moved to `{header}` is refused although a comment `{note}` names it",
+                    shown("setup.cfg", [" [flake8]", " select =", "     E,", " " + note, "-    F401,", " " + header,
+                                        " select =", "     W,", "+    F401,"]), lost)
+    refused("select: a rule named only in a comment right after a comma is refused",
+            shown("pyproject.toml", ruff + ['     "E",# not F401', '-    "F401",', " ]"]), lost)
+    passed("select: a changed comment that names a rule passes",
+           shown("setup.cfg", [" [flake8]", " select =", "     E,", "-    ; F401", "+    ; F401,"]))
+    for name, kept, line in [("a covered rule with a comment right after its comma", '     "F",', '"F401",# unused imports'),
+                             ("a comma on its own line", '     "F"', ",")]:
+        passed(f"select: {name} moved to another tool's list passes",
+               shown("pyproject.toml", ruff + [kept, f"-    {line}", " ]", " [tool.other]", " select = [",
+                                               kept.replace("F", "E"), f"+    {line}", " ]"]))
+    refused("select: a rule with a comment right after its comma, moved to another tool, is refused",
+            shown("pyproject.toml", ruff + ['     "E",', '-    "F401",# unused', " ]", " [tool.other]"] + other
+                  + ['+    "F401",# unused', " ]"]), lost)
+
+
 def test_nothing_refused_before_the_added_checks_passes_now():
     """suppression_verdicts.json holds what the guard refused before `additions` existed. The guard may refuse more,
     never less: each finding must still be there, with its line number, reason and text."""
@@ -1015,6 +1051,7 @@ if __name__ == "__main__":
                test_a_check_line_that_stays_what_it_was_passes, test_a_dash_is_a_list_mark_only_in_yaml, test_mypy_overrides_are_told_apart_by_their_modules, test_the_message_holds_a_ready_exception_entry,
                 test_lines_are_read_in_their_place, test_settings_come_back_as_settings,
                test_select_families, test_a_preset_an_exemption_and_a_list_keep_their_place,
+               test_a_rule_counts_as_kept_only_when_that_is_certain,
                test_nothing_refused_before_the_added_checks_passes_now]:
         fn()
     print(f"\n{COUNT[0] - len(FAILURES)}/{COUNT[0]} passed")
