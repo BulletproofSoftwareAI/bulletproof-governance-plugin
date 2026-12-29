@@ -263,6 +263,63 @@ def targets_switch_file(payload):
         return False
 
 
+# AUDIT-KEY PROTECTION. Same hook and same reasons: audit_key_guard.py refuses a tool call
+# that would read, copy or change the audit write gate's key (<data dir>/audit.token).
+KEY_CHECK_SECONDS = 2   # with CORE_SECONDS for the guard after it, below the hook's 10
+
+
+def _audit_key_refusal(payload):
+    """The refusal text, or None. Never raises. A check that fails or takes too long refuses
+    when a key was found, and passes the call when none was. Before the data directory has
+    been looked at, it refuses with the write gate on and passes with it off, key or no key;
+    a check that cannot be loaded, or not in time, passes."""
+    installed, unclear = False, "Refused: the audit key (audit.token) check could not run."
+
+    def too_slow(_signum, _frame):
+        raise _CoreTooSlow()
+    before = signal.signal(signal.SIGALRM, too_slow)
+    signal.setitimer(signal.ITIMER_REAL, KEY_CHECK_SECONDS)
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "audit_key_guard", os.path.join(HERE, "audit_key_guard.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        unclear, installed = mod.UNCLEAR, mod.gate_on()   # until the files have been looked at
+        keys, installed = mod.key_files()
+        return mod.refusal(payload, keys, installed) if keys else None
+    except (Exception, _CoreTooSlow) as exc:  # noqa: BLE001 - never crash the hook
+        _note("the audit-key check did not finish (%s)" % type(exc).__name__)
+        return unclear if installed else None
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
+
+
+def _guard_deny(name, raw):
+    """What guard ``name`` prints for ``raw`` when that is a deny, else None. For a call that
+    is refused anyway: the guard still decides, and its deny is the one shown."""
+    said, streams = io.StringIO(), (sys.stdin, sys.stdout)
+
+    def too_slow(_signum, _frame):
+        raise _CoreTooSlow()
+    before = signal.signal(signal.SIGALRM, too_slow)
+    signal.setitimer(signal.ITIMER_REAL, CORE_SECONDS)
+    try:
+        sys.stdin, sys.stdout = io.StringIO(raw), said
+        _run_guard(name)
+    except BaseException:  # noqa: BLE001 - a guard ends with SystemExit; the refusal stands
+        pass
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
+        sys.stdin, sys.stdout = streams
+    try:
+        denied = json.loads(said.getvalue())["hookSpecificOutput"]["permissionDecision"] == "deny"
+    except Exception:  # noqa: BLE001 - it said nothing, or nothing that can be read
+        denied = False
+    return said.getvalue() if denied else None
+
+
 def _vendor_dir():
     return os.path.join(os.path.dirname(os.path.realpath(__file__)), "_vendor")
 
@@ -572,11 +629,16 @@ def main(argv):
             payload = json.loads(raw)
         except (ValueError, RecursionError):
             payload = None
-        if targets_switch_file(payload):
-            print(json.dumps({"hookSpecificOutput": {
+        reason = SWITCH_DENY_REASON if targets_switch_file(payload) else None
+        said = None
+        if reason is None and raw.strip():
+            reason = _audit_key_refusal(payload)
+            said = _guard_deny(name, raw) if reason and guard_enabled(name) else None
+        if reason:
+            print(said.strip() if said else json.dumps({"hookSpecificOutput": {
                 "hookEventName": "PreToolUse",
                 "permissionDecision": "deny",
-                "permissionDecisionReason": SWITCH_DENY_REASON}}))
+                "permissionDecisionReason": reason}}))
             return 0
         sys.stdin = io.StringIO(raw)  # the guard reads the same payload
     if not guard_enabled(name):
@@ -594,6 +656,11 @@ def main(argv):
             return 0
         # The guard reads the same payload, a byte that is not UTF-8 included (as under -X utf8).
         sys.stdin = io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8", errors="surrogateescape")
+    return _run_guard(name)
+
+
+def _run_guard(name):
+    """Run the guard's own file on sys.stdin."""
     path = os.path.join(HERE, name + ".py")
     if not os.path.isfile(path):
         _note("%s is missing (passing)" % path)

@@ -519,6 +519,40 @@ def _meta(conn: sqlite3.Connection) -> Dict[str, str]:
         return {}
 
 
+# The audit write gate's key (audit_bus.load_writer_key), as a SHA-256 of a 256-bit random
+# value. The meta table refuses UPDATE and DELETE, so a replaced key adds a numbered row and
+# the highest number counts.
+_KEY_PIN = "writer_key_sha256."
+
+
+def writer_key_sha256(token: str) -> str:
+    return hashlib.sha256(token.encode("ascii")).hexdigest()
+
+
+def _key_pins(conn: sqlite3.Connection) -> Dict[int, str]:
+    """Raises when the table is there and cannot be read: that is not "no pin"."""
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                        "AND name='audit_chain_meta'").fetchone():
+        return {}
+    # SQLite accepts any type, and NULL, as a key here.
+    return {int(k[len(_KEY_PIN):]): v for k, v in conn.execute(
+                "SELECT key, value FROM audit_chain_meta WHERE key LIKE ?", (_KEY_PIN + "%",))
+            if isinstance(k, str) and k.startswith(_KEY_PIN) and k[len(_KEY_PIN):].isdecimal()}
+
+
+def writer_key_pin(conn: sqlite3.Connection) -> Optional[str]:
+    """The pin that counts, or None when no key was ever pinned."""
+    pins = _key_pins(conn)
+    return str(pins[max(pins)]) if pins else None
+
+
+def pin_writer_key(conn: sqlite3.Connection, token: str) -> None:
+    """Call it inside write_tx, together with the change of the key file."""
+    conn.execute("INSERT INTO audit_chain_meta (key, value) VALUES (?, ?)",
+                 (_KEY_PIN + str(max(_key_pins(conn), default=0) + 1),
+                  writer_key_sha256(token)))
+
+
 def is_chained(conn: sqlite3.Connection) -> bool:
     return _meta(conn).get("chain_version") == CHAIN_VERSION
 
