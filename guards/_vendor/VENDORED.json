@@ -1,5 +1,5 @@
 {
-  "commit": "75e1cc1d41a175174583171d47f754f22ac5904e",
+  "commit": "ec235319fe1c4ef0bcac3daa3ebcf0b8fc50962c",
   "files": {
     "bulletproof_core/LICENSE": "35596ce6266a0b700a85b47545bc8c7382365a2c11477fe3deaaad149eaf3bec",
     "bulletproof_core/__init__.py": "94f3839836e84673ace48062ab95bac25d9e4bb6a5c4b7c567b3f1f6460024ec",
@@ -21,7 +21,7 @@
     "bulletproof_core/policies/policy_engine.py": "d08788d3ae655b4c242ff6b13f75c0417bab9da117f1125a17977dd5c5cb727b",
     "bulletproof_core/policies/secret_output_guard.py": "2b516bce6c70e717ea9fc19bfc1f623b40632a3679b9f2dfc6a2c6d6ca33a08b",
     "bulletproof_core/policies/self_kill_guard.py": "88e98d31f7f5f2d81f10586380c7f3960907c2cef4986b412bd6f4b4e74ae583",
-    "bulletproof_core/policies/session_collision_guard.py": "097c31b7fcb3d313f1fd7014a8d1366785ed1841caefb46a0cbc8803416685c1",
+    "bulletproof_core/policies/session_collision_guard.py": "a80eef0fdcf4a5d65c7988fa08194ec199ce70962a6abe9d942901e81b256b94",
     "bulletproof_core/verdict.py": "f0a31be80b64706306079c714ea1250f7d99bfb1a98a9c6f824f45b2143c9deb"
   },
   "source": "https://github.com/BulletproofSoftwareAI/bulletproof-core"

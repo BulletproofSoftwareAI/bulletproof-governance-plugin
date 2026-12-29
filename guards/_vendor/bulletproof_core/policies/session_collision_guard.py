@@ -2,7 +2,7 @@
 changed since it was read.
 
 Ported from bulletproof-governance-plugin ``guards/session_collision_guard.py`` at
-governance main ``b2ec00f`` (the guard arrived after ``governance--v0.5.0``, in PR #68).
+governance 0.6.0 (``bd47bdf``).
 The two detections, the state files and their formats, the pruning, the trimming and
 every message are that guard's, unchanged; tests/golden/claude_code/session_collision_guard
 replays the guard's recorded outputs and state through this policy
@@ -14,9 +14,10 @@ edit then silently reverts the other's work; or two sessions converge on one fil
 
 WHAT IT DETECTS, on a ``pre_tool`` event for a ``file_write`` or ``file_edit`` tool:
 
-  1. STALE READ. This session read the file (a ``post_tool`` event for a ``file_read``
-     tool recorded its mtime and size), the file has changed since, and this session
-     is now writing it.
+  1. STALE READ. This session read or wrote the file (a ``post_tool`` event for a
+     ``file_read``, ``file_write`` or ``file_edit`` tool recorded its mtime and size), the
+     file has changed since, and this session is now writing it. Without the write tools
+     the session's own second edit of a file it had read would count as somebody else's.
   2. CONCURRENT WRITER. A different session wrote this exact path within the
      collision window.
 
@@ -29,6 +30,25 @@ that stops the check (no state directory, a state file that cannot be read, a ma
 record) allows the call silently, as the guard does. Once a finding is made, a failure
 to record the write or the shadow row does not drop it: when enforcing, the call is
 still denied, as the guard does.
+
+LIMITS, the same in the guard.
+
+  - A change is seen by the file's size and modification time only. One that leaves both
+    as they were is not seen.
+  - A finished write is recorded as the file is when the ``post_tool`` event is handled. A
+    change somebody else made after this session's pre-write check and before that moment
+    counts as seen, also when an edit kept it.
+  - A record older than six hours is dropped when the session records another read or
+    write. A later change of that file can go unnoticed.
+  - Two events of one session handled at the same time can lose one of the two records.
+    Session ids that differ only in characters outside ``A-Za-z0-9_-``, or after the first
+    64, share one record. In both cases a stale read can go unnoticed.
+  - A file reached by two spellings of its path (a link) has two records, so a session that
+    writes it by both can be told its own write was somebody else's.
+  - The refusal says "you read this file" also when this session only wrote it.
+  - A session that writes the guard's own state files can be refused its next write there.
+  - A host that sends no ``post_tool`` events (the LangGraph and OpenAI Agents adapters send
+    none) gets the concurrent-writer check only.
 
 CONFIGURATION, from ``ctx.env`` (the hook's environment on Claude Code, so the
 guard's environment variables keep their meaning):
@@ -55,8 +75,8 @@ and written directly, as the guard does. The governance guard's ``--report`` com
 REGISTRATION. Both halves are needed, and the hook is told which event it runs on
 (the guard read ``hook_event_name`` from the payload instead)::
 
-    PostToolUse  matcher "Read"                              -> claude_code_hook.py session_collision_guard --hook-event PostToolUse
-    PreToolUse   matcher "Write|Edit|MultiEdit|NotebookEdit" -> claude_code_hook.py session_collision_guard
+    PostToolUse  matcher "Read|Write|Edit|MultiEdit|NotebookEdit" -> claude_code_hook.py session_collision_guard --hook-event PostToolUse
+    PreToolUse   matcher "Write|Edit|MultiEdit|NotebookEdit"      -> claude_code_hook.py session_collision_guard
 
 On Claude Code the file target is ``tool_input.file_path``, else ``notebook_path``; the
 ``file_read`` category is Claude Code's ``Read`` and the write categories are exactly the
@@ -188,11 +208,12 @@ def _read_text(path: str) -> str:
 # State files are written without following a symlink at their own name: the state
 # directory can come from the environment, and a planted link there must not turn a
 # log write into a write to some other file. (The governance guard follows links.)
+# A new file gives no rights to the group or to others.
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
 
 
 def _open_nofollow(path: str, flags: int, mode: str) -> Any:
-    fd = os.open(path, flags | _NOFOLLOW, 0o666)
+    fd = os.open(path, flags | _NOFOLLOW, 0o600)
     try:
         return os.fdopen(fd, mode)
     except BaseException:
@@ -402,8 +423,9 @@ def _trim_writes(s: Settings, before: Optional[_LogText] = None) -> None:
         pass
 
 
-def handle_post_read(s: Settings, path: Optional[str], session_id: Any) -> None:
-    """Record what this session saw, so a later write can tell whether it moved."""
+def handle_post(s: Settings, path: Optional[str], session_id: Any) -> None:
+    """Record the file as this session last saw or wrote it, so a later write can tell
+    whether it moved."""
     if not path:
         return
     st = _stat(path)
@@ -429,9 +451,9 @@ def handle_pre_write(s: Settings, path: Optional[str], session_id: Any,
             age = int(s.clock() - seen.get("at", 0))
             findings.append(
                 f"STALE READ: you read this file {age}s ago and it has CHANGED since "
-                f"(size {seen.get('size')} -> {now_st['size']}). Another session or a "
-                f"background job wrote it. Re-read before writing, or your edit silently "
-                f"reverts their work.")
+                f"(size {seen.get('size')} -> {now_st['size']}). Another session, a "
+                f"background job or a shell command wrote it. Re-read before writing, or your "
+                f"edit silently reverts their work.")
 
     # 2. is another session working the same path right now?
     other, logged = _recent_other_writer(s, path, session_id)
@@ -485,8 +507,9 @@ class SessionCollisionGuard:
             if tool is None:
                 return ALLOW
             session_id = event.session_id or None
-            if event.kind == EventKind.POST_TOOL and tool.category in READ_CATEGORIES:
-                handle_post_read(s, _target(tool.input), session_id)
+            if event.kind == EventKind.POST_TOOL and (
+                    tool.category in READ_CATEGORIES or tool.category in WRITE_CATEGORIES):
+                handle_post(s, _target(tool.input), session_id)
                 return ALLOW
             if event.kind == EventKind.PRE_TOOL and tool.category in WRITE_CATEGORIES:
                 findings = handle_pre_write(s, _target(tool.input), session_id, tool.name)
