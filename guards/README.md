@@ -47,8 +47,8 @@ Shared modules: `text_masking.py` (quote/markdown masking) and `_vendor/stop_cha
 loops). `stop_chain.py` is **vendored** from the validation-gate project, which owns it;
 update it from there, not here.
 
-**bulletproof-core.** `secret_output_guard`, `credential_write_guard` and `self_kill_guard`
-are ported to [bulletproof-core](https://github.com/BulletproofSoftwareAI/bulletproof-core),
+**bulletproof-core.** `destructive_action_guard`, `secret_output_guard`,
+`credential_write_guard` and `self_kill_guard` are ported to bulletproof-core,
 the framework-agnostic policy library, and the plugin decides them with it: `plugin_guard.py`
 runs the core policy of the same name from `_vendor/bulletproof_core/`, a pinned subset
 (`_vendor/VENDORED.json` holds the source commit and each file's sha256;
@@ -56,14 +56,23 @@ runs the core policy of the same name from `_vendor/bulletproof_core/`, a pinned
 checks it against its pin and runs it (its compiled code is cached in the package's own
 `__pycache__`, keyed by that pin); if a file is missing or differs, `_vendor/`
 is a symlink, or a path resolves outside it, the launcher runs the guard's own file as
-before and says so on stderr. On the core's golden corpus (the guards' recorded decisions)
-the output is the guard's, byte for byte, apart from two listed self-kill cases
-(malformed payloads: the guard exited 1, the core exits 0; both print nothing).
-Outside it the policies are stricter in places, never looser: each policy's module
-docstring under `_vendor/bulletproof_core/policies/` says where (for example, the
+before and says so on stderr. `install_gate_guard.py`, `session_collision_guard.py`,
+`hooks/approval_gate_hook.py` and the policy engine step of `hooks/pre_tool_check.py` load the
+same copy themselves, and use their own code when it cannot be loaded or breaks
+(`tests/test_vendored_core_hooks.py`). `session_collision_guard.py` records the session's own
+finished writes itself; the vendored core does the same. When the launcher
+refuses a call because of the audit key, the guard's own file says whether it denies the call too.
+On the guards' recorded decisions (the core's golden corpus; for `session_collision_guard`
+recorded again from the present guard) the output is the guard's, byte for byte, apart from
+two listed self-kill cases (malformed payloads: the guard exited 1, the core exits 0; both
+print nothing). Outside it the answers can differ. The policies are stricter in places: each
+policy's module docstring under `_vendor/bulletproof_core/policies/` says where (for example, the
 credential policy also scans the text-editor tool's `file_text` and `new_str`, and the
 self-kill policy matches a `pkill` pattern by its literal text without running the regex,
-erring toward denying). The guard files stay as they are, apart
+erring toward denying). The install gate and the approval gate block a call when they cannot
+write their answer on stdout. The session-collision guard differs in two known cases: it does
+not write its logs through a symlink, so a writer seen only there is missed, and it reads a
+session id that is a number as text (Claude Code sends text). The guard files stay as they are, apart
 from the wording of one refusal in `credential_write_guard.py`, so manual registrations need no change; the hardened
 installer's pin for that file is updated. Update the
 vendored copy with `python3 scripts/update_vendored_core.py --core <bulletproof-core checkout>`,

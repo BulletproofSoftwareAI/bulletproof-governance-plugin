@@ -17,6 +17,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 import threading
 import time
 from contextlib import redirect_stdout
@@ -361,8 +362,10 @@ def test_requester_groups_include_every_group_of_the_account(monkeypatch):
 
 
 def test_decision_writable_by_the_requester_is_ignored(web, cfg, monkeypatch):
-    # The requester is in the file's group and the file is group-writable.
-    monkeypatch.setattr(web, "_ids", lambda: (os.getuid() + 4242, {os.getgid()}))
+    # The requester is in the file's group and the file is group-writable. On macOS a new file
+    # gets the group of its folder, which need not be the group of the account.
+    group = cfg.decisions.stat().st_gid if sys.platform == "darwin" else os.getgid()
+    monkeypatch.setattr(web, "_ids", lambda: (os.getuid() + 4242, {group}))
     clock = Clock()
     clock.on_sleep.append(_arrives(cfg, mode=0o660))
     out = run(web, cfg, clock)
