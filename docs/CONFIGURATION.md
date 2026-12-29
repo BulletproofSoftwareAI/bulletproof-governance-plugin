@@ -336,9 +336,10 @@ refusal does not name the file's switches. This is a guard against the obvious w
 a sandbox: commands that reach the file without naming it are not noticed. The
 administrator's root-owned file (1.) in hardened mode is the real answer.
 
-**The session may not read the audit key.** On the same hook, before any switch or override
-is read, `audit_key_guard.py` refuses the usual ways to read, copy or change
-`<data dir>/audit.token`, the key of the audit write gate. Examples: `Read`, `Edit` or an MCP
+**The session may not read the audit key.** Once `GOVERNANCE_AUDIT_REQUIRE_TOKEN` is on or there
+is a key, `audit_key_guard.py` on the same hook, before any guard switch or override is read,
+refuses the usual ways to read, copy or change `<data dir>/audit.token`, the key of the audit
+write gate. Examples: `Read`, `Edit` or an MCP
 tool given its path; a `Bash` or `Monitor` command that names it or reaches it with a glob, a
 variable or a `cd`; reading or copying the whole directory it is in (`grep -r`, `cp -R`,
 `tar`, a `Grep` over it); and `governance-audit init-token`. Listing files (`ls`, `stat`,
