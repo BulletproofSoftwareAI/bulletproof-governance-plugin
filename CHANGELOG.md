@@ -4,7 +4,7 @@ All notable changes to this plugin. Versions follow semver; the version source i
 `.claude-plugin/plugin.json` (mirrored in `plugin.json`, `.claude-plugin/marketplace.json`
 and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
-## Unreleased
+## 0.7.0 — 2026-12-29
 
 ### Added
 - **`governance-audit init-token`** makes the audit write gate's key
