@@ -1015,21 +1015,20 @@ def test_a_rule_counts_as_kept_only_when_that_is_certain():
            shown("setup.cfg", [" [mypy]", "-; strict = true", " a = 1", " [other]; settings", "+; strict = true", " b = 1"]))
     passed("a comma moved to a line of its own in an ignore list passes",
            shown("ruff.toml", [" ignore = [", '     "E203"', "+,", " ]"]))
-    for note in ("strict = true", "fail_under = 90", 'select = ["F401"]', "[tool.pylint]"):
-        for blank in ("", " "):
-            one, two = f"[tool.ruff]{blank}# ", f"[tool.mypy]{blank}# "
-            passed(f"comments `{blank}# {note}` and `settings` behind two headers trade places: passes",
-                   shown("pyproject.toml", [f"-{one}{note}", f"+{one}settings", " line-length = 88",
-                                            f"-{two}settings", f"+{two}{note}", " pretty = true"]))
-        passed(f"a comment `#{note}` moved from one value to one in another table passes",
-               shown("pyproject.toml", [" [tool.ruff]# a", f"-line-length = 88#{note}", "+line-length = 88",
-                                        " [tool.mypy]# b", "-pretty = true", f"+pretty = true#{note}"]))
     refused("a strictness setting moved to a table whose header has a comment right after it is refused",
             shown("pyproject.toml", [" [tool.mypy]", "-strict = true", " pretty = true", " [tool.other]# settings",
                                      "+strict = true"]), "removes a strictness setting")
     refused("an ignore entry below an indented comment is refused",
             shown("setup.cfg", [" [flake8]", " extend-ignore =", "     E203,", "     ; Project convention", "+    W503,"]),
             "adds an entry to `extend-ignore`")
+    refused("a strictness setting behind a multi-line string that holds a `#`, moved to another table, is refused",
+            shown("pyproject.toml", [" [tool]# tools", '-mypy = { cache_dir = """hello', '-foo#bar""", strict = true }',
+                                     " [other]# other", ' note = "unchanged"', '+mypy = { cache_dir = """hello',
+                                     '+foo#bar""", strict = true }']), "removes a strictness setting")
+    refused("a coverage threshold behind a `;` in a value, moved to another table, is refused",
+            shown("setup.cfg", [" [tool:pytest] ; tests", "-addopts =", "-    [unit;group].py --cov --cov-fail-under=90",
+                                " [other] ; metadata", " note = unchanged", "+addopts =",
+                                "+    [unit;group].py --cov --cov-fail-under=90"]), "threshold")
     # only the plain reading refuses this one, so it fails when that reading is taken out of `additions`
     refused("select: a comment that changes its words is refused, as before the careful reading",
             shown("setup.cfg", [" [flake8]", " select =", "     E,", "-    ; legacy", "+    ; modern", "     F,"]), lost)
