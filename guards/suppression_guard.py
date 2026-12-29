@@ -78,7 +78,8 @@ the line: a CI line that names a check tool and changes for a good reason (a new
 matrix entry, a path, an install line with a variable or a second command), a check moved to
 another file or into a script, a tool replaced by another one, a cache key or step id that loses
 a tool's name, two jobs that trade their thresholds, a one-line JSON config that is only
-reformatted, a removed `extend-select` whose rules `select` still covers, a threshold moved to
+reformatted, a removed `extend-select` whose rules `select` still covers, a removed rule that the
+tool still selects in a part of the file the diff does not show, a threshold moved to
 another table or written in another TOML spelling (`report.fail_under`), a selected rule that
 the tool has renamed, one moved so far inside its list that the diff does not show the list's
 key beside its new place, a rewritten `select` expression, a routine exclusion (the rules match
@@ -107,8 +108,8 @@ line itself matches an added-line rule. package.json is not checked (its depende
 collide with the config words). Aliased imports (`from pytest import skip`) are not followed.
 Markers are matched as text, so one inside a string or docstring of a code file counts. An entry
 added deep inside a long multi-line list is seen only when the list's key is within the diff's
-context (five lines in git mode). A config line with thousands of blanks after a `[` takes
-minutes to read.
+context (five lines in git mode), and not below a `;` comment or a comma at the start of a line.
+A config line with thousands of blanks after a `[` takes minutes to read.
 
 Output: one line per finding (at most 120 characters of the line, control characters escaped), a
 ready exception entry for each refused line (with the whole line, however long, since it must
@@ -1029,8 +1030,8 @@ def _changed_checks(lines: list[Line], unchanged: set[int], key_at: list[Optiona
 
 def additions(sections: list[Section], lines: list[Line], exceptions_path: str) -> list[Finding]:
     """What either reading of the lines refuses. The careful one knows more of TOML and INI (comments, headers, the
-    tool a list item belongs to) and so sees more rules lost, but it could also wrongly see one kept: it never
-    overrules the plain one. Change only the careful reading, then the guard cannot start to pass what it refused."""
+    tool a list item belongs to) and so sees more rules and settings lost, but it could also wrongly see one kept: it
+    never overrules the plain one. Entries added to an ignore list are left to the plain one. Change only the careful reading, then the guard cannot start to pass what it refused."""
     found = {**_additions(sections, lines, exceptions_path, True), **_additions(sections, lines, exceptions_path, False)}
     return [found[i] for i in sorted(found)]
 
@@ -1056,14 +1057,16 @@ def _additions(sections: list[Section], lines: list[Line], exceptions_path: str,
         stripped = ln.text.strip()
         if ln.kind == " " or not stripped or i in unchanged or ln.path == exceptions_path or not _is_config(ln.path):
             continue
+        if careful and not _without_comment(stripped):
+            continue  # a comment selects and sets nothing
         hit = None
         if ln.kind == "-":
             if not sections[ln.section].deleted:  # a deleted file is one finding of `classify`
                 hit = weaker.get(i) or ("removes selected rules" if lost.get(i) else None) or (
                     "changes a line that runs or names a check tool" if i in changed else None)
-        elif key_at[i] and LOOSEN_WORDS.search(key_at[i]) and not stripped.startswith(("#", "]", "}")):
+        elif not careful and key_at[i] and LOOSEN_WORDS.search(key_at[i]) and not stripped.startswith(("#", "]", "}")):
             own = KEY_LINE.match(ln.text)
-            if not _header(ln.text, careful) and not ENABLING.search(BENIGN.sub("", _comment_free(ln.text))) \
+            if not _header(ln.text, False) and not ENABLING.search(BENIGN.sub("", _comment_free(ln.text))) \
                     and not (own and own.group(1) == key_at[i]):
                 hit = f"adds an entry to `{key_at[i]}`"
         if hit:

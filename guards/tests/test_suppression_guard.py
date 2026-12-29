@@ -1007,6 +1007,17 @@ def test_a_rule_counts_as_kept_only_when_that_is_certain():
             shown("pyproject.toml", ruff + ['     "E",# not F401', '-    "F401",', " ]"]), lost)
     passed("select: a changed comment that names a rule passes",
            shown("setup.cfg", [" [flake8]", " select =", "     E,", "-    ; F401", "+    ; F401,"]))
+    for path in ("setup.cfg", "tox.ini", ".flake8"):
+        for line in ("; Project convention", "# Project convention", "", "    # Project convention"):
+            passed(f"a line `{line}` between two settings of {path} passes",
+                   shown(path, [" [flake8]", " extend-ignore = E203", "+" + line, " max-line-length = 88"]))
+    passed("a comment that names a setting, moved to a table whose header has a comment, passes",
+           shown("setup.cfg", [" [mypy]", "-; strict = true", " a = 1", " [other]; settings", "+; strict = true", " b = 1"]))
+    passed("a comma moved to a line of its own in an ignore list passes",
+           shown("ruff.toml", [" ignore = [", '     "E203"', "+,", " ]"]))
+    # only the plain reading refuses this one, so it fails when that reading is taken out of `additions`
+    refused("select: a comment that changes its words is refused, as before the careful reading",
+            shown("setup.cfg", [" [flake8]", " select =", "     E,", "-    ; legacy", "+    ; modern", "     F,"]), lost)
     for name, kept, line in [("a covered rule with a comment right after its comma", '     "F",', '"F401",# unused imports'),
                              ("a comma on its own line", '     "F"', ",")]:
         passed(f"select: {name} moved to another tool's list passes",
