@@ -53,7 +53,8 @@ templates and are copied into the data directory on first run; edit the copies.
     only); `session_start.py`, where you have registered it, shows a warning. Allowed
     delegations are not recorded then either, so `max_delegation_count` is never reached;
     only a limit of 0 still refuses. Events in `audit-buffer.json` wait for a process that
-    holds the key.
+    holds the key. A record refused because the pin cannot be read is lost, not kept in
+    `audit-buffer.json`; this can happen while the store or its folder is read-only.
   - **A lost or exposed key.** `init-token --replace` makes and pins a new one; the old one
     stops working. Restart services that were already running. A set-up that fails or is
     killed at its very end can leave a file that does not match the pin: the hooks then say

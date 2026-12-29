@@ -13,9 +13,10 @@ REFUSED
     the key is in (grep -r, cp -R, tar, find -exec ...); `governance-audit init-token`.
   * Every other tool: a path argument that is the key, and a Grep over a directory the key
     is in, whatever its output mode and file filter: a count or a file name answers a
-    question about the content too. An MCP server may resolve a relative path against a
-    folder of its own, so there a relative path is refused when its last part is the
-    key's name or a pattern that takes it in.
+    question about the content too. Of an MCP tool every text is judged, whatever its field
+    is called, but only as one path. Its server may resolve a relative path against a
+    folder of its own, so there a relative path is refused when it contains the key's name
+    or its last part is a pattern that takes the name in.
   * With a key there, a call that cannot be judged: a path or command with a NUL byte or
     text that cannot be encoded, arguments of the wrong type, more than MAX_DIRS
     directories or MAX_TEXT characters to follow, or no answer in time (plugin_guard.py).
@@ -24,10 +25,13 @@ ALLOWED: ls, stat and test on the key, and a plain grep for its name in other fi
 LIMIT: this reads the text of the call. A script file, or a name built or encoded at run
 time, gets past it, as does any process outside the session that runs as the same user. It
 covers the key file, not the audit store or what is copied or unpacked over the folder.
-Relative patterns of an MCP tool made only of wildcards (`src/*`; a brace counts as one) are
-not judged.
+Not judged for an MCP tool: a relative pattern made only of wildcards (`src/*`; a brace that
+splits the name, `{audit,x}.{token,md}`, counts as one); and, in a field not named like a
+path, a path inside a longer text, or a relative one with a space that leads to the key only
+from a folder of the server's own.
 """
 import fnmatch
+import glob
 import importlib.util
 import os
 import re
@@ -48,6 +52,7 @@ UNCLEAR = (
     "is refused again, tell the operator.")
 MAX_DIRS = 128        # working directories a command may be in, over all its `cd`s
 MAX_TEXT = 100_000    # characters of a word after its variables are filled in
+MAX_PATH = 4096       # characters; a longer text in a field not named like a path is none
 
 _MARKS = re.compile(r"[;|&<>`\n]|\$\(")
 _GLOB = re.compile(r"[*?\[]")
@@ -62,6 +67,8 @@ _COPY = ("cp", "scp", "mv", "ln", "rsync", "ditto")
 _WITH_FLAG = ("grep", "egrep", "fgrep", "cp", "scp", "diff")
 _RECURSIVE_FLAG = re.compile(r"-[a-zA-Z]*[rRa][a-zA-Z]*\Z|--(?:dereference-)?recursive\Z"
                              r"|--archive\Z|--no-index\Z")
+# These look a program's name up or print it, and never run it; so does `command -v`.
+_NAME_ONLY = ("which", "type", "man", "whatis", "whereis", "echo", "printf")
 
 
 def key_files():
@@ -118,11 +125,17 @@ def _places(text, cwds):
 
 def _is_key(text, cwds, keys):
     """True when the path text is the key: its place, a glob that takes it in, or a link."""
-    text = _BRACES.sub("*", text)
-    for full in _places(text, cwds):
+    for full in _places(text, cwds):   # as it is written: a folder's name may hold a `[`
+        for key in keys:
+            if os.path.realpath(full).lower() == key.lower() or (
+                    os.path.exists(full) and os.path.exists(key) and os.path.samefile(full, key)):
+                return True   # samefile: a hard link
+    for full in _places(_BRACES.sub("*", text), cwds):
         for key in keys:
             if _GLOB.search(full):
-                want, have = full.lower().split("/"), key.lower().split("/")
+                folder = os.path.dirname(key).lower()
+                want = full.lower().replace(folder, glob.escape(folder)).split("/")
+                have = key.lower().split("/")
                 real = os.path.realpath(full.split("*")[0].split("?")[0].split("[")[0]
                                         .rpartition("/")[0] or "/")
                 if "**" in full and _above(real, key) and fnmatch.fnmatchcase(NAME, want[-1]):
@@ -133,10 +146,6 @@ def _is_key(text, cwds, keys):
                 rest = full[len(re.split(r"[*?\[]", full)[0].rpartition("/")[0]) + 1:]
                 if _glob_parts((real.rstrip("/") + "/" + rest).lower().split("/"), have):
                     return True
-            elif os.path.realpath(full).lower() == key.lower():
-                return True
-            elif os.path.exists(full) and os.path.exists(key) and os.path.samefile(full, key):
-                return True   # a hard link
     return False
 
 
@@ -146,9 +155,9 @@ def _glob_parts(want, have):
 
 
 def _names_key(text):
-    """True when the last part is the key's name, or a pattern for it with a letter of it."""
+    """True when the name is in it, or the last part is a pattern for it with a letter of it."""
     last = os.path.basename(os.path.normpath(_BRACES.sub("*", text))).lower()
-    return bool(re.search(r"[a-z]", last)) and _glob_parts([last], [NAME])
+    return NAME in text.lower() or bool(re.search(r"[a-z]", last)) and _glob_parts([last], [NAME])
 
 
 def _above(directory, key):
@@ -273,8 +282,8 @@ def _reads_tree(seg, text):
             names = [seg[j + 1] for j, w in enumerate(seg[:-1])
                      if w in ("-name", "-iname", "-path", "-ipath")]
             return bool(re.search(r"-exec|-ok|\bxargs\b|\bread\b|\$ ", text)) and (
-                not names or any(fnmatch.fnmatch(NAME, n.lower().rpartition("/")[2])
-                                 for n in names))
+                not names or "!" in seg or "-not" in seg or any(
+                    fnmatch.fnmatch(NAME, n.lower().rpartition("/")[2]) for n in names))
     return False
 
 
@@ -288,16 +297,17 @@ def _roots(seg, paths, no_pattern):
     if os.path.basename(seg[0]) in ("tar", "bsdtar") and len(seg) > 1 and re.match(
             r"-?[a-bd-qs-tv-zA-Z]*[xt][a-bd-qs-tv-zA-Z]*\Z", seg[1]):
         return []
-    prog = next((os.path.basename(w) for w in seg if os.path.basename(w) in _SEARCH), None)
-    if prog is None:
+    at = next((i for i, w in enumerate(seg) if os.path.basename(w) in _SEARCH), None)
+    if at is None or os.path.basename(seg[0]) in _NAME_ONLY or (
+            seg[0] == "command" and seg[1] in ("-v", "-V")):
         return [p for p in paths if not p.startswith("-")]
-    at = [os.path.basename(w) for w in seg].index(prog)
     operands = [w for w in seg[at + 1:] if not w.startswith("-")]
     return (operands if no_pattern else operands[1:]) or ["."]
 
 
-def _paths_in(value):
-    """Strings held under a key that names a path, at any depth."""
+def _paths_in(value, every):
+    """(string, whether its field is named like a path) at any depth; every: also those whose
+    field is not."""
     left = [(value, "")]
     while left:
         value, key = left.pop()
@@ -305,13 +315,15 @@ def _paths_in(value):
             left.extend((v, str(k).lower()) for k, v in value.items())
         elif isinstance(value, list):
             left.extend((v, key) for v in value)
-        elif isinstance(value, str) and any(
-                p in key for p in ("path", "file", "dest", "target", "source", "uri")):
+        elif isinstance(value, str):
+            named = any(p in key for p in ("path", "file", "dest", "target", "source", "uri"))
+            if not named and (not every or len(os.path.normpath(value)) > MAX_PATH):
+                continue
             value = value.strip()
             if value.startswith("file://"):
                 from urllib.parse import unquote
                 value = unquote(re.sub(r"\Afile://(?:localhost(?=/))?", "", value))
-            yield value
+            yield value, named
 
 
 def refusal(payload, keys, installed):
@@ -334,16 +346,17 @@ def refusal(payload, keys, installed):
         if not isinstance(cmd, str):
             return unclear
         return REASON if _shell_refused(cmd, cwd, keys) else None
-    checks = [(_is_key, path) for path in _paths_in(tool_input)]
+    mcp = tool.startswith("mcp__")
+    checks = [(_is_key, path, named) for path, named in _paths_in(tool_input, mcp)]
     if tool == "Grep":
-        checks.append((_holds_key, tool_input.get("path") or "."))
+        checks.append((_holds_key, tool_input.get("path") or ".", True))
     reason = None
-    for check, path in checks:   # each on its own: one bad entry does not hide the others
+    for check, path, named in checks:   # each on its own: one bad entry does not hide the others
         try:
             if check(path, [cwd], keys) or (
-                    tool.startswith("mcp__") and not os.path.isabs(os.path.expanduser(path))
-                    and _names_key(path)):
+                    mcp and not os.path.isabs(os.path.expanduser(path))
+                    and (named or not re.search(r"\s", path)) and _names_key(path)):
                 return REASON
         except (ValueError, TypeError, AttributeError, OSError):
-            reason = unclear
+            reason = unclear if named else reason   # other text need not be a path
     return reason

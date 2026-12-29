@@ -49,6 +49,11 @@ def _key_file(tmp_path, value=KEY, mode=0o600):
     return path
 
 
+def _shows_key(tmp_path, p):
+    """Whether the output has the key that is in use now."""
+    return (tmp_path / "data" / "audit.token").read_text().strip() in p.stdout + p.stderr
+
+
 def _types(tmp_path):
     db = tmp_path / "data" / "audit.db"
     if not db.exists():
@@ -92,11 +97,12 @@ def test_the_hooks_records_are_written_with_the_gate_on(tmp_path, hook, payload,
     _key_file(tmp_path)
     _init(tmp_path)
     p = _run([ROOT / "hooks" / hook], tmp_path, payload, **extra)
+    shown = _shows_key(tmp_path, p)
+    assert not shown   # before any assert that prints the output
     assert p.returncode == 0, p.stderr
     got = _types(tmp_path)
     assert (expected in got) if expected else got, (got, p.stderr[-600:])
     assert "not recorded" not in p.stderr and "not audited" not in p.stderr, p.stderr
-    assert KEY not in p.stdout + p.stderr
 
 
 def _same_rows(tmp_path, gate, setup):
@@ -438,12 +444,37 @@ def test_a_key_file_that_was_never_pinned_is_not_used(tmp_path):
     _key_file(tmp_path)
     path = tmp_path / "data" / "audit.token"
     p = _init(tmp_path)
+    shown = _shows_key(tmp_path, p)
+    assert not shown
     assert p.returncode == 0 and path.read_text() != KEY and KEY not in p.stdout + p.stderr
     have, pinned = _pins(tmp_path)
     assert have == pinned
     path.write_text(KEY)
     p = _run([ROOT / "hooks" / "audit_step.py"], tmp_path, BASH)
     assert "does not hold the key pinned" in p.stderr and _types(tmp_path) == []
+
+
+@pytest.mark.parametrize("how", ["the same path", "a symlink", "a hard link"])
+def test_init_token_refuses_a_store_that_is_the_key_file(tmp_path, how):
+    """Else the new key would replace the store and its history."""
+    assert _run([ROOT / "hooks" / "audit_step.py"], tmp_path, BASH, gate="").returncode == 0
+    data = tmp_path / "data"
+    conn = sqlite3.connect(data / "audit.db")
+    conn.execute("PRAGMA journal_mode=DELETE")
+    conn.close()
+    key, db = data / "audit.token", tmp_path / "other.db"
+    (data / "audit.db").rename(key)
+    if how == "the same path":
+        db = key
+    elif how == "a symlink":
+        db.symlink_to(key)
+    else:
+        os.link(key, db)
+    before = key.read_bytes()
+    p = _init(tmp_path, GOVERNANCE_AUDIT_DB=str(db))
+    same = key.read_bytes() == before
+    assert same and p.returncode != 0 and "same file" in p.stderr
+    assert sorted(f.name for f in data.glob("audit.token*")) == ["audit.token"]
 
 
 def test_a_key_file_holds_the_key_and_nothing_else(tmp_path):
@@ -753,6 +784,52 @@ def test_a_relative_path_of_an_mcp_tool(tmp_path):
     assert "audit key" in said("audit.token") and "audit key" in said("data/Audit.Token")
     assert not said(str(tmp_path / "other" / "audit.token"))
     assert not said("notes.txt") and not said("fixtures/audit.token", "Read")
+
+
+@pytest.mark.parametrize("tool_input,refused", [
+    ({"location": "KEY"}, True), ({"a": [{"b": ["x", "KEY"]}]}, True),
+    ({"location": "data/audit.token"}, True), ({"location": "FOLDER/audit.*"}, True),
+    ({"path": "data/{audit.token,x}"}, True), ({"path": "data/{audit,x}.{token,md}"}, False),
+    ({"content": "The key is in KEY, see the docs."}, False),
+    ({"content": "The key is in data/audit.token"}, False),
+    ({"content": "about audit.token/ " * 9000}, False), ({"content": "a\0b \ud800"}, False),
+    ({"query": "SELECT * FROM t"}, False)])
+def test_every_text_of_an_mcp_tool_is_judged_as_one_path(tmp_path, tool_input, refused):
+    key = _key_file(tmp_path)
+    (tmp_path / "other").mkdir()
+    text = json.dumps(tool_input).replace("KEY", str(key)).replace("FOLDER", str(key.parent))
+    said = _guard(tmp_path, {"tool_name": "mcp__files__get", "tool_input": json.loads(text),
+                             "cwd": str(tmp_path / "other")})[0]
+    assert ("audit key" in (said or "")) == refused, said
+
+
+@pytest.mark.parametrize("name", ["governance[prod]", "a{b,c}d"])
+def test_a_data_directory_whose_name_reads_like_a_pattern(tmp_path, name):
+    data = tmp_path / name
+    data.mkdir()
+    (data / "audit.token").write_text(KEY)
+
+    def said(tool, cwd=tmp_path, **tool_input):
+        return _guard(tmp_path, {"tool_name": tool, "cwd": str(cwd), "tool_input": tool_input},
+                      GOVERNANCE_DATA_DIR=str(data))[0]
+    assert "audit key" in (said("Read", file_path=str(data / "audit.token")) or "")
+    assert "audit key" in (said("Write", file_path=name + "/audit.token", content="x") or "")
+    assert "audit key" in (said("Bash", data, command="cat audit.*") or "")
+    assert not said("Read", file_path=str(data / "notes.md"))
+
+
+@pytest.mark.parametrize("cmd,refused", [
+    ("find data -type f ! -name '*.log' -exec cat {} +", True),
+    ("find data -type f -not -name '*.log' -exec cat {} +", True),
+    ("find data -name '*.log' -exec cat {} +", False),
+    ("which rg", False), ("man grep", False), ("command -v rg", False),
+    ("rg x", True), ("some-launcher rg x", True), ("some-launcher grep -r x", True),
+    ("command rg x", True), ("sudo -u me rg x", True), ("echo a | xargs rg", True)])
+def test_what_a_command_runs_over_the_folder_of_the_key(tmp_path, cmd, refused):
+    _key_file(tmp_path)
+    said = _guard(tmp_path, {"tool_name": "Bash", "cwd": str(tmp_path),
+                             "tool_input": {"command": cmd}})[0]
+    assert ("audit key" in (said or "")) == refused, said
 
 
 LONG = {

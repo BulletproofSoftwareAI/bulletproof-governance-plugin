@@ -354,6 +354,9 @@ def cmd_init_token(args) -> int:
     try:
         path = paths.ensure_data_dir() / TOKEN_FILE
         db = paths.audit_db_path()
+        if os.path.realpath(db).lower() == os.path.realpath(path).lower() or (
+                db.exists() and path.exists() and os.path.samefile(db, path)):
+            raise ValueError("the audit store and the key are the same file: %s" % db)
         # Creates the store when there is none. enforce_token without a key: no replay here.
         bus = AuditBus(db_path=db, buffer_path=paths.audit_buffer_path(), enforce_token=True)
         problem = bus._schema_error or bus.chain_error
