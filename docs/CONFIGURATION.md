@@ -349,8 +349,7 @@ filter, and `governance-audit init-token`. `ls`, `stat` and a plain `grep` for t
 other files pass. It also refuses some harmless commands, for example a commit message that
 contains the file's name. When a key is there, a call the check cannot judge is refused too:
 malformed, or more than 128 working directories. When there is no answer within 2 seconds,
-the call is refused if the check had already found a key or the setting on, and passes if
-not. The destructive-action guard still decides, and its refusal is
+the call can pass. The destructive-action guard still decides, and its refusal is
 the one shown. With the setting off and no key, nothing is refused; with the setting on, the
 key's place is protected before there is a key. This too is a guard against the obvious
 ways, not a sandbox: a script file, or a name built or encoded at run time, gets past it.
