@@ -541,9 +541,10 @@ def load_core(modules, check=None):
     """Import each module in ``modules`` (``bulletproof_core...`` names) from the pinned
     bytes of _vendor/bulletproof_core only, and return them in the same order. The pinned
     finder stays on sys.meta_path, so a module the core imports later (lazily) is served
-    the same way, and nothing else of that name can be. Raises ImportError (or whatever
-    the import raised) when that is not possible, leaving no bulletproof_core module and
-    no finder behind; the caller then runs its own file."""
+    the same way, and nothing else of that name can be. Raises ImportError when a
+    bulletproof_core module is loaded already (it stays), or whatever the import raised,
+    leaving no bulletproof_core module and no finder of this call behind; the caller then
+    runs its own file."""
     if any(m == "bulletproof_core" or m.startswith("bulletproof_core.") for m in sys.modules):
         raise ImportError("a bulletproof_core module was already loaded")
     finder = _PinnedCore(_read_pinned(_vendor_dir()))

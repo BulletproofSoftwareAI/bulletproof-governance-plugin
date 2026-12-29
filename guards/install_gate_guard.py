@@ -2304,7 +2304,7 @@ def _core_host_approver():
 
 
 def _load_core():
-    """``(hook module, exit_hook)`` with the vendored core's install_gate_guard registered
+    """The core's hook module, with the vendored core's install_gate_guard registered
     on a host that is this file's machine; None when the core cannot be loaded."""
     try:
         import importlib.util  # noqa: PLC0415

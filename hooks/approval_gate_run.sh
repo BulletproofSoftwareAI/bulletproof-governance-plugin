@@ -53,7 +53,8 @@ _deny_if_outbound() {
     exit 0
 }
 
-# Python also ends with 2 when it cannot open the script, so that is checked here.
+# Python also ends with 2 when it cannot open the script, so that is checked here, before the
+# start: a file that disappears after this line still ends with 2, and the call is blocked.
 if [ -z "$HOOK" ] || [ ! -f "$HOOK" ] || [ ! -r "$HOOK" ]; then
     _deny_if_outbound "The approval hook script is missing or cannot be read."
 fi

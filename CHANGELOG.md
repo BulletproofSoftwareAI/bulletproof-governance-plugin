@@ -11,8 +11,9 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   of 0.6.0, `destructive_action_guard`, `install_gate_guard`, `session_collision_guard`, the
   approval gate (`hooks/approval_gate_hook.py`, with its list of outbound tools) and the policy
   engine step of `hooks/pre_tool_check.py` run as the bulletproof-core policies for the same job.
-  The vendored copy is commit `75e1cc1`. The decisions are meant to be the same as before; when
-  the core cannot be loaded or breaks, the hook's own code decides, with a note on stderr. The
+  The vendored copy is commit `75e1cc1`. The decisions are meant to be the same as before. When
+  the core cannot be loaded, or the way into it breaks, the hook's own code decides, with a note
+  on stderr; in the guards, an error inside a policy is answered by the core itself. The
   hooks that `plugin_guard.py` does not start have no 4-second limit on the core, because the
   install gate and the approval gate may wait for a registry or a person. `hooks/hooks.json` is
   unchanged.
