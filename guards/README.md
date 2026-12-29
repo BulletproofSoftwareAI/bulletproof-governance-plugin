@@ -59,10 +59,14 @@ is a symlink, or a path resolves outside it, the launcher runs the guard's own f
 before and says so on stderr. `install_gate_guard.py`, `session_collision_guard.py`,
 `hooks/approval_gate_hook.py` and the policy engine step of `hooks/pre_tool_check.py` load the
 same copy themselves, and use their own code when it cannot be loaded or breaks
-(`tests/test_vendored_core_hooks.py`). On the core's golden corpus (the guards' recorded decisions)
-the output is the guard's, byte for byte, apart from two listed self-kill cases
-(malformed payloads: the guard exited 1, the core exits 0; both print nothing).
-Outside it the policies are stricter in places, never looser: each policy's module
+(`tests/test_vendored_core_hooks.py`). `session_collision_guard.py` records the session's own
+finished writes itself, because the vendored core records reads only. When the launcher
+refuses a call because of the audit key, the guard's own file says whether it denies the call too.
+On the guards' recorded decisions (the core's golden corpus; for `session_collision_guard`
+recorded again from the present guard) the output is the guard's, byte for byte, apart from
+two listed self-kill cases (malformed payloads: the guard exited 1, the core exits 0; both
+print nothing). Outside it the policies are stricter in places, and no place is known where
+they are looser: each policy's module
 docstring under `_vendor/bulletproof_core/policies/` says where (for example, the
 credential policy also scans the text-editor tool's `file_text` and `new_str`, and the
 self-kill policy matches a `pkill` pattern by its literal text without running the regex,

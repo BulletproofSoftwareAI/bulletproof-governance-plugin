@@ -16,6 +16,17 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   and `init-token` itself, once the setting is on or there is a key. It reads the text of
   the call and is not a sandbox (docs/CONFIGURATION.md, "The session may not read the audit key").
 
+### Changed
+- **More guards and the approval hooks decide with bulletproof-core.** Besides the three guards
+  of 0.6.0, `destructive_action_guard`, `install_gate_guard`, `session_collision_guard`, the
+  approval gate (`hooks/approval_gate_hook.py`, with its list of outbound tools) and the policy
+  engine step of `hooks/pre_tool_check.py` run as the bulletproof-core policies for the same job.
+  The vendored copy is commit `75e1cc1`. The decisions are meant to be the same as before; when
+  the core cannot be loaded or breaks, the hook's own code decides, with a note on stderr. The
+  hooks that `plugin_guard.py` does not start have no 4-second limit on the core, because the
+  install gate and the approval gate may wait for a registry or a person. `hooks/hooks.json` is
+  unchanged.
+
 ### Fixed
 - **With `GOVERNANCE_AUDIT_REQUIRE_TOKEN` on, the shipped hooks' audit records are written.**
   The records of decisions and steps were refused, because no hook held the key; only the
@@ -154,10 +165,9 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   still the placeholder is refused.
 
 ### Changed
-- **The guards and approval hooks decide with bulletproof-core.** `destructive_action_guard`,
-  `secret_output_guard`, `credential_write_guard`, `self_kill_guard`, `install_gate_guard` and
-  `session_collision_guard`, the approval gate (`hooks/approval_gate_hook.py`) and the policy
-  engine step of `hooks/pre_tool_check.py` run as the bulletproof-core policies for the same job, vendored and pinned under `guards/_vendor/bulletproof_core/`
+- **Three armed guards decide with bulletproof-core.** `secret_output_guard`,
+  `credential_write_guard` and `self_kill_guard` run as the bulletproof-core policies of the
+  same name, vendored and pinned under `guards/_vendor/bulletproof_core/`
   (`guards/_vendor/VENDORED.json`; update with `scripts/update_vendored_core.py`).
   bulletproof-core's golden corpus (the guards' recorded decisions) replays through
   `guards/plugin_guard.py` with zero unlisted differences. Outside it the policies are
@@ -167,11 +177,8 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   cannot be loaded that way, does not know the policy, crashes, takes longer than 4 seconds or
   gives an answer that cannot be read, the guard's own file decides, as before, and a note on
   stderr names the core's version and what to update. Limit: a core that ignores this time
-  limit can hang until the hook's own, and the call then passes. The hooks the launcher does not
-  start (install gate, session collision, approval gate, policy engine) load the core the same way
-  and also decide themselves when it breaks; they have no 4-second limit, because the install gate
-  and the approval gate may wait for a registry or a person. `hooks/hooks.json` is unchanged,
-  and so are the checks in the guard files, apart from the wording of one refusal in `credential_write_guard.py`; its pin in
+  limit can hang until the hook's own, and the call then passes. `hooks/hooks.json` is unchanged,
+  and so are the guard files, apart from the wording of one refusal in `credential_write_guard.py`; its pin in
   `scripts/install-second-workstation-core-guards.sh` is updated.
 
 ### Added
