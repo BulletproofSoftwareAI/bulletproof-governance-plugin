@@ -9,20 +9,24 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 ### Added
 - **`governance-audit init-token`** creates the audit write gate's key
   (`<data dir>/audit.token`, mode `0600`) and pins its SHA-256 in the audit store.
-  `--replace` makes a new key. It never prints the key.
+  `--replace` makes a new key. File and pin change together, and a set-up that fails puts the
+  old file back. It never prints the key.
 - **The session is kept away from that key.** A check on the destructive-action guard's hook,
-  with no switch of its own, refuses tool calls that would read, copy or change it, and
-  `init-token` itself. It reads the text of the call and is not a sandbox
+  with no switch of its own, refuses tool calls that would read, search, copy or change it,
+  and `init-token` itself. While there is a key it also refuses a call it cannot judge. With
+  the setting off and no key it refuses nothing. It reads the text of the call and is not a sandbox
   (docs/CONFIGURATION.md, "The session may not read the audit key").
 
 ### Fixed
 - **With `GOVERNANCE_AUDIT_REQUIRE_TOKEN` on, the shipped hooks' audit records are written.**
-  They were all refused, because no hook held the key. After `init-token` each hook reads the
+  The records of decisions and steps were refused, because no hook held the key; only the
+  background records of low-risk calls were written, without a check. After `init-token` each hook reads the
   key from its file and compares it with the pin. Without the right key the records are still
   refused, with the reason, and the decisions still apply. If you already use the setting, run
   `init-token` once. With the setting off nothing changes.
-- **The write gate now also covers the two paths that skipped it:** the background records of
-  low-risk tool calls, and the replay of `audit-buffer.json`.
+- **Once a key is pinned, the write gate also covers the two paths that skipped it:** the
+  background records of low-risk tool calls, and the replay of `audit-buffer.json`. Until
+  then both work as before, so an upgrade with the setting on loses no record.
 - The documentation says what the gate does not protect against: another process of the same
   OS user (docs/ADMINISTRATOR.md, "Audit bus").
 - **The suppression guard notices a selected rule that moves to another tool's list.** In a

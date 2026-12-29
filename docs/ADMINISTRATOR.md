@@ -37,11 +37,17 @@ templates and are copied into the data directory on first run; edit the copies.
     creates `<data dir>/audit.token` (mode `0600`) if there is none and pins its SHA-256 in
     the audit store. It never prints the key. It names the file and the store it used:
     check that they are the hooks' own (an installed plugin's data directory is
-    `CLAUDE_PLUGIN_DATA`, see CONFIGURATION.md). Then turn the setting on.
+    `CLAUDE_PLUGIN_DATA`, see CONFIGURATION.md). Then turn the setting on. A key file that
+    is already there and was never pinned is kept and pinned, and the command says so: if
+    neither you nor a service of yours made it, run `init-token --replace`.
+  - **Until a key is pinned** the setting refuses what it always refused, the records of
+    decisions and steps. The background records of low-risk calls and the replay of
+    `audit-buffer.json` still go through without a key, as in earlier versions, so an upgrade
+    loses none of them. From the first `init-token` on they need the key too.
   - **What happens then.** Every shipped hook reads the key from that file and compares it
     with the pin. The key is never put in the environment. When the file is missing, is a
-    symlink, is not yours, is open to group or others, or does not hold the pinned key,
-    the hook's records are refused and the reason is given; the decisions still apply. Each
+    symlink, is not yours, is open to group or others, or does not hold the pinned key, or
+    the pin cannot be read, the hook's records are refused and the reason is given; the decisions still apply. Each
     hook process that opens the store says so on stderr and in
     `<data dir>/logs/pre-tool-check-failopen.log` (the approval gate names its own on stderr
     only); `session_start.py`, where you have registered it, shows a warning. Allowed
@@ -49,7 +55,10 @@ templates and are copied into the data directory on first run; edit the copies.
     only a limit of 0 still refuses. Events in `audit-buffer.json` wait for a process that
     holds the key.
   - **A lost or exposed key.** `init-token --replace` makes and pins a new one; the old one
-    stops working. Restart services that were already running.
+    stops working. Restart services that were already running. Set-ups run one after the
+    other, and one that fails puts the old file back. One that is killed between the file and
+    the pin can leave a pair that does not match: the hooks then say so, and `--replace`
+    repairs it.
   - **The session is kept away from the key** by a check in `hooks/guard_run.sh`
     ([CONFIGURATION.md](CONFIGURATION.md#guards-armed-on-install), "The session may not read
     the audit key").

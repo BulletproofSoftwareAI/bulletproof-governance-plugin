@@ -111,7 +111,8 @@ def main():
         if problem:
             warnings = list(warnings) + [
                 "[Governance] GOVERNANCE_AUDIT_REQUIRE_TOKEN is on, but %s. Decisions still "
-                "apply; the hooks' audit records are refused." % problem]
+                "apply; the hooks' audit records are refused (those of low-risk calls only "
+                "once a key is pinned)." % problem]
     except Exception:
         pass
     if warnings:

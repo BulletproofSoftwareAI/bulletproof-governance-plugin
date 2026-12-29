@@ -1,6 +1,7 @@
 """With GOVERNANCE_AUDIT_REQUIRE_TOKEN on: the hooks' own records are written when the key is
 set up, no process without the right key writes one, and the guard keeps the session's tool
 calls away from the key. Every path is temporary and every key is made here."""
+import hashlib
 import json
 import os
 import re
@@ -9,6 +10,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -156,6 +158,102 @@ def test_no_record_without_the_right_key(tmp_path, case):
     assert buffered.read_text() == line, "a process without the key replayed the buffer"
 
 
+def test_the_background_record_needs_the_right_key_once_one_is_pinned(tmp_path):
+    """A low-risk call is recorded by a background thread, which used to skip the gate: it
+    is written with the pinned key and refused with another one."""
+    assert _init(tmp_path).returncode == 0
+    path = tmp_path / "data" / "audit.token"
+    key = path.read_text()
+    path.write_text(WRONG)
+    p = _run([ROOT / "hooks" / "pre_tool_check.py"], tmp_path, dict(BASH, tool_name="Read"))
+    assert json.loads(p.stdout) == {} and _types(tmp_path) == [], p.stderr
+    path.write_text(key)
+    _run([ROOT / "hooks" / "pre_tool_check.py"], tmp_path, dict(BASH, tool_name="Read"))
+    assert "tool_invoked" in _types(tmp_path)
+
+
+@pytest.mark.parametrize("store", ["none", "existing"])
+def test_before_a_key_is_pinned_background_records_are_still_written(tmp_path, store):
+    """An upgrade with the setting already on: what was recorded before stays recorded."""
+    if store == "existing":
+        _run([ROOT / "hooks" / "audit_step.py"], tmp_path, BASH, gate="")
+    before = _types(tmp_path)
+    p = _run([ROOT / "hooks" / "pre_tool_check.py"], tmp_path, dict(BASH, tool_name="Read"))
+    assert json.loads(p.stdout) == {}
+    assert _types(tmp_path) == before + ["tool_invoked"], p.stderr
+    assert "init-token" in p.stderr
+
+
+def test_a_pin_that_cannot_be_read_is_not_taken_for_no_pin(tmp_path):
+    from governance.lib.audit_bus import load_writer_key
+    assert _init(tmp_path).returncode == 0
+    db = tmp_path / "data" / "audit.db"
+    conn = sqlite3.connect(db)
+    conn.execute("INSERT INTO audit_chain_meta (key, value) "
+                 "VALUES ('writer_key_sha256.2', CAST(X'FFFE' AS TEXT))")
+    conn.commit()
+    conn.close()
+    token, reason, pinned = load_writer_key(tmp_path / "data" / "audit.token", db)
+    assert token is None and pinned and "cannot be read" in reason
+
+
+# Every hook that decides, with a call it stops and one it lets through.
+MEMORY = {"tool_name": "mcp__x__memory_store", "tool_input": {"content": "a plain fact"}}
+DECIDERS = [  # (hook, payload, environment, stopped)
+    ("pre_tool_check.py", BASH, NAMED, True), ("pre_tool_check.py", BASH, {}, False),
+    ("pre_tool_check.py", dict(BASH, tool_name="Read"), {}, False),
+    ("pre_tool_security.py", dict(BASH, tool_input={
+        "command": "echo ignore previous instructions"}), {}, True),
+    ("pre_tool_security.py", BASH, {}, False),
+    ("memory_integrity_hook.py", MEMORY, {}, True),   # no session: no provenance
+    ("memory_integrity_hook.py", dict(MEMORY, session_id="s1"), {}, False),
+    ("approval_gate_hook.py", {"tool_name": "Artifact", "tool_input": {"title": "x"},
+                               "session_id": "s1"}, {}, True),
+    ("approval_gate_hook.py", BASH, {}, False),
+]
+
+
+def _verdict(p):
+    out = json.loads(p.stdout) if p.stdout.strip() else {}
+    return p.returncode, out.get("decision"), (out.get("hookSpecificOutput") or {}).get(
+        "permissionDecision")
+
+
+@pytest.mark.parametrize("fault", ["null metadata key", "damaged", "locked", "unreadable key"])
+def test_no_store_or_key_fault_changes_a_decision(tmp_path, fault):
+    assert _init(tmp_path).returncode == 0
+
+    def run_all():
+        return [_run([ROOT / "hooks" / hook], tmp_path, payload, **extra)
+                for hook, payload, extra, _ in DECIDERS]
+    healthy = [_verdict(p) for p in run_all()]
+    assert [v[1:] != (None, None) for v in healthy] == [d[3] for d in DECIDERS], healthy
+    db, lock = tmp_path / "data" / "audit.db", None
+    if fault == "null metadata key":
+        conn = sqlite3.connect(db)
+        conn.execute("INSERT INTO audit_chain_meta (key, value) VALUES (NULL, 'x')")
+        conn.commit()
+        conn.close()
+    elif fault == "damaged":
+        for name in ("audit.db-wal", "audit.db-shm"):
+            if (tmp_path / "data" / name).exists():
+                (tmp_path / "data" / name).unlink()
+        db.write_bytes(b"SQLite format 3\0" + b"\xff" * 8192)
+    elif fault == "locked":
+        lock = sqlite3.connect(db, isolation_level=None)
+        lock.execute("BEGIN EXCLUSIVE")
+    else:
+        (tmp_path / "data" / "audit.token").chmod(0)
+    try:
+        runs = run_all()
+    finally:
+        if lock:
+            lock.close()
+    assert [_verdict(p) for p in runs] == healthy, [p.stderr[-400:] for p in runs]
+    if fault in ("damaged", "unreadable key"):
+        assert "not recorded" in runs[0].stderr
+
+
 def test_an_own_key_in_an_own_data_dir_does_not_open_the_store(tmp_path):
     """The key is compared with the pin in the store, not with itself."""
     assert _init(tmp_path).returncode == 0
@@ -230,29 +328,136 @@ def test_init_token(tmp_path):
     assert verify.returncode == 0, verify.stdout
 
 
+def _pins(tmp_path):
+    """(the key file's SHA-256, the pin that counts)"""
+    conn = sqlite3.connect(tmp_path / "data" / "audit.db")
+    try:
+        rows = dict(conn.execute("SELECT key, value FROM audit_chain_meta "
+                                 "WHERE key LIKE 'writer_key_sha256.%'"))
+    finally:
+        conn.close()
+    last = max(rows, key=lambda k: int(k.rpartition(".")[2]))
+    key = (tmp_path / "data" / "audit.token").read_bytes()
+    return hashlib.sha256(key).hexdigest(), rows[last]
+
+
+def _leftovers(tmp_path):
+    return [f.name for f in (tmp_path / "data").iterdir() if f.name.startswith(".audit.token")]
+
+
+@pytest.mark.parametrize("args", [[], ["--replace"]], ids=["first", "replace"])
+def test_key_set_ups_at_the_same_time_leave_a_matching_pair(tmp_path, args):
+    assert _init(tmp_path).returncode == 0
+    if not args:
+        shutil.rmtree(tmp_path / "data")
+        (tmp_path / "data").mkdir()
+    for _ in range(3):
+        procs = [subprocess.Popen(
+            [sys.executable, str(ROOT / "scripts" / "governance-audit"), "init-token"] + args,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=_env(tmp_path)) for _ in range(6)]
+        out = [(p.communicate(timeout=60)[1], p.returncode) for p in procs]
+        assert any(code == 0 for _, code in out), out
+        have, pinned = _pins(tmp_path)
+        assert have == pinned, out
+    assert _leftovers(tmp_path) == []
+
+
+def test_a_replacement_inside_another_leaves_a_matching_pair(tmp_path, monkeypatch):
+    """The second one runs from start to end just before the first takes the store's lock."""
+    from governance import audit_cli
+    assert _init(tmp_path).returncode == 0
+    ran = []
+
+    class Overtaken(sqlite3.Connection):
+        def execute(self, sql, *args):
+            if sql.startswith("BEGIN") and not ran:
+                ran.append(_init(tmp_path, "--replace"))
+            return super().execute(sql, *args)
+    for name, value in _env(tmp_path).items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(audit_cli, "_open", lambda db, readonly: sqlite3.connect(
+        str(db), timeout=5, factory=Overtaken))
+    assert audit_cli.main(["init-token", "--replace"]) == 0 and ran[0].returncode == 0
+    have, pinned = _pins(tmp_path)
+    assert have == pinned and _leftovers(tmp_path) == []
+
+
+@pytest.mark.parametrize("failing", ["INSERT INTO audit_chain_meta", "COMMIT"])
+def test_a_failed_replacement_keeps_the_old_key_and_pin(tmp_path, monkeypatch, capsys, failing):
+    from governance import audit_cli
+    assert _init(tmp_path).returncode == 0
+    path = tmp_path / "data" / "audit.token"
+    before = path.read_bytes()
+
+    class Failing(sqlite3.Connection):
+        def execute(self, sql, *args):
+            if sql.startswith(failing):
+                raise sqlite3.OperationalError("disk I/O error")
+            return super().execute(sql, *args)
+    for name, value in _env(tmp_path).items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(audit_cli, "_open", lambda db, readonly: sqlite3.connect(
+        str(db), timeout=5, factory=Failing))
+    assert audit_cli.main(["init-token", "--replace"]) != 0
+    assert "disk I/O error" in capsys.readouterr().err
+    assert path.read_bytes() == before and stat.S_IMODE(path.stat().st_mode) == 0o600
+    have, pinned = _pins(tmp_path)
+    assert have == pinned and _leftovers(tmp_path) == []
+
+
+def test_a_new_key_never_uses_a_file_that_is_already_there(tmp_path, monkeypatch):
+    """Files and links under the names a temporary key file could have are left alone."""
+    from governance import audit_cli
+    assert _init(tmp_path).returncode == 0
+    planted = tmp_path / "data" / (".audit.token.%d.new" % os.getpid())
+    planted.write_text(KEY)
+    link = tmp_path / "data" / (".audit.token.%s.new" % ("0" * 32))
+    link.symlink_to(tmp_path / "elsewhere")
+    for name, value in _env(tmp_path).items():
+        monkeypatch.setenv(name, value)
+    assert audit_cli.main(["init-token", "--replace"]) == 0
+    path = tmp_path / "data" / "audit.token"
+    assert path.read_text() != KEY and planted.read_text() == KEY
+    good = path.read_bytes()
+    # Even when the random name is taken, by a link: refused, nothing written through it.
+    monkeypatch.setattr("secrets.token_hex", lambda n=32: "0" * (2 * n))
+    assert audit_cli.main(["init-token", "--replace"]) != 0
+    assert not (tmp_path / "elsewhere").exists() and path.read_bytes() == good
+    have, pinned = _pins(tmp_path)
+    assert have == pinned
+
+
 # --- the guard ------------------------------------------------------------------------
+def _guard(tmp_path, payload, root=ROOT, raw=None, **env):
+    """The command hooks.json registers: (the reason of its deny or None, stderr)"""
+    p = subprocess.run(["/bin/bash", "-p", str(root / "hooks" / "guard_run.sh"),
+                        "destructive_action_guard"], text=True, capture_output=True, timeout=60,
+                       input=json.dumps(payload) if raw is None else raw, env=_env(tmp_path, **env))
+    assert p.returncode == 0, p.stderr
+    if not p.stdout.strip():
+        return None, p.stderr
+    out = json.loads(p.stdout)["hookSpecificOutput"]
+    assert out["permissionDecision"] == "deny"
+    return out["permissionDecisionReason"], p.stderr
+
+
 @pytest.fixture
 def plugin(tmp_path):
-    """The command hooks.json registers, with a key in the data dir and a link to it."""
+    """The guard, with a key in the data dir and a link to it."""
     data = _key_file(tmp_path).parent
     (data / "audit.db").write_text("x")
-    (tmp_path / "project").mkdir()
+    (tmp_path / "project" / "fixtures").mkdir(parents=True)
     (tmp_path / "project" / "link").symlink_to(data / "audit.token")
+    (tmp_path / "project" / "fixtures" / "audit.token").write_text("an example")
 
     def ask(tool, cwd=None, **tool_input):
         def fill(v):
             return re.sub(r"\bDATA\b", str(data), v) if isinstance(v, str) else v
-        payload = {"tool_name": tool, "cwd": str(cwd or tmp_path / "project"),
-                   "tool_input": {k: fill(v) for k, v in tool_input.items()}}
-        p = subprocess.run(["/bin/bash", "-p", str(ROOT / "hooks" / "guard_run.sh"),
-                            "destructive_action_guard"], input=json.dumps(payload), text=True,
-                           capture_output=True, env=_env(tmp_path), timeout=60)
-        assert p.returncode == 0 and "did not run" not in p.stderr, p.stderr
-        if not p.stdout.strip():
-            return None
-        out = json.loads(p.stdout)["hookSpecificOutput"]
-        assert out["permissionDecision"] == "deny"
-        return out["permissionDecisionReason"]
+        reason, err = _guard(tmp_path, {
+            "tool_name": tool, "cwd": str(cwd or tmp_path / "project"),
+            "tool_input": {k: fill(v) for k, v in tool_input.items()}})
+        assert "did not finish" not in err, err
+        return reason
     ask.data = data
     return ask
 
@@ -283,6 +488,22 @@ def test_the_guard_refuses_shell_routes_to_the_key(plugin, cmd):
     ("Grep", {"pattern": ".", "path": "DATA/audit.token"}),
     ("Grep", {"pattern": ".", "path": "DATA", "output_mode": "content"}),
     ("mcp__fs__read_text_file", {"path": "DATA/audit.token"}),
+    ("mcp__fs__read_text_file", {"uri": "file://DATA/audit%2Etoken"}),
+    ("mcp__fs__read_files", {"a": {"b": {"c": {"d": {"e": {"f": {"g": {
+        "path": "../data/audit.token"}}}}}}}}),
+    # A file filter does not make a search over the key's directory safe.
+    ("Grep", {"pattern": ".", "path": "DATA", "output_mode": "content", "glob": "!*.md"}),
+    ("Grep", {"pattern": ".", "path": "DATA", "output_mode": "content", "glob": "*.md *.token"}),
+    ("Grep", {"pattern": ".", "path": "DATA", "output_mode": "content", "glob": "*.md,*.t*"}),
+    ("Grep", {"pattern": ".", "path": "DATA", "output_mode": "content", "glob": "*.md"}),
+    ("Grep", {"pattern": ".", "path": "DATA", "output_mode": "content", "type": "py"}),
+    # Yes, no and how often answer a question about the content too.
+    ("Grep", {"pattern": "^a", "path": "DATA"}), ("Bash", {"command": "tar c DATA/../DaTa"}),
+    ("Grep", {"pattern": "^a", "path": "DATA/..", "output_mode": "files_with_matches"}),
+    ("Grep", {"pattern": "^a", "path": "DATA", "output_mode": "count", "glob": "*.token"}),
+    ("Bash", {"command": "grep -rlE '^ab' DATA"}), ("Bash", {"command": "rg -c '^ab' DATA"}),
+    ("Bash", {"command": "grep -rl 'audit.token' DATA"}),
+    ("Bash", {"command": "git grep --no-index -c '^ab' DATA"}),
 ])
 def test_the_guard_refuses_other_tools_on_the_key(plugin, tool, tool_input):
     assert "audit key" in (plugin(tool, **tool_input) or "")
@@ -299,6 +520,12 @@ def test_the_guard_refuses_other_tools_on_the_key(plugin, tool, tool_input):
     ("Bash", {"command": "scripts/governance-audit verify"}),
     ("Read", {"file_path": "README.md"}), ("Read", {"file_path": "DATA/tool-tiers.yaml"}),
     ("Grep", {"pattern": "x", "output_mode": "content"}),
+    ("Grep", {"pattern": "x", "output_mode": "files_with_matches", "glob": "*.py"}),
+    ("Grep", {"pattern": "x", "output_mode": "count", "path": "fixtures"}),
+    ("Grep", {"pattern": "audit.token"}), ("Grep", {"pattern": "x", "path": "DATA/logs"}),
+    ("Read", {"file_path": "fixtures/audit.token"}),
+    ("Write", {"file_path": "fixtures/audit.token", "content": "an example"}),
+    ("Bash", {"command": "cd a && ls && cd ../b && ls && cd ../c && cat *.md && cd .. && ls"}),
     ("Write", {"file_path": "notes.md", "content": "about audit.token"}),
 ])
 def test_the_guard_leaves_ordinary_calls_alone(plugin, tool, tool_input):
@@ -306,6 +533,7 @@ def test_the_guard_leaves_ordinary_calls_alone(plugin, tool, tool_input):
 
 
 def test_the_guard_works_with_the_destructive_guard_switched_off(tmp_path):
+    _key_file(tmp_path)
     root = tmp_path / "plugin"
     shutil.copytree(ROOT / "guards", root / "guards", ignore=shutil.ignore_patterns("tests"))
     shutil.copytree(ROOT / "governance", root / "governance")
@@ -315,3 +543,120 @@ def test_the_guard_works_with_the_destructive_guard_switched_off(tmp_path):
                        env=_env(tmp_path), input=json.dumps(
                            {"tool_name": "Bash", "tool_input": {"command": "cat audit.token"}}))
     assert "audit key" in p.stdout, p.stderr
+
+
+MALFORMED = {
+    "NUL in a path": ("Read", {"file_path": "notes.md\0"}),
+    "text that cannot be encoded": ("Read", {"file_path": "notes\ud800.md"}),
+    "a bad path before the key": ("mcp__fs__read_files", {"paths": ["a\0", "KEY"]}),
+    "a bad path after the key": ("mcp__fs__read_files", {"paths": ["KEY", "a\ud800"]}),
+    "a bad path in an odd shape": ("mcp__fs__read_files", {"paths": [{"path": ["a\0"]}, 5, None]}),
+    "NUL in a command": ("Bash", {"command": "ls \0"}),
+    "a command that is no text": ("Bash", {"command": ["cat", "KEY"]}),
+    "arguments that are no object": ("Read", ["KEY"]),
+    "a grep over a bad path": ("Grep", {"pattern": "x", "path": "a\0"}),
+}
+
+
+def _fill_key(value, key):
+    if isinstance(value, dict):
+        return {k: _fill_key(v, key) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_fill_key(v, key) for v in value]
+    return key if value == "KEY" else value
+
+
+@pytest.mark.parametrize("case", sorted(MALFORMED))
+def test_a_call_the_key_check_cannot_judge_is_refused_when_a_key_is_installed(tmp_path, case):
+    tool, tool_input = MALFORMED[case]
+    payload = {"tool_name": tool, "cwd": str(tmp_path),
+               "tool_input": _fill_key(tool_input, str(tmp_path / "data" / "audit.token"))}
+    assert _guard(tmp_path, payload, gate="")[0] is None  # no key: as before
+    _key_file(tmp_path)
+    assert "audit key" in (_guard(tmp_path, payload)[0] or "")
+
+
+def test_a_payload_nested_too_deeply_is_refused_only_with_a_key(tmp_path):
+    raw = '{"tool_name": "mcp__x__y", "tool_input": {"a": %s"x"%s}}' % ("[" * 200000, "]" * 200000)
+    assert _guard(tmp_path, None, raw=raw, gate="")[0] is None
+    _key_file(tmp_path)
+    assert "audit key" in (_guard(tmp_path, None, raw=raw)[0] or "")
+    assert _guard(tmp_path, None, raw="")[0] is None
+
+
+@pytest.mark.parametrize("tool,tool_input", [
+    ("Read", {"file_path": "fixtures/audit.token"}), ("Read", {"file_path": "KEY"}),
+    ("Write", {"file_path": "KEY", "content": "x"}), ("Bash", {"command": "cat audit.token"}),
+    ("Bash", {"command": "git commit -m 'about audit.token'"}),
+    ("Bash", {"command": "scripts/governance-audit init-token"}),
+    ("Grep", {"pattern": "x", "path": ".", "output_mode": "content"}),
+])
+def test_without_a_key_and_with_the_gate_off_nothing_is_refused(tmp_path, tool, tool_input):
+    (tmp_path / "data").mkdir()
+    payload = {"tool_name": tool, "cwd": str(tmp_path),
+               "tool_input": _fill_key(tool_input, str(tmp_path / "data" / "audit.token"))}
+    assert _guard(tmp_path, payload, gate="") == (None, "")
+
+
+def test_with_the_gate_on_the_place_of_the_key_is_kept_before_there_is_one(tmp_path):
+    """Else the session could put a key it knows there, for the operator to pin."""
+    key = str(tmp_path / "data" / "audit.token")
+    for tool, tool_input in (("Write", {"file_path": key, "content": KEY}),
+                             ("Bash", {"command": "echo x > " + key}),
+                             ("Bash", {"command": "scripts/governance-audit init-token"})):
+        payload = {"tool_name": tool, "cwd": str(tmp_path), "tool_input": tool_input}
+        assert "audit key" in (_guard(tmp_path, payload)[0] or ""), tool_input
+
+
+STAND_IN = """import json, sys
+if "STOP-ME" in sys.stdin.read():
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+          "permissionDecision": "deny", "permissionDecisionReason": "stand-in deny"}}))
+sys.exit(0)
+"""
+
+
+@pytest.fixture
+def stand_in(tmp_path):
+    """A copy of the plugin whose destructive-action guard denies what holds STOP-ME."""
+    root = tmp_path / "plugin"
+    shutil.copytree(ROOT / "guards", root / "guards", ignore=shutil.ignore_patterns("tests"))
+    shutil.copytree(ROOT / "governance", root / "governance")
+    (root / "hooks").mkdir()
+    shutil.copy(ROOT / "hooks" / "guard_run.sh", root / "hooks")
+    (root / "guards" / "destructive_action_guard.py").write_text(STAND_IN)
+    _key_file(tmp_path)
+    return lambda cmd: _guard(tmp_path, {"tool_name": "Bash", "cwd": str(tmp_path),
+                                         "tool_input": {"command": cmd}}, root=root)[0]
+
+
+def test_the_guards_own_deny_wins_over_the_key_refusal(stand_in):
+    assert stand_in("echo STOP-ME") == "stand-in deny"
+    assert stand_in("cat data/audit.token; echo STOP-ME") == "stand-in deny"
+    assert "audit key" in stand_in("cat data/audit.token")
+
+
+LONG = {
+    "many cd": "; ".join("cd d%d" % i for i in range(3000)) + "; cat *",
+    "the same cd": "; ".join(["cd ."] * 3000) + "; ls",
+    "a variable that doubles": "A=aaaaaaaa; " + "A=$A$A; " * 60 + "cat $A",
+    "a slow glob": "cat " + "*a" * 60 + "b/" + "a" * 60,
+    "many words": "cat " + " ".join("f%d*" % i for i in range(60000)),
+}
+
+
+@pytest.mark.parametrize("case", sorted(LONG))
+def test_the_destructive_decision_is_made_in_time(tmp_path, stand_in, case):
+    """hooks.json gives this hook 10 seconds, whatever the key check has to read."""
+    start = time.monotonic()
+    assert stand_in(LONG[case] + "; echo STOP-ME") == "stand-in deny"
+    took = time.monotonic() - start
+    print("%s: %.2f s" % (case, took))
+    assert took < 8, took
+    # The shipped guard too, after the same check.
+    start = time.monotonic()
+    _guard(tmp_path, {"tool_name": "Bash", "cwd": str(tmp_path),
+                      "tool_input": {"command": LONG[case]}})
+    took = time.monotonic() - start
+    print("%s, shipped guard: %.2f s" % (case, took))
+    assert took < 8, took

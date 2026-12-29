@@ -5,13 +5,18 @@ guard's hook (matcher "", every tool), before that guard's off switch and overri
 
 The key is <data dir>/audit.token (governance/lib/paths.py says where that is). It is in a
 file and not in the environment, because every command the session runs inherits that.
+Nothing is refused while there is no key and GOVERNANCE_AUDIT_REQUIRE_TOKEN is off.
 
 REFUSED
   * Bash and Monitor: a command that names audit.token, by name, glob, brace, link, or a
     variable or `cd` set in the same command; one that reads or copies a whole directory
     the key is in (grep -r, cp -R, tar, find -exec ...); `governance-audit init-token`.
-  * Every other tool: a path argument that is the key, and a Grep that shows lines from a
-    directory the key is in.
+  * Every other tool: a path argument that is the key, and a Grep over a directory the key
+    is in, whatever its output mode and file filter: a count or a file name answers a
+    question about the content too.
+  * With a key there, a call that cannot be judged: a path or command with a NUL byte or
+    text that cannot be encoded, arguments of the wrong type, more than MAX_DIRS
+    directories or MAX_TEXT characters to follow, or no answer in time (plugin_guard.py).
 ALLOWED: ls, stat and test on the key, and a plain grep for its name in other files.
 
 LIMIT: this reads the text of the call. A script file, or a name built or encoded at run
@@ -32,6 +37,13 @@ REASON = (
     "it searches or copies a larger folder, leave the governance data directory out; if it "
     "only mentions the name, say so to the operator and let them run it.")
 
+UNCLEAR = (
+    "Refused: the check that protects the governance audit key (audit.token) could not judge "
+    "this call: it is malformed, too long or too complex. Make it shorter or simpler. If it "
+    "is refused again, tell the operator.")
+MAX_DIRS = 128        # working directories a command may be in, over all its `cd`s
+MAX_TEXT = 100_000    # characters of a word after its variables are filled in
+
 _MARKS = re.compile(r"[;|&<>`\n]|\$\(")
 _GLOB = re.compile(r"[*?\[]")
 _ASSIGN = re.compile(r"([A-Za-z_]\w*)=(.*)\Z", re.S)
@@ -43,31 +55,55 @@ _ALWAYS_RECURSIVE = ("rg", "ag", "ack", "tar", "bsdtar", "zip", "rsync", "ditto"
 _COPY = ("cp", "scp", "mv", "ln", "rsync", "ditto")
 _WITH_FLAG = ("grep", "egrep", "fgrep", "cp", "scp", "diff")
 _RECURSIVE_FLAG = re.compile(r"-[a-zA-Z]*[rRa][a-zA-Z]*\Z|--(?:dereference-)?recursive\Z"
-                             r"|--archive\Z")
+                             r"|--archive\Z|--no-index\Z")
 
 
-def _key_files():
-    """The key files that exist, by the plugin's own data-directory rule."""
+def key_files():
+    """(files to protect, whether a key is there). The files are the key and what a key
+    set-up that was cut short left beside it; with the write gate on, the key's place counts
+    before there is one, so that the session cannot put a key it knows there."""
     path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                         "governance", "lib", "paths.py")
     spec = importlib.util.spec_from_file_location("_governance_paths", path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    key = os.path.join(str(mod.data_dir()), NAME)
-    return [os.path.realpath(key)] if os.path.exists(key) else []
+    data = os.path.realpath(str(mod.data_dir()))
+    try:
+        names = os.listdir(data)
+    except (FileNotFoundError, NotADirectoryError):
+        names = []
+    except OSError:       # it cannot be listed: take the key to be there
+        names = [NAME]
+    found = [n for n in names if n.lower() == NAME or n.startswith("." + NAME + ".")]
+    files = []
+    for name in found or ([NAME] if gate_on() else []):
+        path = os.path.join(data, name)
+        files += [path] if os.path.realpath(path) == path else [path, os.path.realpath(path)]
+    return files, bool(found)
+
+
+def gate_on():
+    """As audit_bus._is_token_required()."""
+    return os.environ.get("GOVERNANCE_AUDIT_REQUIRE_TOKEN", "").strip().lower() in (
+        "1", "true", "yes", "on")
+
+
+def _sound(text):
+    """The text, when the system could take it as a path; else ValueError."""
+    if "\0" in text:
+        raise ValueError("NUL byte")
+    os.fsencode(text)
+    return text
 
 
 def _absolute(text, cwd):
-    return os.path.normpath(os.path.join(cwd, os.path.expanduser(text)))
+    return os.path.normpath(os.path.join(cwd, os.path.expanduser(_sound(text))))
 
 
 def _is_key(text, cwds, keys):
-    """True when the path text is the key: its name, a glob that takes it in, or a link."""
+    """True when the path text is the key: its place, a glob that takes it in, or a link."""
     text = re.sub(r"\{[^{}]*,[^{}]*\}", "*", text)
-    base = os.path.basename(text.rstrip("/"))
-    if base.lower() == NAME:
-        return True
-    for cwd in cwds if keys else ():
+    for cwd in cwds:
         full = _absolute(text, cwd)
         for key in keys:
             if _GLOB.search(full):
@@ -82,8 +118,10 @@ def _is_key(text, cwds, keys):
                 rest = full[len(re.split(r"[*?\[]", full)[0].rpartition("/")[0]) + 1:]
                 if _glob_parts((real.rstrip("/") + "/" + rest).lower().split("/"), have):
                     return True
-            elif os.path.exists(full) and os.path.samefile(full, key):
+            elif os.path.realpath(full).lower() == key.lower():
                 return True
+            elif os.path.exists(full) and os.path.exists(key) and os.path.samefile(full, key):
+                return True   # a hard link
     return False
 
 
@@ -93,7 +131,7 @@ def _glob_parts(want, have):
 
 
 def _above(directory, key):
-    return key.startswith(directory.rstrip("/") + "/")
+    return key.lower().startswith(directory.lower().rstrip("/") + "/")
 
 
 def _holds_key(text, cwds, keys):
@@ -147,18 +185,25 @@ def _mention_only(cmd):
     return False
 
 
-def _shell_refused(cmd, cwd):
+def _shell_refused(cmd, cwd, keys):
+    _sound(cmd)
     flat = re.sub(r"[\"'\\]", "", cmd).lower()
     mention = _mention_only(cmd)
     if not mention and (NAME in flat or _INIT.search(flat)):
         return True
-    keys = _key_files()
-    if not keys:
-        return False
     values, cwds = dict(os.environ), [cwd]
 
     def expand(word):
-        return _VAR.sub(lambda m: values.get(m.group(1) or m.group(2), m.group(0)), word)
+        size = len(word)
+
+        def value(m):
+            nonlocal size
+            text = values.get(m.group(1) or m.group(2), m.group(0))
+            size += len(text)
+            if size > MAX_TEXT:
+                raise ValueError("a word that is too long")
+            return text
+        return _VAR.sub(value, word)
 
     searching = mention and _words(cmd)[:1] and _words(cmd)[0] in ("grep", "rg")
     listing = mention and not searching
@@ -179,7 +224,9 @@ def _shell_refused(cmd, cwd):
             continue
         if seg[0] in ("cd", "pushd"):
             target = next((w for w in seg[1:] if not w.startswith("-")), "~")
-            cwds.extend([_absolute(target, c) for c in cwds])
+            cwds = list(dict.fromkeys(cwds + [_absolute(target, c) for c in cwds]))
+            if len(cwds) > MAX_DIRS:
+                raise ValueError("too many directories")
             continue
         if searching:   # its pattern is no path
             del seg[next(i for i, w in enumerate(seg) if i and not w.startswith("-"))]
@@ -228,46 +275,52 @@ def _roots(seg, paths, no_pattern):
     return (operands if no_pattern else operands[1:]) or ["."]
 
 
-def _grep_refused(tool_input, cwd):
-    if tool_input.get("output_mode") != "content":
-        return False   # file names and counts only
-    glob = tool_input.get("glob")
-    if isinstance(glob, str) and glob and not any(
-            fnmatch.fnmatch(NAME, g.strip().rpartition("/")[2])
-            for g in re.sub(r"\{[^{}]*\}", "*", glob).split(",")):
-        return False
-    if tool_input.get("type"):
-        return False   # no file type covers *.token
-    path = tool_input.get("path")
-    return _holds_key(path if isinstance(path, str) and path else ".", [cwd], _key_files())
-
-
-def _paths_in(value, key="", depth=0):
+def _paths_in(value):
     """Strings held under a key that names a path, at any depth."""
-    if isinstance(value, str):
-        if any(p in key for p in ("path", "file", "dest", "target", "source", "uri")):
-            yield value[7:] if value.startswith("file://") else value
-    elif depth < 6 and isinstance(value, dict):
-        for k, v in value.items():
-            yield from _paths_in(v, str(k).lower(), depth + 1)
-    elif depth < 6 and isinstance(value, list):
-        for v in value:
-            yield from _paths_in(v, key, depth + 1)
+    left = [(value, "")]
+    while left:
+        value, key = left.pop()
+        if isinstance(value, dict):
+            left.extend((v, str(k).lower()) for k, v in value.items())
+        elif isinstance(value, list):
+            left.extend((v, key) for v in value)
+        elif isinstance(value, str) and any(
+                p in key for p in ("path", "file", "dest", "target", "source", "uri")):
+            value = value.strip()
+            if value.startswith("file://"):
+                from urllib.parse import unquote
+                value = unquote(re.sub(r"\Afile://(?:localhost(?=/))?", "", value))
+            yield value
 
 
-def refusal(payload):
-    """REASON when this tool call must not run, else None."""
+def refusal(payload, keys, installed):
+    """The reason this tool call must not run, else None. keys and installed: key_files().
+    May raise: the caller then refuses with UNCLEAR when a key is installed."""
+    unclear = UNCLEAR if installed else None
     if not isinstance(payload, dict):
-        return None
+        return unclear
     tool, tool_input = payload.get("tool_name"), payload.get("tool_input")
-    if not isinstance(tool, str) or not isinstance(tool_input, dict) or tool in NAME_ONLY_TOOLS:
+    if tool in NAME_ONLY_TOOLS or tool_input is None:
         return None
+    if not isinstance(tool, str) or not isinstance(tool_input, dict):
+        return unclear
     cwd = payload.get("cwd")
     cwd = cwd if isinstance(cwd, str) and os.path.isabs(cwd) else os.getcwd()
     if tool in SHELL_TOOLS:
         cmd = tool_input.get("command")
-        return REASON if isinstance(cmd, str) and _shell_refused(cmd, cwd) else None
-    paths = list(_paths_in(tool_input))
-    if paths and any(_is_key(p.strip(), [cwd], _key_files()) for p in paths):
-        return REASON
-    return REASON if tool == "Grep" and _grep_refused(tool_input, cwd) else None
+        if cmd is None:
+            return None
+        if not isinstance(cmd, str):
+            return unclear
+        return REASON if _shell_refused(cmd, cwd, keys) else None
+    checks = [(_is_key, path) for path in _paths_in(tool_input)]
+    if tool == "Grep":
+        checks.append((_holds_key, tool_input.get("path") or "."))
+    reason = None
+    for check, path in checks:   # each on its own: one bad entry does not hide the others
+        try:
+            if check(path, [cwd], keys):
+                return REASON
+        except (ValueError, TypeError, AttributeError, OSError):
+            reason = unclear
+    return reason

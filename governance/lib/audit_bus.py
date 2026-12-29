@@ -197,37 +197,40 @@ def read_service_token(token_path: Path) -> str:
     return token
 
 
-def load_writer_key(token_path: Path, db_path: Path,
-                    timeout: float = 1.0) -> Tuple[Optional[str], Optional[str]]:
-    """(token, None) when the token file holds the key pinned in the store, else
-    (None, reason). The reason never contains the key. Never raises."""
+def load_writer_key(token_path: Path, db_path: Path, timeout: float = 1.0
+                    ) -> Tuple[Optional[str], Optional[str], bool]:
+    """(token, None, True) when the token file holds the key pinned in the store, else
+    (None, reason, pinned). ``pinned`` is False only when the store certainly has no pin.
+    The reason never contains the key. Never raises."""
     setup = "run governance-audit init-token"
+    pinned = True
+    try:
+        pin = None
+        if db_path.exists():
+            # mode=rw: a store that disappears here is not created again, empty.
+            conn = sqlite3.connect(db_path.absolute().as_uri() + "?mode=rw", uri=True,
+                                   timeout=timeout)
+            try:
+                pin = audit_chain.writer_key_pin(conn)
+            finally:
+                conn.close()
+        pinned = pin is not None
+    except Exception as exc:  # noqa: BLE001 - whatever the store holds, the caller decides
+        return None, "the key pinned in the store cannot be read (%s)" % type(exc).__name__, True
     try:
         token = read_service_token(token_path)
     except FileNotFoundError:
-        return None, "there is no %s; %s" % (TOKEN_FILE, setup)
+        return None, "there is no %s; %s" % (TOKEN_FILE, setup), pinned
     except ValueError as exc:
-        return None, "%s cannot be used: %s" % (TOKEN_FILE, exc)
-    except OSError as exc:
-        return None, "%s cannot be read (%s)" % (TOKEN_FILE, type(exc).__name__)
-    if not db_path.exists():
-        return None, "the store does not exist yet, so no key is pinned; %s" % setup
-    try:
-        # mode=rw: a store that disappears here is not created again, empty.
-        conn = sqlite3.connect(db_path.absolute().as_uri() + "?mode=rw", uri=True,
-                               timeout=timeout)
-        try:
-            pin = audit_chain.writer_key_pin(conn)
-        finally:
-            conn.close()
-    except sqlite3.Error as exc:
-        return None, "the key pinned in the store cannot be read (%s)" % type(exc).__name__
+        return None, "%s cannot be used: %s" % (TOKEN_FILE, exc), pinned
+    except Exception as exc:  # noqa: BLE001
+        return None, "%s cannot be read (%s)" % (TOKEN_FILE, type(exc).__name__), pinned
     if pin is None:
-        return None, "no key is pinned in the store; %s" % setup
+        return None, "no key is pinned in the store; %s" % setup, False
     if not hmac.compare_digest(audit_chain.writer_key_sha256(token).encode(),
-                               str(pin).encode("utf-8", "replace")):
-        return None, "%s does not hold the key pinned in the store" % TOKEN_FILE
-    return token, None
+                               pin.encode("utf-8", "replace")):
+        return None, "%s does not hold the key pinned in the store" % TOKEN_FILE, True
+    return token, None, True
 
 
 # ---------------------------------------------------------------------------
@@ -839,7 +842,8 @@ class AuditBus:
                  service_token: Optional[str] = None,
                  enforce_token: Optional[bool] = None,
                  max_wait_s: Optional[float] = None,
-                 own_writer: bool = False):
+                 own_writer: bool = False,
+                 background_gated: bool = True):
         """Initialize the audit bus.
 
         REQ-RCA-007: audit writes are gated on `service_token`. When token
@@ -855,6 +859,10 @@ class AuditBus:
 
         `own_writer` is for a process that read the token itself (singletons.get_audit_bus):
         a write that names no token uses this instance's.
+
+        `background_gated=False`: emit_nowait() and the buffer replay skip the gate, as they
+        did before keys were pinned. get_audit_bus passes it while the store has no pin, so
+        an upgrade loses no record that was written before.
         """
         self.db_path = db_path
         self._wait_deadline = (None if max_wait_s is None
@@ -863,6 +871,7 @@ class AuditBus:
         self.buffer_path = buffer_path
         self._service_token = service_token
         self._own_writer = own_writer
+        self._background_gated = background_gated
         self._enforce_token = (
             enforce_token if enforce_token is not None else _is_token_required()
         )
@@ -1097,8 +1106,10 @@ class AuditBus:
                     **kwargs) -> None:
         """Daemon thread emit. For exempt/low-risk tool invocations. Never raises: a
         record that the write gate refuses is reported."""
+        token = kwargs.pop("service_token", None)
         try:
-            self._check_service_token(kwargs.pop("service_token", None))
+            if self._background_gated:
+                self._check_service_token(token)
         except AuditAccessDenied as exc:
             report_unrecorded("%s for %s" % (getattr(event_type, "value", event_type),
                                              kwargs.get("tool_name") or "-"),
@@ -1331,7 +1342,7 @@ class AuditBus:
     def _replay_buffer_if_needed(self) -> None:
         if not self.buffer_path.exists():
             return
-        if self._enforce_token and not self._service_token:
+        if self._enforce_token and self._background_gated and not self._service_token:
             return  # a replay writes records too: it waits for a process with the key
         if self.chain_error:
             # The chain refuses every write until it is repaired: replaying would only

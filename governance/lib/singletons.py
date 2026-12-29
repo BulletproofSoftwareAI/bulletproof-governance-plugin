@@ -42,10 +42,10 @@ def get_audit_bus(max_wait_s: Optional[float] = None) -> AuditBus:
     """The shipped callers' bus. max_wait_s (see AuditBus) counts on the first call."""
     global _audit_bus, _audit_key_problem
     if _audit_bus is None:
-        key = None
+        key, pinned = None, True
         if _is_token_required():
             start = time.monotonic()
-            key, _audit_key_problem = load_writer_key(
+            key, _audit_key_problem, pinned = load_writer_key(
                 paths.ensure_data_dir() / TOKEN_FILE, paths.audit_db_path(),
                 timeout=1.0 if max_wait_s is None else min(1.0, max_wait_s / 2))
             if max_wait_s is not None:
@@ -53,14 +53,15 @@ def get_audit_bus(max_wait_s: Optional[float] = None) -> AuditBus:
             if _audit_key_problem:
                 # Said once per process, before anything is decided.
                 report_unrecorded("GOVERNANCE_AUDIT_REQUIRE_TOKEN is on",
-                                  "%s. The bus refuses this process's records; decisions "
-                                  "still apply" % _audit_key_problem)
+                                  "%s. The bus refuses this process's %s; decisions still "
+                                  "apply" % (_audit_key_problem, "records" if pinned else
+                                             "records, except those of low-risk calls"))
         # Per-user data dir, outside the versioned plugin directory (governance/lib/paths.py).
         _audit_bus = AuditBus(
             db_path=paths.audit_db_path(),
             buffer_path=paths.audit_buffer_path(),
             max_wait_s=max_wait_s,
-            service_token=key, own_writer=key is not None)
+            service_token=key, own_writer=key is not None, background_gated=pinned)
     return _audit_bus
 
 
