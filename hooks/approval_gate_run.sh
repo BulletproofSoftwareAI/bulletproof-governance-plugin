@@ -53,8 +53,9 @@ _deny_if_outbound() {
     exit 0
 }
 
-if [ -z "$HOOK" ] || [ ! -f "$HOOK" ]; then
-    _deny_if_outbound "The approval hook script is missing."
+# Python also ends with 2 when it cannot open the script, so that is checked here.
+if [ -z "$HOOK" ] || [ ! -f "$HOOK" ] || [ ! -r "$HOOK" ]; then
+    _deny_if_outbound "The approval hook script is missing or cannot be read."
 fi
 
 PY=""

@@ -271,7 +271,8 @@ def main():
             return
 
         # The core could not be loaded or did not decide: governance's own engine does, as
-        # before (audit steps the core had already handed over stay written).
+        # before (audit steps the core had already handed over stay written, so such a call can
+        # have two records).
         decision = engine.evaluate(
             manifest, tool_name, tool_input, load_conductor_tier())
         # Said only now: input that breaks both (a manifest with a wrong type) ends as before.

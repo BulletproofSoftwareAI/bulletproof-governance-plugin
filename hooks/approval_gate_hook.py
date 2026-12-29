@@ -462,9 +462,9 @@ def _gated() -> bool:
 def _load_core():
     """The vendored core's hook module with this plugin's approval gate registered on it,
     or None when main() is to decide (see the module docstring)."""
-    if _shared_copy_installed():
-        return None
     try:
+        if _shared_copy_installed():
+            return None
         import importlib.util  # noqa: PLC0415
         path = Path(__file__).resolve().parent.parent / "guards" / "plugin_guard.py"
         spec = importlib.util.spec_from_file_location("_governance_plugin_guard", str(path))
@@ -479,6 +479,16 @@ def _load_core():
             every deny, and the answer for an outbound send (the core's shared ALLOW is the
             answer for everything else, which main() does not record either)."""
 
+            # Looked for when the core asks for it, inside its time limit: a home directory
+            # that does not answer must not hold the hook.
+            @property
+            def approver(self):
+                return _GovernanceChannel() if _channel_configured() else None
+
+            @approver.setter
+            def approver(self, value):
+                pass
+
             def evaluate(self, event, ctx):
                 answer = gate.ApprovalGate.evaluate(self, event, ctx)
                 if answer is not verdict.ALLOW:
@@ -492,8 +502,7 @@ def _load_core():
                     _record_verdict("deny", answer.reason or "", _gated())
                 return answer
 
-        policies.register("approval_gate", _AuditedApprovalGate(
-            approver=_GovernanceChannel() if _channel_configured() else None))
+        policies.register("approval_gate", _AuditedApprovalGate())
         return hook
     except BaseException as exc:  # noqa: BLE001 - a missing, broken or foreign core
         try:

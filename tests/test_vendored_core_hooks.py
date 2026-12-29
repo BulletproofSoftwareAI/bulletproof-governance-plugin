@@ -194,6 +194,50 @@ def test_any_other_exit_status_is_still_a_crash(tmp_path):
     assert (code, _outcome(code, out)) == (0, "deny")
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads every file")
+def test_a_hook_that_cannot_be_read_is_not_a_decision(tmp_path):
+    """Python ends with 2 there, the status of a block."""
+    hook = tmp_path / "hook.py"
+    hook.write_text("print('never run')\n")
+    hook.chmod(0)
+    code, out, _err = _gate_run(hook, tmp_path, "Write")
+    assert (code, _outcome(code, out)) == (0, "pass")
+    code, out, _err = _gate_run(hook, tmp_path, "Artifact")
+    assert (code, _outcome(code, out)) == (0, "deny")
+
+
+PROBE = """
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("gate_hook", sys.argv[1])
+hook = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(hook)
+asked = []
+if sys.argv[2] == "home":
+    def no_home():
+        raise RuntimeError("no home directory")
+    hook._shared_copy_installed = no_home
+    print(hook._load_core())
+else:
+    hook._channel_configured = lambda: asked.append(1) or sys.argv[2] == "yes"
+    assert hook._load_core() is not None
+    before = len(asked)
+    from bulletproof_core import policies
+    print(before, type(policies.get_policy("approval_gate").approver).__name__, len(asked))
+"""
+
+
+@pytest.mark.parametrize("python", INTERPRETERS)
+@pytest.mark.parametrize("case,expected", [("yes", "0 _GovernanceChannel 1"),
+                                           ("no", "0 NoneType 1"), ("home", "None")])
+def test_the_approval_channel_is_looked_for_only_when_asked(tmp_path, python, case, expected):
+    """Loading the core does not look for it: that happens inside the core's time limit. A
+    home directory that cannot be named leaves the decision to the hook's own code."""
+    code, out, err = _run(None, [python, "-I", "-c", PROBE,
+                                 str(ROOT / "hooks" / "approval_gate_hook.py"), case], b"", tmp_path)
+    assert (code, out.strip()) == (0, expected), err
+    assert ("could not be loaded" in err) is (case == "home"), err
+
+
 # ------------------------------------ the launcher's record of what a child curates --
 class _Curation:
     """Stands in for the core policy: it says what is worth a line in the review log."""

@@ -65,12 +65,14 @@ refuses a call because of the audit key, the guard's own file says whether it de
 On the guards' recorded decisions (the core's golden corpus; for `session_collision_guard`
 recorded again from the present guard) the output is the guard's, byte for byte, apart from
 two listed self-kill cases (malformed payloads: the guard exited 1, the core exits 0; both
-print nothing). Outside it the policies are stricter in places, and no place is known where
-they are looser: each policy's module
-docstring under `_vendor/bulletproof_core/policies/` says where (for example, the
+print nothing). Outside it the answers can differ. The policies are stricter in places: each
+policy's module docstring under `_vendor/bulletproof_core/policies/` says where (for example, the
 credential policy also scans the text-editor tool's `file_text` and `new_str`, and the
 self-kill policy matches a `pkill` pattern by its literal text without running the regex,
-erring toward denying). The guard files stay as they are, apart
+erring toward denying). The install gate and the approval gate block a call when they cannot
+write their answer on stdout. The session-collision guard differs in two known cases: it does
+not write its logs through a symlink, so a writer seen only there is missed, and it reads a
+session id that is a number as text (Claude Code sends text). The guard files stay as they are, apart
 from the wording of one refusal in `credential_write_guard.py`, so manual registrations need no change; the hardened
 installer's pin for that file is updated. Update the
 vendored copy with `python3 scripts/update_vendored_core.py --core <bulletproof-core checkout>`,
