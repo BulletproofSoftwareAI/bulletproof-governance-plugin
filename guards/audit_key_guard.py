@@ -14,7 +14,8 @@ REFUSED
   * Every other tool: a path argument that is the key, and a Grep over a directory the key
     is in, whatever its output mode and file filter: a count or a file name answers a
     question about the content too. An MCP server may resolve a relative path against a
-    folder of its own, so there a relative path that ends in the key's name is refused.
+    folder of its own, so there a relative path is refused when its last part is the
+    key's name or a pattern that takes it in.
   * With a key there, a call that cannot be judged: a path or command with a NUL byte or
     text that cannot be encoded, arguments of the wrong type, more than MAX_DIRS
     directories or MAX_TEXT characters to follow, or no answer in time (plugin_guard.py).
@@ -48,6 +49,7 @@ MAX_TEXT = 100_000    # characters of a word after its variables are filled in
 
 _MARKS = re.compile(r"[;|&<>`\n]|\$\(")
 _GLOB = re.compile(r"[*?\[]")
+_BRACES = re.compile(r"\{[^{}]*,[^{}]*\}")
 _ASSIGN = re.compile(r"([A-Za-z_]\w*)=(.*)\Z", re.S)
 _VAR = re.compile(r"\$(?:\{(\w+)\}|(\w+))")
 _INIT = re.compile(r"audit(?:_cli(?:\.py)?)?\s+(?:-\S+\s+){0,4}init-token\b")
@@ -114,7 +116,7 @@ def _places(text, cwds):
 
 def _is_key(text, cwds, keys):
     """True when the path text is the key: its place, a glob that takes it in, or a link."""
-    text = re.sub(r"\{[^{}]*,[^{}]*\}", "*", text)
+    text = _BRACES.sub("*", text)
     for full in _places(text, cwds):
         for key in keys:
             if _GLOB.search(full):
@@ -331,8 +333,9 @@ def refusal(payload, keys, installed):
     for check, path in checks:   # each on its own: one bad entry does not hide the others
         try:
             if check(path, [cwd], keys) or (
-                    tool.startswith("mcp__") and os.path.basename(path).lower() == NAME
-                    and not os.path.isabs(os.path.expanduser(path))):
+                    tool.startswith("mcp__") and not os.path.isabs(os.path.expanduser(path))
+                    and _glob_parts([os.path.basename(os.path.normpath(
+                        _BRACES.sub("*", path))).lower()], [NAME])):
                 return REASON
         except (ValueError, TypeError, AttributeError, OSError):
             reason = unclear

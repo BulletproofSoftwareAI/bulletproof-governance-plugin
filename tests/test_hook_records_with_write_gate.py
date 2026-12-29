@@ -731,6 +731,17 @@ def test_the_parent_of_a_link_is_the_parent_of_its_target(tmp_path, tool, arg, e
     assert not said("../work")
 
 
+@pytest.mark.parametrize("path,refused", [
+    ("data/audit.token/", True), ("data/audit.token/.", True), ("data/audit.*", True),
+    ("data/audit.md", False)])
+def test_the_last_part_of_a_relative_path_of_an_mcp_tool(tmp_path, path, refused):
+    _key_file(tmp_path)
+    (tmp_path / "other").mkdir()
+    said = _guard(tmp_path, {"tool_name": "mcp__files__read_file", "tool_input": {"path": path},
+                             "cwd": str(tmp_path / "other")})[0]
+    assert ("audit key" in (said or "")) == refused, said
+
+
 def test_a_relative_path_of_an_mcp_tool(tmp_path):
     """The server may resolve it against a folder of its own."""
     _key_file(tmp_path)

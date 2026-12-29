@@ -339,8 +339,8 @@ administrator's root-owned file (1.) in hardened mode is the real answer.
 **The session may not read the audit key.** On the same hook, before any switch or override
 is read, `audit_key_guard.py` refuses a tool call that would read, copy or change
 `<data dir>/audit.token`, the key of the audit write gate: any tool whose path argument is
-that file (also through a link; for an MCP tool, also a relative path that ends in its
-name), a `Bash` or `Monitor` command that names it or reaches it
+that file (also through a link; for an MCP tool, also a relative path whose last
+part is its name or a pattern that takes it in, such as `data/*`), a `Bash` or `Monitor` command that names it or reaches it
 with a glob, a variable or a `cd` in the same command, one that reads or copies a whole
 directory the key is in (`grep -r`, `cp -R`, `tar`, `find -exec`), a `Grep` over such a
 directory in every output mode and with any file filter, and `governance-audit init-token`.
