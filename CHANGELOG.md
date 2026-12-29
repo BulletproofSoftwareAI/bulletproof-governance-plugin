@@ -18,15 +18,14 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
 ### Fixed
 - **With `GOVERNANCE_AUDIT_REQUIRE_TOKEN` on, the shipped hooks' audit records are written.**
-  The records of decisions and steps were refused, because no hook held the key; only the
-  background records of low-risk calls were written, without a check. After `init-token` each
+  The records of decisions and steps were refused, because no hook held the key. After `init-token` each
   hook reads the key from its file and compares it with the pin. Without the right key the records are still
   refused, with the reason, and the decisions still apply. If you already use the setting, run
   `init-token` once, and restart services that hold an older key. With the setting off
   records are written as before.
 - **Once a key is pinned, the write gate also covers the two paths that skipped it:** the
-  background records of low-risk tool calls, and the replay of `audit-buffer.json`. Until
-  then both work as before, so an upgrade with the setting on loses no record.
+  background records of low-risk tool calls, and the replay of `audit-buffer.json`. While
+  the store shows that no key is pinned, both work as before.
 - The documentation says what the gate does not protect against: another process of the same
   OS user (docs/ADMINISTRATOR.md, "Audit bus").
 - **The suppression guard notices a selected rule that moves to another tool's list.** In a
