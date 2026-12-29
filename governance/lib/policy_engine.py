@@ -15,7 +15,7 @@ from typing import Optional
 
 from governance.lib import yamlcompat as yaml  # PyYAML when present, else the stdlib subset parser
 
-from governance.lib.audit_bus import AuditBus, EventType
+from governance.lib.audit_bus import AuditBus, EventType, record_decision
 
 
 def _emit_human_gate(audit_bus: AuditBus, manifest: dict, tool_name: str,
@@ -43,7 +43,7 @@ def _emit_human_gate(audit_bus: AuditBus, manifest: dict, tool_name: str,
     }
     if extra_detail:
         detail.update(extra_detail)
-    audit_bus.emit(EventType.HUMAN_GATE, manifest,
+    record_decision(audit_bus, EventType.HUMAN_GATE, manifest,
                    tool_name=tool_name, outcome="escalate",
                    detail=detail)
     track_pending_gate(gate_id, tool_name, gate_kind, started_iso)
@@ -109,7 +109,7 @@ class PolicyEngine:
 
         # 1. Tool in permitted_tools?
         if not self._tool_permitted(manifest, tool_name):
-            self.audit_bus.emit(EventType.POLICY_DENY, manifest,
+            record_decision(self.audit_bus, EventType.POLICY_DENY, manifest,
                                tool_name=tool_name, outcome="deny",
                                detail={"deny_reason": "tool_not_permitted"})
             return PolicyDecision("deny", "Tool not in agent's permitted_tools",
@@ -120,10 +120,10 @@ class PolicyEngine:
         # not a designed-in approval point. Also emits AGENT_ESCALATE so
         # the outcome-collector counts it toward Escalation Rate.
         if manifest.get("max_autonomy_depth", 0) <= 0:
-            self.audit_bus.emit(EventType.CIRCUIT_BREAK, manifest,
+            record_decision(self.audit_bus, EventType.CIRCUIT_BREAK, manifest,
                                tool_name=tool_name, outcome="escalate")
-            self.audit_bus.emit(
-                EventType.AGENT_ESCALATE, manifest,
+            record_decision(
+                self.audit_bus, EventType.AGENT_ESCALATE, manifest,
                 tool_name=tool_name, outcome="escalate",
                 detail={
                     "escalation_kind": "boundary",
@@ -164,7 +164,7 @@ class PolicyEngine:
 
         # Synchronous audit for elevated or STANDARD+
         if tier == "elevated" or effective_tier in ("STANDARD", "MAJOR"):
-            self.audit_bus.emit(EventType.POLICY_CHECK, manifest,
+            record_decision(self.audit_bus, EventType.POLICY_CHECK, manifest,
                                tool_name=tool_name, outcome="allow",
                                detail={"conductor_tier": effective_tier})
         else:

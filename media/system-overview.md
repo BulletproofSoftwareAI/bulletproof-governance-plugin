@@ -67,7 +67,7 @@ State lives outside the plugin code directory to ensure survival across updates.
 | `active-manifests.json` | Session-scoped active manifest registry (3600-second TTL, file-locked). |
 | `session-state.json` | Current session ID, conductor manifest hash, and pending human gate state. |
 | `manifests/` | Per-agent static YAML manifests (seeded with `unknown.yaml`). |
-| `audit.token` | 64-character hex audit service token for write-gate validation. |
+| `audit.token` | 64-character hex key of the audit write gate, created by `governance-audit init-token`. |
 | `logs/` | Hook logs (`hook-wrapper.log`, `policy-errors.log`, `security-errors.log`). |
 
 ---

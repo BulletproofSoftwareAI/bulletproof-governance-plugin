@@ -16,7 +16,7 @@ from typing import Optional
 
 import httpx
 
-from governance.lib.audit_bus import AuditBus, EventType
+from governance.lib.audit_bus import AuditBus, EventType, record_decision
 from governance.lib.security.security_config import SecurityConfig, redact_url, url_credential_refusal
 
 logger = logging.getLogger("governance.security.guardian_agent")
@@ -144,8 +144,8 @@ class GuardianAgent:
                 logger.critical(
                     "Mass action rate limit exceeded — entering GLOBAL_LOCKDOWN. "
                     "Human approval required to lift.")
-                self.audit_bus.emit(
-                    EventType.SECURITY_GUARDIAN_ACTION,
+                record_decision(
+                    self.audit_bus, EventType.SECURITY_GUARDIAN_ACTION,
                     manifest={"agent_id": GUARDIAN_AGENT_ID,
                               "audit_session_id": session_id or "system"},
                     outcome="deny",
@@ -439,8 +439,8 @@ class GuardianAgent:
         })
 
         # Emit to audit bus
-        self.audit_bus.emit(
-            EventType.SECURITY_GUARDIAN_ACTION,
+        record_decision(
+            self.audit_bus, EventType.SECURITY_GUARDIAN_ACTION,
             manifest={"agent_id": GUARDIAN_AGENT_ID,
                       "audit_session_id": session_id or "system"},
             outcome="info" if action == "LOG_ONLY" else "warn",

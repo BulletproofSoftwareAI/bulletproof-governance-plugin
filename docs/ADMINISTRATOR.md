@@ -17,7 +17,7 @@ so updates keep them. Where that is and how state from older versions is migrate
 | `active-manifests.json` (+ `.lock`) | Session-scoped manifest registry (TTL 3600 s), file-locked. |
 | `session-state.json` | Last `audit_session_id` written by `session_start.py`, conductor manifest hash, and any pending human gate. Hooks take the session from their input's `session_id` and read this id only when the input has none. Not copied by the legacy migration. |
 | `manifests/` | Per-agent static manifests; `unknown.yaml` is seeded from the template. Supply your own for your agents. |
-| `audit.token` | 64-hex audit service token (`0600`), generated on first init. |
+| `audit.token` | The audit write gate's key, 64 hex characters (`0600`). Created by `governance-audit init-token`; not there until you run it. |
 | `logs/` | Hook logs. |
 
 The configuration files described below ship in the plugin's `state/` as read-only
@@ -29,9 +29,60 @@ templates and are copied into the data directory on first run; edit the copies.
   module. Combined with `0600` file mode this satisfies "inaccessible to NHI
   agents" for the write path.
 - **Service-token write gate.** Set `GOVERNANCE_AUDIT_REQUIRE_TOKEN=1` (or
-  `true`/`yes`/`on`) to enforce that only callers holding the token in
-  `<data dir>/audit.token` may write. When unset, enforcement is *advisory* (writes
-  proceed, bypass attempts are logged) for backwards compatibility.
+  `true`/`yes`/`on`) to refuse audit records from a process that does not hold the key.
+  When unset, enforcement is *advisory* (writes proceed, bypass attempts are logged) and
+  the hooks do not read the key.
+  - **Set-up.** In your own terminal, with the same `GOVERNANCE_DATA_DIR` and
+    `GOVERNANCE_AUDIT_DB` the hooks get, run `scripts/governance-audit init-token`. It
+    makes a new key in `<data dir>/audit.token` (mode `0600`) and pins its SHA-256 in the
+    audit store. It never prints the key. It names the file and the store it used:
+    check that they are the hooks' own (an installed plugin's data directory is
+    `CLAUDE_PLUGIN_DATA`, see CONFIGURATION.md). Then turn the setting on. A key file that
+    was there but never pinned is replaced: restart a service that holds the old key. Once a
+    key is pinned, only `--replace` makes a new one.
+  - **Until a key is pinned** the setting refuses what it always refused, the records of
+    decisions and steps. The background records of low-risk calls and the replay of
+    `audit-buffer.json` still go through without a key, as in earlier versions, so an upgrade
+    loses none of them. From the first `init-token` on they need the key too.
+  - **What happens then.** Every shipped hook reads the key from that file and compares it
+    with the pin. The key is never put in the environment. When the file is missing, is a
+    symlink, is not yours, is open to group or others, or does not hold the pinned key, or
+    the pin cannot be read, the hook's records are refused and the reason is given; the
+    decisions still apply. Each hook process that opens the store says so on stderr and in
+    `<data dir>/logs/pre-tool-check-failopen.log` (the approval gate names its own on stderr
+    only); `session_start.py`, where you have registered it, shows a warning. Allowed
+    delegations are not recorded then either, so `max_delegation_count` is never reached;
+    only a limit of 0 still refuses. Events in `audit-buffer.json` wait for a process that
+    holds the key. A record refused because the pin cannot be read is lost, not kept in
+    `audit-buffer.json`; this can happen while the store or its folder is read-only.
+  - **A lost or exposed key.** `init-token --replace` makes and pins a new one; the old one
+    stops working. Restart services that were already running. A set-up that fails or is
+    killed at its very end can leave a file that does not match the pin: the hooks then say
+    so, and `--replace` repairs it.
+  - **The session is kept away from the key** by a check in `hooks/guard_run.sh`
+    ([CONFIGURATION.md](CONFIGURATION.md#guards-armed-on-install), "The session may not read
+    the audit key").
+  - **What it does not protect against.** The setting stops records from a process that
+    comes without the key. It is not a boundary between processes of the same OS user:
+    such a process can read the key file, write to the SQLite file directly, add lines to
+    `audit-buffer.json` that a hook replays later, or start without the setting. A hook that
+    is already running when the key is replaced can still write its record. The guard
+    reads the text of a tool call, so a script file or a name built at run time gets past
+    it. It covers the key file, not the store or the folder around it: a tool call can still
+    change or replace the store, or copy or unpack something over the folder. A key put there
+    does not match the pin, so records are refused and the hooks say so; an emptied store has
+    no pin. Once a key exists, the guard refuses a command that names any file called
+    `audit.token`, also with the setting off. `governance-audit verify` finds changed or removed rows, not a false row that was
+    appended in the regular way. The hooks run as you, so no setting of this plugin closes
+    that.
+- **A decision does not depend on its record.** When the store is locked, full or cannot
+  be opened, a refusal or human gate is still returned. Its record waits in
+  `audit-buffer.json` for a later replay, and stderr says so. A record that the buffer
+  cannot take either is lost; it is named on stderr and in the log above. The approval gate
+  gives its record two seconds; one that this limit loses is named on stderr only.
+- **The delegation limit needs a readable store.** Allowed delegations are counted from the
+  store and the buffer. When the store exists but cannot be read, the delegation is refused
+  with a request to try again; a store that does not exist yet counts as zero.
 - **Read access** does not require the token (auditors/dashboards must be able to
   query) but is intended to be further restricted at the OS level by running the
   plugin under a dedicated `gov-audit` user.

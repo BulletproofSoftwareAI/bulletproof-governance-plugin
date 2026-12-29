@@ -40,14 +40,22 @@ DELEGATION_TOOLS = ("Task", "Agent")
 
 # Seconds the decision/refusal record may take before the verdict is printed anyway.
 AUDIT_BUDGET_S = 2.0
+# Seconds this process may wait for a locked audit store, over all its writes. Above this
+# hook's own timeout (10 s) Claude Code would drop the answer, and with it a refusal.
+AUDIT_WAIT_S = 4.0
+
+
+def _unrecorded(action: str, why: str) -> None:
+    from governance.lib.audit_bus import report_unrecorded
+    report_unrecorded("pre_tool_check verdict (%s)" % action, why)
 
 
 def _finish(output: dict, manifest, tool_name: str, action: str, reason: str = "") -> None:
     """Print the hook's answer, after recording it on the audit chain as a decision (the
     call goes through) or a refusal (it is blocked), keyed by the call's tool_use_id.
     Recording never changes the answer and this record is bounded by AUDIT_BUDGET_S; a
-    failure is reported loudly. (The policy engine's own policy_check write, earlier in the
-    hook, still waits on SQLite's busy timeout as it did before this record existed.)"""
+    failure is reported loudly. (The policy engine's own writes, earlier in the hook, wait
+    for a locked store for AUDIT_WAIT_S in all.)"""
     if manifest is not None:
         import threading
 
@@ -62,15 +70,14 @@ def _finish(output: dict, manifest, tool_name: str, action: str, reason: str = "
                          detail={"hook": "pre_tool_check", "action": action,
                                  "reason": reason[:1024]})
             except Exception as exc:  # noqa: BLE001 - recording must not change the decision
-                print("governance: pre_tool_check verdict not audited (%s: %s)"
-                      % (type(exc).__name__, exc), file=sys.stderr)
+                _unrecorded(action, "%s: %s" % (type(exc).__name__, exc))
 
         worker = threading.Thread(target=record, daemon=True, name="pre-tool-audit")
         worker.start()
         worker.join(AUDIT_BUDGET_S)
         if worker.is_alive():
-            print("governance: pre_tool_check verdict not audited within %.0fs (audit store "
-                  "busy); answering anyway" % AUDIT_BUDGET_S, file=sys.stderr)
+            _unrecorded(action, "not audited within %.0fs, audit store busy; answering anyway"
+                        % AUDIT_BUDGET_S)
     print(json.dumps(output))
 
 
@@ -149,7 +156,7 @@ def main():
         tool_name = input_data.get("tool_name", "")
         tool_input = input_data.get("tool_input", {})
 
-        from governance.lib.audit_bus import EventType
+        from governance.lib.audit_bus import EventType, record_decision
         from governance.lib.manifest import (
             DEFAULT_RESTRICTIVE_MANIFEST,
             resolve_manifest,
@@ -164,6 +171,7 @@ def main():
             session_id_for,
         )
         from governance.lib.trust_broker import _extract_target_agent
+        get_audit_bus(max_wait_s=AUDIT_WAIT_S)
 
         from governance.lib.paths import hook_agent_id
         raw_agent_id = hook_agent_id()
@@ -205,9 +213,8 @@ def main():
             target_agent_id = _extract_target_agent(tool_input)
             if target_agent_id is None:
                 # Unresolvable target — deny
-                audit_bus = get_audit_bus()
-                audit_bus.emit(
-                    EventType.TRUST_DENY, manifest,
+                record_decision(
+                    get_audit_bus(), EventType.TRUST_DENY, manifest,
                     tool_name=tool_name, outcome="deny",
                     detail={
                         "deny_reason": "unresolvable_target",

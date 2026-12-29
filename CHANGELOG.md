@@ -7,6 +7,39 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 ## Unreleased
 
 ### Added
+- **`governance-audit init-token`** makes the audit write gate's key
+  (`<data dir>/audit.token`, mode `0600`) and pins its SHA-256 in the audit store. A key file
+  that was never pinned is replaced. `--replace` replaces a pinned key. It never prints the
+  key.
+- **The session is kept away from that key.** A check on the destructive-action guard's hook,
+  with no switch of its own, refuses tool calls that would read, search, copy or change it,
+  and `init-token` itself, once the setting is on or there is a key. It reads the text of
+  the call and is not a sandbox (docs/CONFIGURATION.md, "The session may not read the audit key").
+
+### Fixed
+- **With `GOVERNANCE_AUDIT_REQUIRE_TOKEN` on, the shipped hooks' audit records are written.**
+  The records of decisions and steps were refused, because no hook held the key; only the
+  background records of low-risk calls were written, without a check. After `init-token` each
+  hook reads the key from its file and compares it with the pin. Without the right key the records are still
+  refused, with the reason, and the decisions still apply. If you already use the setting, run
+  `init-token` once, and restart services that hold an older key. With the setting off
+  records are written as before.
+- **Once a key is pinned, the write gate also covers the two paths that skipped it:** the
+  background records of low-risk tool calls, and the replay of `audit-buffer.json`. Until
+  then both work as before, so an upgrade with the setting on loses no record.
+- The documentation says what the gate does not protect against: another process of the same
+  OS user (docs/ADMINISTRATOR.md, "Audit bus").
+- **The suppression guard notices a selected rule that moves to another tool's list.** In a
+  `select` or `extend-select` list written over several lines, an entry taken out of one
+  tool's list and added to the list of another tool in the same change was read as a mere
+  move and passed. It is now refused like the same change in one-line lists. This also holds
+  when a comment follows the table header (`[tool.other]# settings`), when a comment in the
+  list names the rule (`; F401`), and when a comma stands at the start of a line. Whatever
+  the guard refused before, it still refuses: the new reading only adds refusals.
+
+## 0.6.2 — 2026-12-26
+
+### Added
 - **CI installs the Python 3.9 hook-venv set.** The `py39` job now installs
   `scripts/governance-venv-requirements.txt` into a fresh 3.9 venv with the same
   `pip install --require-hashes` command `scripts/build-governance-venv.sh` uses, then runs
@@ -16,6 +49,35 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
   `requires_python` mismatches, not macOS- or LibreSSL-specific breakage.
 
 ### Fixed
+- **A refusal or human gate no longer depends on its audit record.** The decision is returned
+  also when the record cannot be written: write gate on, store locked, full or not possible to
+  open. A busy or unusable store sends the record to `audit-buffer.json` for a later replay, and
+  stderr says so. A record that is refused by the write gate, or that the buffer cannot take
+  either, is named on stderr and in `logs/pre-tool-check-failopen.log`. When only the store is
+  locked, the approval gate's record now reaches the buffer; a record that the gate's own time
+  limit loses, or that the write gate refuses, is named on stderr only.
+  `pre_tool_check` waits at most 4 seconds for a busy store. Other errors before a decision
+  exists keep the documented fail-open behaviour.
+- **A delegation is refused when the delegations so far cannot be counted.** A store that exists
+  but could not be read counted as zero, so the limit did not apply. The refusal says so and asks
+  to try again. Delegations that still wait in the buffer count too. A new installation without
+  a store starts at zero as before.
+- **The report of a missing record is one short line.** Control characters are removed, each part
+  is cut to 300 characters, text that matches the built-in restricted patterns is redacted, a
+  part that holds a Unicode format character (zero width, direction) is withheld, and each
+  report makes the log readable by its owner only.
+- **`GOVERNANCE_AUDIT_REQUIRE_TOKEN` now says what it does to the shipped hooks.** They do not
+  hold the service token yet, so with the setting on their audit records are refused. Each hook
+  process that opens the audit store says so on stderr and in
+  `logs/pre-tool-check-failopen.log`; `session_start.py` shows it as a warning where you have
+  registered that hook (it is not registered by default). The documentation says so now.
+- **`GOVERNANCE_AUDIT_CONTENT=hash` covers refusal reasons and error messages in the step
+  recorder.** `hooks/audit_step.py` still stored their text in the row's detail; now only its
+  length and hash are. The setting applies to that hook only.
+- **The suppression guard sees a `- ` put before a check in a Makefile.** It was read as a YAML
+  list dash; in a Makefile it means that a failure is ignored.
+- **The suppression guard tells `[[tool.mypy.overrides]]` blocks apart by their modules.** A
+  strictness setting moved from one block to another counted as unchanged.
 - **The Python 3.9 hook venv could not be built.** Dependabot bumps had pinned three packages
   in `scripts/governance-venv-requirements.txt` that need Python 3.10+: grpcio 1.86.0,
   portalocker 4.4.2 and hpack 4.2.0, so `pip install --require-hashes` stopped on

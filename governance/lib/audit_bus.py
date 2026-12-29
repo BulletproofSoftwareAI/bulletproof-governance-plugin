@@ -12,17 +12,20 @@ import json
 import logging
 import os
 import queue
+import re
 import secrets
 import shutil
 import sqlite3
 import stat
 import sys
 import threading
+import time
+import unicodedata
 import uuid
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Tuple
 
 from governance.lib import audit_chain
 
@@ -41,9 +44,13 @@ logger = logging.getLogger("governance.audit_bus")
 #      Production deployments should run as a dedicated `gov-audit` user.
 #
 #   2. Service token: callers must possess a 32-byte (64-hex) audit service token to
-#      use the write path. The token is generated on first init and persisted
-#      to `<data dir>/audit.token` (0600). The singleton getter loads it; ad-hoc
-#      AuditBus() instantiations from agent code that lack the token fail.
+#      use the write path. The operator creates it with `governance-audit init-token`:
+#      the token goes to `<data dir>/audit.token` (0600) and its SHA-256 is pinned in the
+#      store. With the gate on, the shipped hooks and services read the file
+#      (load_writer_key) and compare it with the pin. Without the right token their
+#      records are refused and reported (report_unrecorded); their decisions stand.
+#      This does not stop a process of the same OS user that reads the file, writes the
+#      database directly or runs without the setting.
 #
 #   3. Tamper evidence: every row is appended through the bp-chain v1 hash chain
 #      (governance/lib/audit_chain.py). Each row stores the previous row's hash, the
@@ -163,6 +170,69 @@ def load_or_generate_service_token(token_path: Path) -> str:
             pass
         raise
     return token
+
+
+TOKEN_FILE = "audit.token"
+
+
+def read_service_token(token_path: Path) -> str:
+    """The token in an existing file. Raises OSError or ValueError, without the content,
+    when the file is a symlink, not a regular file, not the caller's own, open to group or
+    others, or does not hold exactly one token. Never creates it."""
+    fd = os.open(str(token_path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError("it is not a regular file")
+        if st.st_uid != os.geteuid():
+            raise ValueError("it belongs to another user")
+        if st.st_mode & 0o077:
+            raise ValueError("group or others have access to it (it must be mode 0600)")
+        raw = os.read(fd, 66)   # one byte more than a key and its newline
+    finally:
+        os.close(fd)
+    token = raw.decode("ascii", "replace")
+    if len(raw) == 65 and token.endswith("\n"):
+        token = token[:-1]
+    if len(token) != 64 or not _TOKEN_REGEX.match(token):
+        raise ValueError("it does not hold 64 lowercase hex characters and nothing else")
+    return token
+
+
+def load_writer_key(token_path: Path, db_path: Path, timeout: float = 1.0
+                    ) -> Tuple[Optional[str], Optional[str], bool]:
+    """(token, None, True) when the token file holds the key pinned in the store, else
+    (None, reason, pinned). ``pinned`` is False only when the store certainly has no pin.
+    The reason never contains the key. Never raises."""
+    setup = "run governance-audit init-token"
+    pinned = True
+    try:
+        pin = None
+        if db_path.exists():
+            # mode=rw: a store that disappears here is not created again, empty.
+            conn = sqlite3.connect(db_path.absolute().as_uri() + "?mode=rw", uri=True,
+                                   timeout=timeout)
+            try:
+                pin = audit_chain.writer_key_pin(conn)
+            finally:
+                conn.close()
+        pinned = pin is not None
+    except Exception as exc:  # noqa: BLE001 - whatever the store holds, the caller decides
+        return None, "the key pinned in the store cannot be read (%s)" % type(exc).__name__, True
+    try:
+        token = read_service_token(token_path)
+    except FileNotFoundError:
+        return None, "there is no %s; %s" % (TOKEN_FILE, setup), pinned
+    except ValueError as exc:
+        return None, "%s cannot be used: %s" % (TOKEN_FILE, exc), pinned
+    except Exception as exc:  # noqa: BLE001
+        return None, "%s cannot be read (%s)" % (TOKEN_FILE, type(exc).__name__), pinned
+    if pin is None:
+        return None, "no key is pinned in the store; %s" % setup, False
+    if not hmac.compare_digest(audit_chain.writer_key_sha256(token).encode(),
+                               pin.encode("utf-8", "replace")):
+        return None, "%s does not hold the key pinned in the store" % TOKEN_FILE, True
+    return token, None, True
 
 
 # ---------------------------------------------------------------------------
@@ -714,12 +784,68 @@ def _migrate_budget() -> float:
     return v if v >= 0 else 2.0
 
 
+UNRECORDED_LOG = "pre-tool-check-failopen.log"
+
+
+def _report_text(value: str) -> str:
+    """Text a model may have chosen, as part of one report line: printable characters only,
+    without what the built-in restricted patterns match, at most 300 characters."""
+    text = str(value)[:4097]
+    if any(unicodedata.category(c) == "Cf" for c in text):
+        return "[text withheld]"  # a format character (zero width, direction) can hide a match
+    text = "".join(c if c.isprintable() else " " for c in text)
+    if len(text) > 4096:  # without the word that the cut splits: its rest would match nothing
+        text = text[:4096].rpartition(" ")[0] + " ..."
+    try:
+        from governance.lib.memory_governor import BUILTIN_RESTRICTED_PATTERNS
+        for pattern in BUILTIN_RESTRICTED_PATTERNS:
+            text = re.sub(pattern, "[REDACTED]", text, flags=re.IGNORECASE)
+    except Exception:  # noqa: BLE001 - no patterns: say nothing rather than guess
+        return "[text withheld]"
+    return text if len(text) <= 300 else text[:300] + "..."
+
+
+def report_unrecorded(what: str, why: str) -> None:
+    """Say on stderr and in <data>/logs/pre-tool-check-failopen.log that an audit record
+    was not written. Never raises."""
+    line = "governance: %s: not recorded (%s)" % (_report_text(what), _report_text(why))
+    try:
+        sys.stderr.write(line + "\n")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from governance.lib import paths
+        log = paths.log_dir() / UNRECORDED_LOG
+        log.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as f:
+            os.fchmod(fd, 0o600)  # also a log that an earlier version created
+            f.write("%s %s\n" % (datetime.now(timezone.utc).isoformat(), line))
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def record_decision(bus, event_type: EventType, manifest: dict, **kwargs) -> None:
+    """Record a decision that has been taken. A record that cannot be written, for any
+    reason, is reported and never raised: the caller still returns its decision."""
+    try:
+        bus.emit(event_type, manifest, **kwargs)
+    except Exception as exc:  # noqa: BLE001 - the decision stands without its record
+        report_unrecorded("%s for %s (the decision stands)" % (
+            getattr(event_type, "value", event_type),
+            kwargs.get("tool_name") or kwargs.get("target_agent_id") or "-"),
+            "%s: %s" % (type(exc).__name__, exc))
+
+
 class AuditBus:
     QUEUE_MAX = 256
 
     def __init__(self, db_path: Path, buffer_path: Path,
                  service_token: Optional[str] = None,
-                 enforce_token: Optional[bool] = None):
+                 enforce_token: Optional[bool] = None,
+                 max_wait_s: Optional[float] = None,
+                 own_writer: bool = False,
+                 background_gated: bool = True):
         """Initialize the audit bus.
 
         REQ-RCA-007: audit writes are gated on `service_token`. When token
@@ -728,10 +854,26 @@ class AuditBus:
         token; calls without it raise AuditAccessDenied. Enforcement is
         advisory by default to preserve backwards compatibility with
         pre-Pillar-4 callers — bypass attempts are logged.
+
+        `max_wait_s` bounds the time this instance spends waiting for SQLite locks, over
+        all its writes. A hook sets it below its own timeout: a locked store must not
+        hold back the answer. An event that finds the store locked is buffered.
+
+        `own_writer` is for a process that read the token itself (singletons.get_audit_bus):
+        a write that names no token uses this instance's.
+
+        `background_gated=False`: emit_nowait() and the buffer replay skip the gate, as they
+        did before keys were pinned. get_audit_bus passes it while the store has no pin, so
+        an upgrade loses no record that was written before.
         """
         self.db_path = db_path
+        self._wait_deadline = (None if max_wait_s is None
+                               else time.monotonic() + max_wait_s)
+        self._schema_error: Optional[str] = None  # set when the store could not be opened
         self.buffer_path = buffer_path
         self._service_token = service_token
+        self._own_writer = own_writer
+        self._background_gated = background_gated
         self._enforce_token = (
             enforce_token if enforce_token is not None else _is_token_required()
         )
@@ -743,8 +885,16 @@ class AuditBus:
         # Hook processes exit right after their decision; without this, events queued
         # by emit_nowait() would die with the daemon worker and the step would be lost.
         atexit.register(self.flush)
-        self._ensure_schema()
-        self._replay_buffer_if_needed()
+        try:
+            self._ensure_schema()
+            self._replay_buffer_if_needed()
+        except Exception as exc:  # noqa: BLE001
+            # As for a broken chain below: a store that is locked, full or unreadable must
+            # not raise into a caller that has yet to decide. Events are buffered, and the
+            # next write tries to open the store again.
+            self._schema_error = "%s: %s" % (type(exc).__name__, exc)
+            sys.stderr.write("governance: the audit store could not be opened (%s); events "
+                             "are buffered\n" % self._schema_error)
         # REQ-RCA-007: tighten file mode at the end of init (after the schema
         # and replay paths have created the file).
         _enforce_db_file_mode(self.db_path)
@@ -752,6 +902,19 @@ class AuditBus:
     # ------------------------------------------------------------------
     # Schema & connection
     # ------------------------------------------------------------------
+    def _busy_timeout(self) -> float:
+        """Seconds a connection may wait for a lock: 10, or what is left of max_wait_s."""
+        if self._wait_deadline is None:
+            return 10.0
+        return min(10.0, max(0.0, self._wait_deadline - time.monotonic()))
+
+    def _write_connection(self) -> sqlite3.Connection:
+        """A connection for a write; first opens the store if __init__ could not."""
+        if self._schema_error is not None:
+            self._ensure_schema()
+            self._schema_error = None
+        return self._get_connection()
+
     def _get_connection(self) -> sqlite3.Connection:
         # Set the umask before SQLite opens/creates the file so that the
         # initial inode permissions are 0600 (defense-in-depth on top of
@@ -760,7 +923,7 @@ class AuditBus:
         # the tighter setting.
         old_umask = os.umask(0o077)
         try:
-            conn = sqlite3.connect(self.db_path, timeout=10)
+            conn = sqlite3.connect(self.db_path, timeout=self._busy_timeout())
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA synchronous=NORMAL")
         finally:
@@ -870,6 +1033,8 @@ class AuditBus:
             raise AuditAccessDenied(
                 "audit service token not configured but enforcement is on; "
                 "deployment misconfiguration — refusing write")
+        if caller_token is None and self._own_writer:
+            return
         if caller_token is None:
             self._access_violations.append({
                 "ts": datetime.now(timezone.utc).isoformat(),
@@ -896,16 +1061,15 @@ class AuditBus:
         Token enforcement (REQ-RCA-007) is the one exception: a missing or
         bad token surfaces as AuditAccessDenied so the calling layer (which
         is necessarily privileged code, never an NHI agent) can refuse to
-        proceed. Production deployments set GOVERNANCE_AUDIT_REQUIRE_TOKEN=1
-        and pass `service_token` from a 0600 token file readable only by the
-        audit service user.
+        proceed. With GOVERNANCE_AUDIT_REQUIRE_TOKEN=1 a caller passes
+        `service_token`, or uses a bus made with `own_writer`.
         """
         self._check_service_token(service_token)
         event = self._build_event(
             event_type, manifest, outcome,
             autonomy_depth_remaining, **kwargs)
         try:
-            conn = self._get_connection()
+            conn = self._write_connection()
             try:
                 with audit_chain.write_tx(conn):
                     self._insert_event(conn, event)
@@ -926,7 +1090,7 @@ class AuditBus:
             event_type, manifest, outcome,
             autonomy_depth_remaining, **kwargs)
         try:
-            conn = self._get_connection()
+            conn = self._write_connection()
             try:
                 with audit_chain.write_tx(conn):
                     self._insert_event(conn, event)
@@ -942,7 +1106,17 @@ class AuditBus:
     # ------------------------------------------------------------------
     def emit_nowait(self, event_type: EventType, manifest: dict,
                     **kwargs) -> None:
-        """Daemon thread emit. For exempt/low-risk tool invocations."""
+        """Daemon thread emit. For exempt/low-risk tool invocations. Never raises: a
+        record that the write gate refuses is reported."""
+        token = kwargs.pop("service_token", None)
+        try:
+            if self._background_gated:
+                self._check_service_token(token)
+        except AuditAccessDenied as exc:
+            report_unrecorded("%s for %s" % (getattr(event_type, "value", event_type),
+                                             kwargs.get("tool_name") or "-"),
+                              "%s: %s" % (type(exc).__name__, exc))
+            return
         try:
             self._queue.put_nowait(
                 (event_type, manifest, kwargs))
@@ -952,7 +1126,6 @@ class AuditBus:
     def flush(self, timeout: float = 5.0) -> bool:
         """Wait (up to timeout seconds) until every emit_nowait() event is written or
         buffered. True when the queue drained."""
-        import time
         deadline = time.monotonic() + timeout
         while self._queue.unfinished_tasks:
             if time.monotonic() >= deadline:
@@ -1103,7 +1276,7 @@ class AuditBus:
                 }
         if valid:
             try:
-                conn = self._get_connection()
+                conn = self._write_connection()
                 try:
                     with audit_chain.write_tx(conn):
                         for index, event in valid:
@@ -1156,13 +1329,10 @@ class AuditBus:
             with os.fdopen(fd, "a") as f:
                 f.write(json.dumps(safe_event) + "\n")
         except Exception as exc:
-            # Last resort: the event is lost. Say so on stderr rather than silently.
-            try:
-                import sys
-                sys.stderr.write("governance: audit event %s LOST: store and buffer both "
-                                 "failed (%s)\n" % (event.get("event_id"), type(exc).__name__))
-            except Exception:
-                pass
+            # Last resort: the event is lost. Say so rather than silently.
+            report_unrecorded("audit event %s (%s) LOST"
+                              % (event.get("event_id"), event.get("event_type")),
+                              "store and buffer both failed: %s" % type(exc).__name__)
 
     # ------------------------------------------------------------------
     # Buffer replay
@@ -1174,6 +1344,8 @@ class AuditBus:
     def _replay_buffer_if_needed(self) -> None:
         if not self.buffer_path.exists():
             return
+        if self._enforce_token and self._background_gated and not self._service_token:
+            return  # a replay writes records too: it waits for a process with the key
         if self.chain_error:
             # The chain refuses every write until it is repaired: replaying would only
             # re-read a growing buffer on every call. Leave it for after the repair.
@@ -1187,7 +1359,6 @@ class AuditBus:
         # One transaction per event: an event that cannot be written stays in the buffer
         # and does not hold back the others. Bounded by REPLAY_BUDGET_S; a chain error
         # (every later write would fail the same way) stops the replay at once.
-        import time
         kept: list = []
         failed = 0
         try:
@@ -1264,6 +1435,44 @@ class AuditBus:
                 conn.close()
         except Exception:
             return []
+
+    def count_delegations(self, agent_id, session_id, limit: int) -> int:
+        """Allowed delegations of an agent in a session, up to `limit` from the store plus
+        those still waiting in the buffer. Raises when either exists and cannot be read
+        (query() answers [] then); a store that does not exist yet counts as zero."""
+        want = {"event_type": "delegation_event", "agent_id": agent_id,
+                "audit_session_id": session_id, "outcome": "allow"}
+        ids = set()
+        # Buffer before store, and the buffer again after its replay file: a replay in
+        # another process moves events between them, and this way none is missed.
+        for path in (self.buffer_path, self.buffer_path.with_suffix(".replaying"),
+                     self.buffer_path):
+            try:
+                lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            except FileNotFoundError:
+                continue
+            for line in lines:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue  # cut off or damaged: a replay cannot use it either
+                if isinstance(event, dict) and all(event.get(k) == v for k, v in want.items()):
+                    ids.add(event.get("event_id"))
+        try:
+            os.stat(self.db_path)
+        except FileNotFoundError:
+            return len(ids)
+        conn = self._get_connection()
+        try:
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                            "AND name = 'audit_events'").fetchone():
+                ids.update(r[0] for r in conn.execute(
+                    "SELECT event_id FROM audit_events WHERE event_type = ? AND agent_id = ? "
+                    "AND audit_session_id = ? AND outcome = ? LIMIT ?",
+                    (*want.values(), limit)))
+        finally:
+            conn.close()
+        return len(ids)
 
     # ------------------------------------------------------------------
     # Export

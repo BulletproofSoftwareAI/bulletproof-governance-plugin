@@ -107,6 +107,20 @@ def test_hash_only_mode_stores_no_text():
     assert json.loads(rows[0]["detail"])["content_bytes"] == len("private words")
 
 
+@pytest.mark.parametrize("hook, key", [
+    ("PermissionDenied", "reason"), ("StopFailure", "error"), ("StopFailure", "error_details")])
+def test_hash_only_mode_stores_no_reason_or_error_text(hook, key):
+    words = "private wörds"
+    _step({"GOVERNANCE_AUDIT_CONTENT": "hash"}, hook_event_name=hook, **{key: words})
+    _step(hook_event_name=hook, **{key: words})
+    rows, _ = _rows()
+    hashed, plain = [json.loads(r["detail"]) for r in rows if r["event_type"] in ("refusal", "stop")]
+    assert "private" not in json.dumps(hashed) and key not in hashed
+    assert hashed[key + "_bytes"] == len(words.encode())
+    assert hashed[key + "_sha256"] == hashlib.sha256(words.encode()).hexdigest()
+    assert plain[key] == words and key + "_sha256" not in plain
+
+
 def test_unwritable_store_is_reported_not_silent(tmp_path):
     bad = tmp_path / "not-a-dir"
     bad.write_text("x")

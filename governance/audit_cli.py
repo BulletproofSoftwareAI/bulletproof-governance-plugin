@@ -5,6 +5,7 @@
                             [--payloads FILE] [--no-checkpoint] [--db PATH]
     governance-audit checkpoint [--db PATH] [--out FILE]
     governance-audit migrate [--db PATH]
+    governance-audit init-token [--replace]
 
 verify   walks the whole hash chain and every checkpoint and names the first broken link.
          --checkpoint adds checkpoint lines kept outside the database (the anchors that
@@ -18,6 +19,10 @@ export   writes one session's or one build's rows. jsonl is bp-chain v1: every r
 checkpoint  commits to the current chain (RFC 6962 root in a C2SP checkpoint note) and
          prints the line; --out also appends it to a file kept somewhere else.
 migrate  brings an existing audit DB to bp-chain v1 in place. Safe to repeat.
+init-token  sets up the write gate (GOVERNANCE_AUDIT_REQUIRE_TOKEN): makes a new key in
+         <data dir>/audit.token (0600) and pins its SHA-256 in the database the hooks
+         use. With a pinned key it changes nothing; --replace makes a new one, for a key
+         that was lost or seen. Never prints the key. Run it yourself, in your own terminal.
 
 The database is GOVERNANCE_AUDIT_DB, else <data dir>/audit.db (GOVERNANCE_DATA_DIR,
 CLAUDE_PLUGIN_DATA, ...; see governance/lib/paths.py). Standard library only.
@@ -29,6 +34,7 @@ import argparse
 import html
 import json
 import os
+import secrets
 import sqlite3
 import sys
 from pathlib import Path
@@ -295,6 +301,85 @@ def cmd_export(args) -> int:
     return EXIT_OK
 
 
+def _write_new_key(path: Path, token: str) -> Path:
+    """The token in a new file beside ``path``: random name, 0600, never an existing file or
+    a link."""
+    tmp = path.with_name(".%s.%s.new" % (path.name, secrets.token_hex(16)))
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(token)
+            fh.flush()
+            os.fsync(fh.fileno())
+    except BaseException:
+        tmp.unlink()
+        raise
+    return tmp
+
+
+def _set_up_key(conn, path: Path, db: Path, replace: bool) -> None:
+    """Make a key file and its pin, under the store's write lock, so that set-ups run one
+    after the other. The file is replaced last: only a COMMIT that fails after it, or a kill,
+    leaves a pair that does not match. A file that was never pinned is not used."""
+    from governance.lib.audit_bus import read_service_token
+    tmp = None
+    try:
+        with audit_chain.write_tx(conn):
+            pin = audit_chain.writer_key_pin(conn)
+            if pin is not None and not replace:
+                try:
+                    have = audit_chain.writer_key_sha256(read_service_token(path))
+                except FileNotFoundError:
+                    have = None
+                except (OSError, ValueError) as exc:
+                    raise ValueError("%s cannot be used: %s" % (path, exc))
+                if have != pin:
+                    raise ValueError(
+                        "%s is missing or does not hold the key pinned in %s; restore it, "
+                        "or make a new one with --replace" % (path, db))
+                return
+            token = secrets.token_hex(32)
+            tmp = _write_new_key(path, token)
+            audit_chain.pin_writer_key(conn, token)
+            os.replace(str(tmp), str(path))
+            tmp = None
+    finally:
+        if tmp is not None:
+            tmp.unlink()
+
+
+def cmd_init_token(args) -> int:
+    from governance.lib import paths
+    from governance.lib.audit_bus import TOKEN_FILE, AuditBus
+    try:
+        path = paths.ensure_data_dir() / TOKEN_FILE
+        db = paths.audit_db_path()
+        if os.path.samefile(db, path) if db.exists() and path.exists() else (
+                os.path.realpath(db) == os.path.realpath(path)):
+            raise ValueError("the audit store and the key are the same file: %s" % db)
+        if path.is_file():
+            with open(path, "rb") as f:
+                if f.read(16) == b"SQLite format 3\0":
+                    raise ValueError("%s is a database, not a key: move it elsewhere" % path)
+        # Creates the store when there is none. enforce_token without a key: no replay here.
+        bus = AuditBus(db_path=db, buffer_path=paths.audit_buffer_path(), enforce_token=True)
+        problem = bus._schema_error or bus.chain_error
+        if problem:
+            raise ValueError("the audit store cannot be used: %s" % problem)
+        conn = _open(db, readonly=False)
+        try:
+            _set_up_key(conn, path, db, args.replace)
+        finally:
+            conn.close()
+    except (OSError, ValueError, sqlite3.Error, audit_chain.ChainError) as exc:
+        print("governance-audit: init-token failed: %s" % exc, file=sys.stderr)
+        return EXIT_USAGE
+    print("audit key ready: %s (its SHA-256 is pinned in %s)" % (path, db))
+    print("Set GOVERNANCE_AUDIT_REQUIRE_TOKEN=1 for the hooks, and restart services that "
+          "were already running.")
+    return EXIT_OK
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="governance-audit",
                                 description="Verify and export the governance audit trail "
@@ -325,6 +410,9 @@ def build_parser() -> argparse.ArgumentParser:
     m = sub.add_parser("migrate", help="bring an audit DB to bp-chain v1 in place")
     m.add_argument("--db")
     m.set_defaults(func=cmd_migrate)
+    t = sub.add_parser("init-token", help="create and pin the audit write gate's key")
+    t.add_argument("--replace", action="store_true", help="make and pin a new key")
+    t.set_defaults(func=cmd_init_token)
     return p
 
 

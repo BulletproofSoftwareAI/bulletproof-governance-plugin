@@ -12,7 +12,7 @@ from typing import Optional
 
 from governance.lib import yamlcompat as yaml  # PyYAML when present, else the stdlib subset parser
 
-from governance.lib.audit_bus import AuditBus, EventType
+from governance.lib.audit_bus import AuditBus, EventType, record_decision
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -64,8 +64,8 @@ class MemoryGovernor:
         agent_ceiling = manifest.get("data_classification", "public")
         if CLASSIFICATION_ORDER.index(classification) > \
            CLASSIFICATION_ORDER.index(agent_ceiling):
-            self.audit_bus.emit(
-                EventType.POLICY_DENY, manifest,
+            record_decision(
+                self.audit_bus, EventType.POLICY_DENY, manifest,
                 tool_name="mcp__claude-memory__memory_store",
                 outcome="deny",
                 detail={
@@ -80,8 +80,8 @@ class MemoryGovernor:
 
         # 3. Restricted = block (never persist before approval)
         if classification == "restricted":
-            self.audit_bus.emit(
-                EventType.POLICY_DENY, manifest,
+            record_decision(
+                self.audit_bus, EventType.POLICY_DENY, manifest,
                 tool_name="mcp__claude-memory__memory_store",
                 outcome="deny",
                 detail={
@@ -105,8 +105,8 @@ class MemoryGovernor:
 
             _gate_id = str(_uuid.uuid4())
             _started_iso = _dt.now(_tz.utc).isoformat()
-            self.audit_bus.emit(
-                EventType.HUMAN_GATE, manifest,
+            record_decision(
+                self.audit_bus, EventType.HUMAN_GATE, manifest,
                 tool_name="mcp__claude-memory__memory_store",
                 outcome="escalate",
                 detail={
@@ -130,8 +130,8 @@ class MemoryGovernor:
 
         # 5. Public/internal — build provenance and allow
         provenance = self._build_provenance(manifest)
-        self.audit_bus.emit(
-            EventType.MEMORY_WRITE, manifest,
+        record_decision(
+            self.audit_bus, EventType.MEMORY_WRITE, manifest,
             tool_name="mcp__claude-memory__memory_store",
             outcome="allow",
             detail={

@@ -730,6 +730,22 @@ def test_selected_rules_stay_selected():
                            ("split over lines", ['select = ["E", "F"]'], ["select = [", '    "E",', '    "F",', "]"]),
                            ("joined from lines", ["select = [", '    "E",', '    "F",', "]"], ['select = ["E", "F"]'])]:
         passed(f"select: {name} passes", diff_of("ruff.toml", old, new))
+    item, end = '     "E",', " ]"
+    refused("select: an item moved to the multi-line list of another tool is refused",
+            shown("pyproject.toml", [" [tool.ruff.lint]", " select = [", item, '-    "F",', end,
+                                     " [tool.other]", " select = [", item, '+    "F",', end]), lost)
+    refused("select: an extend-select item moved to another tool is refused",
+            shown("pyproject.toml", [" [tool.other]", " extend-select = [", item, '+    "F",', end,
+                                     " [tool.ruff.lint]", " extend-select = [", item, '-    "F",', end]), lost)
+    passed("select: an item moved between the lists of one tool passes",
+           shown("pyproject.toml", [" [tool.ruff]", " select = [", item, '-    "F",', end,
+                                    " [tool.ruff.lint]", " extend-select = [", item, '+    "F",', end]))
+    passed("select: an item moved inside its list passes",
+           shown("pyproject.toml", [" [tool.ruff.lint]", " select = [", '-    "F",', item, '+    "F",', end]))
+    for note in ("; keep sorted", "# keep sorted"):
+        passed(f"select: a comment `{note}` moved from one tool's list to another's passes",
+               shown("setup.cfg", [" [flake8]", " select =", "     B,", f"-    {note}", "     C",
+                                   " [other]", " select =", "     E,", f"+    {note}", "     F"]))
     passed("select: moved from [tool.ruff] to [tool.ruff.lint] passes",
            shown("pyproject.toml", [" [tool.ruff]", '-select = ["E"]', "+[tool.ruff.lint]", '+select = ["E"]']))
 
@@ -830,6 +846,34 @@ def test_a_check_line_that_stays_what_it_was_passes():
             ("a step id", CI, "        id: pytest-a", "        id: pytest-b"),
             ("an install line", CI, run + "pip install pytest==8", run + "pip install pytest==9")]:
         passed(f"no check line changes: {name}", _change(path, old, new))
+
+
+def test_a_dash_is_a_list_mark_only_in_yaml():
+    refused("a Makefile check whose failure is now ignored", _change("Makefile", "\tpytest", "\t- pytest"), CHANGED)
+    refused("the same without the blank", _change("Makefile", "\tpytest", "\t-pytest"), CHANGED)
+    passed("control: a Makefile check that stays", _change("Makefile", "\t- pytest", "\t-  pytest"))
+    for path in (CI, ".gitlab-ci.yml", ".github/workflows/ci.YAML"):
+        passed(f"control: a list dash in {path}", _change(path, "      - run: pytest", "      - id: t\n        run: pytest"))
+
+
+def test_mypy_overrides_are_told_apart_by_their_modules():
+    def block(module, *settings):
+        return "\n".join(["[[tool.mypy.overrides]]", f"module = {module}", *settings])
+    strict, py = "disallow_untyped_defs = true", "pyproject.toml"
+    refused("a strict setting moves to the block of another module",
+            _change(py, block('"app.core"', strict) + "\n" + block('"app.old"'),
+                    block('"app.core"') + "\n" + block('"app.old"', strict)), "strict")
+    refused("the same under unchanged headers", _hunk(
+        py, " [[tool.mypy.overrides]]", ' module = "app.core"', f"-{strict}", " ", " [[tool.mypy.overrides]]",
+        ' module = "app.old"', f"+{strict}"), "strict")
+    refused("the same with the module below the setting", _hunk(
+        py, " [[tool.mypy.overrides]]", f"-{strict}", ' module = "app.core"', " [[tool.mypy.overrides]]",
+        f"+{strict}", ' module = "app.old"'), "strict")
+    passed("control: two whole blocks in another order",
+           _change(py, block('"app.core"', strict) + "\n" + block('"app.old"'),
+                   block('"app.old"') + "\n" + block('"app.core"', strict)))
+    passed("control: the module list of a block is only written another way",
+           _change(py, block('["a", "b"]', strict), block("[\n    'b',  # old\n    'a',\n]", strict)))
 
 
 def test_the_message_holds_a_ready_exception_entry():
@@ -937,6 +981,67 @@ def test_a_preset_an_exemption_and_a_list_keep_their_place():
             shown("ruff.toml", ["-select = [", "+fixable = [", '     "E",', '     "F",', " ]"]), "removes selected rules")
 
 
+def test_a_rule_counts_as_kept_only_when_that_is_certain():
+    """Shapes from a review: a rule leaves the real selection, and a comment, a comma or a `#` hides it."""
+    lost = "removes selected rules"
+    ruff, other = [" [tool.ruff.lint]", " select = ["], [" select = [", '     "W",']
+    expression = '    select = [r.partition("#")[0] for r in ("F401", "F841")]'
+    refused("select: a rule taken out of an expression with a quoted `#` is refused",
+            shown("noxfile.py", [" def lint(session):", "-" + expression, "+" + expression.replace('"F401", ', ""),
+                                 '     session.run("ruff", "check", "--select", ",".join(select), ".")']), lost)
+    refused("select: a rule taken out after a comma at the line's start is refused",
+            shown("pyproject.toml", ruff + ['     "E"', " ,", '-    "F401",', " ]"]), lost)
+    passed("select: a moved rule still covered after a comma at the line's start passes",
+           shown("pyproject.toml", ruff + ['-    "F401",', '     "E"', " ,", '     "F",', " ]", " [tool.other]"]
+                 + other + ['+    "F401",', " ]"]))
+    for path, header in [("pyproject.toml", "[tool.other]# settings"), ("pyproject.toml", "[tool.other]#"),
+                         ("pyproject.toml", '[tool."a#b"] # settings')]:
+        refused(f"select: a rule moved below the header `{header}` is refused",
+                shown(path, ruff + ['     "E",', '-    "F401",', " ]", " " + header] + other + ['+    "F401",', " ]"]), lost)
+    for header in ("[other]", "[other]; settings", "[other] ; settings"):
+        for note in ("    ; F401", "    # F401", "; F401"):
+            refused(f"select: a rule moved to `{header}` is refused although a comment `{note}` names it",
+                    shown("setup.cfg", [" [flake8]", " select =", "     E,", " " + note, "-    F401,", " " + header,
+                                        " select =", "     W,", "+    F401,"]), lost)
+    refused("select: a rule named only in a comment right after a comma is refused",
+            shown("pyproject.toml", ruff + ['     "E",# not F401', '-    "F401",', " ]"]), lost)
+    passed("select: a changed comment that names a rule passes",
+           shown("setup.cfg", [" [flake8]", " select =", "     E,", "-    ; F401", "+    ; F401,"]))
+    for path in ("setup.cfg", "tox.ini", ".flake8"):
+        for line in ("; Project convention", "# Project convention", "", "    # Project convention"):
+            passed(f"a line `{line}` between two settings of {path} passes",
+                   shown(path, [" [flake8]", " extend-ignore = E203", "+" + line, " max-line-length = 88"]))
+    passed("a comment that names a setting, moved to a table whose header has a comment, passes",
+           shown("setup.cfg", [" [mypy]", "-; strict = true", " a = 1", " [other]; settings", "+; strict = true", " b = 1"]))
+    passed("a comma moved to a line of its own in an ignore list passes",
+           shown("ruff.toml", [" ignore = [", '     "E203"', "+,", " ]"]))
+    refused("a strictness setting moved to a table whose header has a comment right after it is refused",
+            shown("pyproject.toml", [" [tool.mypy]", "-strict = true", " pretty = true", " [tool.other]# settings",
+                                     "+strict = true"]), "removes a strictness setting")
+    refused("an ignore entry below an indented comment is refused",
+            shown("setup.cfg", [" [flake8]", " extend-ignore =", "     E203,", "     ; Project convention", "+    W503,"]),
+            "adds an entry to `extend-ignore`")
+    refused("a strictness setting behind a multi-line string that holds a `#`, moved to another table, is refused",
+            shown("pyproject.toml", [" [tool]# tools", '-mypy = { cache_dir = """hello', '-foo#bar""", strict = true }',
+                                     " [other]# other", ' note = "unchanged"', '+mypy = { cache_dir = """hello',
+                                     '+foo#bar""", strict = true }']), "removes a strictness setting")
+    refused("a coverage threshold behind a `;` in a value, moved to another table, is refused",
+            shown("setup.cfg", [" [tool:pytest] ; tests", "-addopts =", "-    [unit;group].py --cov --cov-fail-under=90",
+                                " [other] ; metadata", " note = unchanged", "+addopts =",
+                                "+    [unit;group].py --cov --cov-fail-under=90"]), "threshold")
+    # only the plain reading refuses this one, so it fails when that reading is taken out of `additions`
+    refused("select: a comment that changes its words is refused, as before the careful reading",
+            shown("setup.cfg", [" [flake8]", " select =", "     E,", "-    ; legacy", "+    ; modern", "     F,"]), lost)
+    for name, kept, line in [("a covered rule with a comment right after its comma", '     "F",', '"F401",# unused imports'),
+                             ("a comma on its own line", '     "F"', ",")]:
+        passed(f"select: {name} moved to another tool's list passes",
+               shown("pyproject.toml", ruff + [kept, f"-    {line}", " ]", " [tool.other]", " select = [",
+                                               kept.replace("F", "E"), f"+    {line}", " ]"]))
+    refused("select: a rule with a comment right after its comma, moved to another tool, is refused",
+            shown("pyproject.toml", ruff + ['     "E",', '-    "F401",# unused', " ]", " [tool.other]"] + other
+                  + ['+    "F401",# unused', " ]"]), lost)
+
+
 def test_nothing_refused_before_the_added_checks_passes_now():
     """suppression_verdicts.json holds what the guard refused before `additions` existed. The guard may refuse more,
     never less: each finding must still be there, with its line number, reason and text."""
@@ -968,9 +1073,10 @@ if __name__ == "__main__":
                test_review_round_10_codex,
                test_each_threshold_comes_back_for_itself, test_selected_rules_stay_selected,
                test_nested_ignore_lists_are_seen, test_a_diff_cut_off_in_its_metadata_is_an_error, test_a_changed_check_line_is_refused,
-               test_a_check_line_that_stays_what_it_was_passes, test_the_message_holds_a_ready_exception_entry,
+               test_a_check_line_that_stays_what_it_was_passes, test_a_dash_is_a_list_mark_only_in_yaml, test_mypy_overrides_are_told_apart_by_their_modules, test_the_message_holds_a_ready_exception_entry,
                 test_lines_are_read_in_their_place, test_settings_come_back_as_settings,
                test_select_families, test_a_preset_an_exemption_and_a_list_keep_their_place,
+               test_a_rule_counts_as_kept_only_when_that_is_certain,
                test_nothing_refused_before_the_added_checks_passes_now]:
         fn()
     print(f"\n{COUNT[0] - len(FAILURES)}/{COUNT[0]} passed")

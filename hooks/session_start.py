@@ -105,6 +105,16 @@ def main():
         warnings = _paths.policy_warnings()
     except Exception:
         warnings = []
+    try:
+        from governance.lib.singletons import audit_key_problem
+        problem = audit_key_problem()
+        if problem:
+            warnings = list(warnings) + [
+                "[Governance] GOVERNANCE_AUDIT_REQUIRE_TOKEN is on, but %s. Decisions still "
+                "apply; the hooks' audit records are refused (those of low-risk calls only "
+                "once a key is pinned)." % problem]
+    except Exception:
+        pass
     if warnings:
         print(json.dumps({"systemMessage": "\n".join(warnings)}))
     else:

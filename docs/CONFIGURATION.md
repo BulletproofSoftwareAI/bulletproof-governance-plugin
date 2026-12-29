@@ -95,8 +95,8 @@ the same directory reuses its own `migrated/` folder.
 | `GOVERNANCE_HUMAN_GATE_MODE` | `hooks/pre_tool_check.py` | `audit` records a policy-engine `human_gate` and lets the call proceed (the behaviour before the 2026-11-10 review fixes). Anything else blocks the call. | unset (block) |
 | `GOVERNANCE_PLUGIN_ROOT` | slash commands, `guards/telegram_approval.py` | Where to import the plugin code from. Since 0.3.0 it no longer decides where state is written. | slash commands: `${CLAUDE_PLUGIN_ROOT}`; `telegram_approval.py`: `~/.claude/plugins/local/governance` |
 | `GOVERNANCE_MANIFESTS_DIR` | `governance/lib/manifest.py` | Static agent manifests. | `<data dir>/manifests` |
-| `GOVERNANCE_AUDIT_REQUIRE_TOKEN` | audit bus | Enforce the service-token write gate. | advisory |
-| `GOVERNANCE_AUDIT_CONTENT` | `hooks/audit_step.py` | `hash` stores only hashes and lengths of prompts, tool input and tool output, no text. Ignored with a root-owned policy directory. | `redacted` |
+| `GOVERNANCE_AUDIT_REQUIRE_TOKEN` | audit bus | Refuse audit records from a process without the key in `<data dir>/audit.token`. Run `scripts/governance-audit init-token` first; without a usable key the hooks' records are refused, except those of low-risk calls until a key is pinned (decisions still apply), `max_delegation_count` is never reached, and the hooks say why on stderr and in `logs/pre-tool-check-failopen.log`. Set-up and limits: [ADMINISTRATOR.md](ADMINISTRATOR.md#audit-bus). | advisory |
+| `GOVERNANCE_AUDIT_CONTENT` | `hooks/audit_step.py` | `hash` stores only hashes and lengths of prompts, tool input, tool output, refusal reasons and error messages, no text. Ignored with a root-owned policy directory. | `redacted` |
 | `GOVERNANCE_AUDIT_PAYLOAD_MAX` | `hooks/audit_step.py` | Bytes of redacted text kept per step (256 to 1048576). | `16384` |
 | `GOVERNANCE_APPROVAL_DIR` | approval gate | Local approval receipts (audit only — never consulted for a decision). | `~/.claude/state/approvals` |
 | `GOVERNANCE_APPROVAL_WAIT_S` | approval gate | Seconds the gate waits, after putting an approval request in front of the operator through the out-of-band approver, for that approver to report the approval, so a prompt approval releases the same call instead of deny, approve, retry. Only after a request actually reached the operator; a wait that ends unapproved is the usual deny (it says how long it waited). Whole seconds, capped at 300 so the gate still ends inside the hook's timeout; anything else means 0. It can only delay a send, never approve one. Not used by the `web` approver, which waits on its own (`GOVERNANCE_WEB_*`). | `0` (one check, no wait) |
@@ -335,6 +335,25 @@ and `LS` are not refused. Only you change the file, by hand, outside the session
 refusal does not name the file's switches. This is a guard against the obvious ways, not
 a sandbox: commands that reach the file without naming it are not noticed. The
 administrator's root-owned file (1.) in hardened mode is the real answer.
+
+**The session may not read the audit key.** Once `GOVERNANCE_AUDIT_REQUIRE_TOKEN` is on or there
+is a key, `audit_key_guard.py` on the same hook, before any guard switch or override is read,
+refuses the usual ways to read, copy or change `<data dir>/audit.token`, the key of the audit
+write gate. Examples: `Read`, `Edit` or an MCP
+tool given its path; a `Bash` or `Monitor` command that names it or reaches it with a glob, a
+variable or a `cd`; reading or copying the whole directory it is in (`grep -r`, `cp -R`,
+`tar`, a `Grep` over it); and `governance-audit init-token`. Listing files (`ls`, `stat`,
+`Glob`) stays possible.
+
+It also refuses some harmless commands, for example a commit message that contains the
+file's name.
+
+This is a guard against the obvious ways, not a sandbox, and these examples of what gets past
+it are not complete: a script file; a name built or encoded at run time; a wildcard that
+matches the name of a link to the key's directory (`cat curren*/a*n`); some `find -exec`
+commands with `-o`; for an MCP tool, a relative pattern made only of wildcards (`src/*`), a
+very long text, or a path inside a longer text; and some calls the check cannot finish within 2
+seconds.
 
 **Which file names the secret-output guard takes for an env file.** The bare name
 (`.env`, `app.env`, `.env.local`), every name that begins with `.env` (`.envrc`), and a
