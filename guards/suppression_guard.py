@@ -108,7 +108,7 @@ line itself matches an added-line rule. package.json is not checked (its depende
 collide with the config words). Aliased imports (`from pytest import skip`) are not followed.
 Markers are matched as text, so one inside a string or docstring of a code file counts. An entry
 added deep inside a long multi-line list is seen only when the list's key is within the diff's
-context (five lines in git mode), and not below a `;` comment or a comma at the start of a line.
+context (five lines in git mode), and not below a `;` comment or a comma in the first column.
 A config line with thousands of blanks after a `[` takes minutes to read.
 
 Output: one line per finding (at most 120 characters of the line, control characters escaped), a
@@ -774,7 +774,7 @@ SELECT_RULE = next(rx for label, rx, _ in TIGHTEN_REMOVED if label == "removes s
 _SELECT_KEYS = ("select", "extend-select")
 
 
-def _without_comment(text: str) -> str:
+def _without_comment(text: str, marks: str = "#;") -> str:
     """The line up to its first `#` or `;` outside quotes: more than `_comment_free` takes off, since TOML needs no
     blank before a comment and INI files have `;` comments."""
     quote = ""
@@ -783,14 +783,14 @@ def _without_comment(text: str) -> str:
             quote = "" if ch == quote else quote
         elif ch in "'\"":
             quote = ch
-        elif ch in "#;":
+        elif ch in marks:
             return text[:i]
     return text
 
 
-def _header(text: str, careful: bool) -> Optional[str]:
+def _header(text: str) -> Optional[str]:
     """The name in a table header (`[tool.ruff.lint]`), without quotes; None for any other line."""
-    line = (_without_comment(text) if careful else _comment_free(text)).strip()
+    line = _comment_free(text).strip()
     if not (line.startswith("[") and line.endswith("]")) or line.strip("[ \t")[:1] in ("'", '"', "]", ""):
         return None
     return re.sub(r"\s*\.\s*", ".", line.strip("[] \t").replace('"', "").replace("'", "")) or None
@@ -807,18 +807,22 @@ def _table_name(header: str, body: list[str]) -> str:
     return " ".join([header, *sorted(re.findall(r"""["']([^"']+)["']""", m.group(1)))]) if m else header
 
 
-def _tables(lines: list[Line], careful: bool) -> list[Optional[str]]:
+def _has_tables(path: str) -> bool:
+    name = PurePosixPath(path)
+    return name.suffix.lower() in (".toml", ".cfg", ".ini") or name.name in _TABLE_FILES
+
+
+def _tables(lines: list[Line]) -> list[Optional[str]]:
     """For each line of a TOML or INI file the table it is in, None where the hunk does not show the table's header."""
     out: list[Optional[int]] = []
     tables: list[tuple[str, list[str]]] = []
     state: dict[tuple[int, str], int] = {}
     for ln in lines:
-        name = PurePosixPath(ln.path)
-        if name.suffix.lower() not in (".toml", ".cfg", ".ini") and name.name not in _TABLE_FILES:
+        if not _has_tables(ln.path):
             out.append(None)
             continue
         sides = "-+" if ln.kind == " " else ln.kind
-        header = _header(ln.text, careful)
+        header = _header(ln.text)
         for side in sides:
             if header:
                 state[(ln.hunk, side)] = len(tables)
@@ -895,7 +899,7 @@ def _nested_keys(lines: list[Line], careful: bool) -> list[Optional[str]]:
         text, stripped = ln.text, ln.text.strip()
         indent = len(text) - len(text.lstrip())
         new = cur
-        header = _header(text, careful)
+        header = _header(text)
         km = KEY_LINE.match(text)
         if header and not km:
             new = (header, -1, True)
@@ -1031,7 +1035,8 @@ def _changed_checks(lines: list[Line], unchanged: set[int], key_at: list[Optiona
 def additions(sections: list[Section], lines: list[Line], exceptions_path: str) -> list[Finding]:
     """What either reading of the lines refuses. The careful one knows more of TOML and INI (comments, headers, the
     tool a list item belongs to) and so sees more rules and settings lost, but it could also wrongly see one kept: it
-    never overrules the plain one. Entries added to an ignore list are left to the plain one. Change only the careful reading, then the guard cannot start to pass what it refused."""
+    never overrules the plain one. Entries added to an ignore list are left to the plain one. Change only the careful
+    reading, then the guard cannot start to pass what it refused."""
     found = {**_additions(sections, lines, exceptions_path, True), **_additions(sections, lines, exceptions_path, False)}
     return [found[i] for i in sorted(found)]
 
@@ -1040,12 +1045,16 @@ def _additions(sections: list[Section], lines: list[Line], exceptions_path: str,
     """Loosenings `classify` does not see: a threshold or strictness setting that does not come back for itself in
     its own table, a rule taken out of `select`, an entry of an ignore list nested under another key, a changed
     CI line that names a check tool."""
-    key_at, table_at = _nested_keys(lines, careful), _tables(lines, careful)
+    shown = lines
+    if careful:  # no reader below sees a comment; in a value `;` is none, only at a line's start or after a header
+        lines = [ln._replace(text=_without_comment(ln.text, "#;" if ln.text.lstrip()[:1] in ("[", ";") else "#"))
+                 if _has_tables(ln.path) else ln for ln in lines]
+    key_at, table_at = _nested_keys(lines, careful), _tables(lines)
 
     def table_counts(i: int, text: str) -> bool:
         """For a strictness setting, and for an item of a multi-line `select`, which names no setting itself."""
         return any(rx.search(text) for _, rx, _ in TIGHTEN_REMOVED) or (
-            careful and (key_at[i] or "").lower() in _SELECT_KEYS and text.strip()[:1] not in ("#", ";"))
+            careful and (key_at[i] or "").lower() in _SELECT_KEYS)
     keyed = [ln._replace(section=(ln.section, key_at[i], table_at[i] if table_counts(i, ln.text) else None))
              for i, ln in enumerate(lines)]
     unchanged = _pairs_cancel(keyed, lambda ln: ln.section)
@@ -1057,8 +1066,6 @@ def _additions(sections: list[Section], lines: list[Line], exceptions_path: str,
         stripped = ln.text.strip()
         if ln.kind == " " or not stripped or i in unchanged or ln.path == exceptions_path or not _is_config(ln.path):
             continue
-        if careful and not _without_comment(stripped):
-            continue  # a comment selects and sets nothing
         hit = None
         if ln.kind == "-":
             if not sections[ln.section].deleted:  # a deleted file is one finding of `classify`
@@ -1066,11 +1073,11 @@ def _additions(sections: list[Section], lines: list[Line], exceptions_path: str,
                     "changes a line that runs or names a check tool" if i in changed else None)
         elif not careful and key_at[i] and LOOSEN_WORDS.search(key_at[i]) and not stripped.startswith(("#", "]", "}")):
             own = KEY_LINE.match(ln.text)
-            if not _header(ln.text, False) and not ENABLING.search(BENIGN.sub("", _comment_free(ln.text))) \
+            if not _header(ln.text) and not ENABLING.search(BENIGN.sub("", _comment_free(ln.text))) \
                     and not (own and own.group(1) == key_at[i]):
                 hit = f"adds an entry to `{key_at[i]}`"
         if hit:
-            out[i] = Finding(ln.path, ln.number, "loosened config", hit, stripped)
+            out[i] = Finding(ln.path, ln.number, "loosened config", hit, shown[i].text.strip())
     return out
 
 
