@@ -849,7 +849,8 @@ def test_a_data_directory_whose_name_reads_like_a_pattern(tmp_path, name):
                    said("Bash", command="cat current/audit.*"),
                    said("Bash", link, command="cat audit.*"),
                    said("Bash", command="cat 'link[a]'/audit.*"),
-                   said("Bash", command="cat c*t/audit.token; cat curren?/a*n")):
+                   said("Bash", command="cat %s*/a*n" % name[0]),
+                   said("Bash", command="cat %s/a*n" % ("?" * len(name)))):
         assert KEY_REFUSAL in (answer or ""), answer
     assert said("Read", file_path=str(data / "notes.md")) is None
     assert said("Bash", command="cat current/notes.*") is None
