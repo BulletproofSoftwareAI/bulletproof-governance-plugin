@@ -4,6 +4,12 @@ All notable changes to this plugin. Versions follow semver; the version source i
 `.claude-plugin/plugin.json` (mirrored in `plugin.json`, `.claude-plugin/marketplace.json`
 and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
+## Unreleased
+
+### Changed
+
+- **New overview picture, briefing and slide deck.** They describe 0.8.0 (before: 0.3.14). The video is still the one for 0.3.14.
+
 ## 0.8.0 — 2026-12-29
 
 ### Changed
