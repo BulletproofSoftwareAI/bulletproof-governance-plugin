@@ -221,10 +221,10 @@ The infographic, the briefing and the deck describe 0.8.0. The video was generat
 
 governance is one of the Claude Code plugins in the
 [Bulletproof suite](https://github.com/BulletproofSoftwareAI/bulletproofsoftware). What suite release
-[v1.0.7](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases/tag/v1.0.7) records:
+[v1.1.0](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases/tag/v1.1.0) records:
 
-- `components.lock` pins this repository at tag `governance--v0.6.1`, commit
-  `3bd79a47643ffe56e4e3412efb0665e8fe7537a5` (the commit that tag points to), for the
+- `components.lock` pins this repository at tag `governance--v0.8.0`, commit
+  `2b7c623b02ebed549b5714ede9b80f2d494647dd` (the commit that tag points to), for the
   `workspace` image.
 - `build/components/governance.files` lists the paths copied into that image. `tests/`,
   `media/`, `docs/media/`, `.github/`, `launchd/` (macOS only) and the development files are
