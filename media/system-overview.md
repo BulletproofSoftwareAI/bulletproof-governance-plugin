@@ -17,9 +17,9 @@ It protects against accidents. It is not a sandbox: not every way to do somethin
 | Approval gate | outbound sends: publishing, mail, calendar invites | refuses until a person has approved exactly this content |
 | Policy check | every tool | checks the agent's manifest, the allowed hosts and the limits for delegation |
 | Destructive-action guard | every tool | stops irreversible actions until you confirm |
-| Secret-output guard | `Bash`, `Monitor` | sends the output of a command through a redactor |
-| Credential-write guard | file writes, `memory_store` | stops a real-looking credential from being written |
-| Self-kill guard | `Bash` | stops a command that would end the Claude Code session itself |
+| Secret-output guard | `Bash`, `Monitor` | sends the output of commands that touch secrets through a redactor |
+| Credential-write guard | file writes, `memory_store` | stops a real-looking credential in such a write; `Bash` is not covered |
+| Self-kill guard | `Bash` | stops `kill` or `pkill` aimed at the Claude Code session |
 | Audit recorder | every step | writes a record, and never blocks |
 
 Each of the four guards has its own switch in `~/.claude/governance/guards.json`. Edit that file by hand: the session's own
@@ -29,7 +29,7 @@ attempts to change it are refused.
 
 | Part | Without its needs |
 |---|---|
-| Approval gate | refuses the outbound call |
+| Approval gate | refuses publishing, web requests and every MCP tool, mail and calendar among them; shell commands pass |
 | Secret-output guard | refuses when its redactor is missing |
 | Policy check | lets the call through and says so once per session when it finds no Python |
 | Guards | let the call through when there is no Python 3.9 or later |
@@ -38,7 +38,10 @@ attempts to change it are refused.
 
 The person who approves is asked outside the session: through Telegram, or in a local web page run by another account.
 When both are set up, both are asked and the first decision counts. The approval belongs to the hash of the content,
-so changed content needs a new one. With no approver set up, outbound calls are refused.
+so changed content needs a new one. With no approver set up, publishing, mail and calendar sends are refused.
+
+Other outbound calls, such as a push or a deploy, are only recorded. With `CLAUDE_DATA_CLASSIFICATION_GATE=1` they
+wait for a person too.
 
 ## The audit trail
 
@@ -51,7 +54,8 @@ Since 0.7.0 `governance-audit init-token` makes a key for writing to the trail. 
 same user.
 
 **Uninstalling deletes the trail.** Claude Code removes the plugin's data directory without a word. Use
-`claude plugin uninstall --keep-data`, or set `GOVERNANCE_DATA_DIR` to a folder outside it before the first session.
+`claude plugin uninstall --keep-data governance@<marketplace>`, or set `GOVERNANCE_DATA_DIR` to a folder outside it
+before the first session.
 
 ## What you can add
 
@@ -65,8 +69,8 @@ same user.
 
 ## bulletproof-core
 
-Since 0.8.0 most guards, the approval gate and the policy engine decide with the shared library
-`bulletproof-core`, of which the plugin carries a copy. The decisions are meant to be the same as before. When the
+Since 0.8.0 the four armed guards, two optional ones (the install gate and the session-collision guard), the approval
+gate and the policy engine decide with the shared library `bulletproof-core`, of which the plugin carries a copy. The decisions are meant to be the same as before. When the
 library cannot be loaded, the hook's own code decides.
 
 ## Commands
