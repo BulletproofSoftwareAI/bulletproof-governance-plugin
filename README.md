@@ -205,9 +205,9 @@ busy machine can still fail them.
 ## Media
 
 An explainer video, briefing doc, and [slide deck](media/bulletproof-governance-plugin-deck.pdf)
-(generated with NotebookLM from the docs above) live in [`media/`](media/). The overview infographic is
-`docs/media/infographic.png` (shown above). NotebookLM raster text may contain
-minor spelling artifacts.
+live in [`media/`](media/). The overview infographic is `docs/media/infographic.png` (shown above).
+The infographic, the briefing and the deck describe 0.8.0. The video was generated with NotebookLM for
+0.3.14 and may contain minor spelling artifacts.
 
 ## Known issues in this release
 
