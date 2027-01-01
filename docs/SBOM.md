@@ -25,8 +25,9 @@ not MIT, BSD, Apache or PSF licensed: `certifi` is MPL-2.0. trivy reads only
 in it. Regenerate it after any change to the lock; until then it describes the lock as of
 its `metadata.timestamp`. One later lock change was applied by hand on 2026-11-28:
 `portalocker` 3.2.0 → 4.4.2 (commit 16eed13, 2026-11-23; still BSD-3-Clause), one on
-2026-12-19: `httpx` 0.28.1 → 0.29.0 (still BSD-3-Clause), and one on 2027-01-01:
-`pyyaml` 6.0.3 → 6.0.5 (still MIT), so the document matches the
+2026-12-19: `httpx` 0.28.1 → 0.29.0 (still BSD-3-Clause), and two on 2027-01-01:
+`pyyaml` 6.0.3 → 6.0.5 (still MIT) and `qdrant-client` 1.20.0 → 1.20.1 (still
+Apache-2.0), so the document matches the
 current `requirements.txt`:
 
 ```bash
@@ -45,7 +46,7 @@ docker run --rm -v "$PWD":/w -v "$PWD/trivy":/usr/local/bin/trivy:ro -w /w pytho
 | `setuptools` | 84.2.1 | required (build) | MIT | `requirements.in` (`==84.2.1`), `pyproject.toml` build-system (`>=84.2.1`) | Build backend. Not in `requirements.txt`: pip-compile leaves it out of the lock as an unsafe package. Bumped from 75.8.0 to remediate **CVE-2025-47273** (HIGH) and **CVE-2026-59890** (MODERATE). |
 | `httpx` | >=0.29.0 (locked 0.29.0) | optional | BSD-3-Clause | `requirements.in`, `requirements.txt` | HTTP client used by the runtime-security modules (Ollama/embedding calls). |
 | `numpy` | >=1.26.0 (locked 2.4.6) | optional | BSD-3-Clause | `requirements.in`, `requirements.txt` | Vector math for memory-integrity anomaly scoring. |
-| `qdrant-client` | >=1.20.0 (locked 1.20.0) | optional | Apache-2.0 | `requirements.in`, `requirements.txt` | Client for the security Qdrant collections. |
+| `qdrant-client` | >=1.20.1 (locked 1.20.1) | optional | Apache-2.0 | `requirements.in`, `requirements.txt` | Client for the security Qdrant collections. |
 
 ### Component count
 
