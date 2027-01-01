@@ -4,3 +4,14 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    # Wait 14 days, so a bad or hijacked release can be found first; security updates do not wait.
+    cooldown:
+      default-days: 14
+    # The hook venv's Python 3.9 set. Dependabot does not resolve it for 3.9 and proposes versions
+    # that cannot be installed there: portalocker 4+, PyYAML 6.0.4+, pydantic-core 2.47+ and
+    # protobuf 7+ need Python 3.10+ (requires-python on PyPI), and urllib3 is held below 2 for
+    # LibreSSL. `ignore` would also stop these packages in the Python 3.12 set and requirements.txt.
+    # This option is for version updates only; security updates still cover the file. Update it
+    # with the command in its header.
+    exclude-paths:
+      - "scripts/governance-venv-requirements.txt"
