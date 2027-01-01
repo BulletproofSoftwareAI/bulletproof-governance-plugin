@@ -5,7 +5,7 @@
 > listed under [What ships today](#what-ships-today): the engines and the per-host
 > installer scripts the design will replace, with their account-specific HOST
 > CONSTANTS set to an example account. Nothing in a normal plugin install runs as
-> root, and `claude plugin update` never touches this layer.
+> root, and `claude plugin update` never touches this layer. Hardened mode is for macOS only.
 
 ## Why a second tier exists
 
@@ -164,7 +164,7 @@ mid-run), and follow each script's own header (`--status`, `--check`, `--dry-run
 
 ### Platform notes
 
-macOS is the only platform the current scripts support. On Linux, managed settings
+Hardened mode is for macOS only; there is no Linux version. On Linux, managed settings
 live in `/etc/claude-code/managed-settings.json` (the Bulletproof suite's workspace image
 ships its root-owned policy mode there; CONFIGURATION.md, "Root-owned policy
 directory") and `dscl`/`/Library` paths do not exist.

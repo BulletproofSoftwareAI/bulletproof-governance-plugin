@@ -8,6 +8,8 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
 ### Changed
 
+- **The documents state hardened mode as macOS only**, and the README says in general how installed hardened copies are
+  updated, instead of naming one old release.
 - **New overview picture, briefing and slide deck.** They describe 0.8.0 (before: 0.3.14). The video is still the one for 0.3.14.
 - **Newer libraries.** PyYAML **6.0.5** (#89) in `requirements.txt`, the `yaml` extra and the Python 3.12 hook set;
   qdrant-client **1.20.1** (#102) in `requirements.txt` and the Python 3.12 hook set;

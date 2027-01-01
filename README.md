@@ -213,8 +213,8 @@ The infographic, the briefing and the deck describe 0.8.0. The video was generat
 
 - **The approval-bot configuration is still writable by the session on a plugin-only install.** 0.3.5 stops reading the bot token and the approver id from environment variables, but a config file or plugin copy owned by the session's user can be rewritten by that session. Only the root-owned `/usr/local/governance-lib/governance-approval-bot.env` closes this (see `docs/CONFIGURATION.md`).
 - **A file can change between the approval gate's read and the tool's read.** The approval hash covers the canonical tool input and the whole of every referenced file as the gate read it. A file replaced after that is outside what a hook can prevent.
-- **Hardened mode supports macOS only** (see `docs/HARDENED-MODE.md`). The test suite passes on Linux as well as macOS since 0.3.5; the 13 Linux failures listed for 0.3.4 were macOS assumptions in tests.
-- **Installed hardened copies differ from the 0.3.5 pins until reinstalled.** Five pinned files changed, the tripwire among them (see `CHANGELOG.md`, 0.3.5, Upgrade notes).
+- **Hardened mode is for macOS only.** Its installers use macOS accounts and paths, and there is no Linux version (see `docs/HARDENED-MODE.md`). The plugin itself runs on macOS and Linux.
+- **Updating the plugin does not update installed hardened copies.** They are root-owned and stay as installed. After each update read the "Upgrade notes" in `CHANGELOG.md`; when pinned files changed, run the installers of that release again. `/bin/sh scripts/harden-hook-env.sh --status` shows the state of the installed copies.
 - **The timing yardstick's reference is derived, not measured on a quiet machine.** The tests scale their timing bounds by how much slower the machine runs a fixed yardstick than `YARDSTICK_REF_MS` (1.2 ms), a value computed from a run in low-power mode (`change_impact/tests/_harness.py` says how). It should be re-measured on a quiet machine.
 
 ## Place in the Bulletproof suite
