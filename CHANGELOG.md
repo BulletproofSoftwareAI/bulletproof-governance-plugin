@@ -10,7 +10,9 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
 - **New overview picture, briefing and slide deck.** They describe 0.8.0 (before: 0.3.14). The video is still the one for 0.3.14.
 - **Newer libraries.** PyYAML **6.0.5** (#89) in `requirements.txt`, the `yaml` extra and the Python 3.12 hook set;
-  portalocker **4.5.0** (#74) and urllib3 **2.8.1** (#91) in the Python 3.12 hook set. The Python 3.9 hook set stays as it is:
+  qdrant-client **1.20.1** (#102) in `requirements.txt` and the Python 3.12 hook set;
+  portalocker **4.5.0** (#74), urllib3 **2.8.1** (#91) and grpcio **1.86.1** (#103) in the Python 3.12 hook set;
+  fastapi **0.168.3** (#104) for the tests. The Python 3.9 hook set stays as it is:
   these versions need Python 3.10+.
 - **Dependabot waits 14 days** before it proposes a new version, and proposes version updates for the Python 3.9 hook set no longer.
   Security updates are not affected.
