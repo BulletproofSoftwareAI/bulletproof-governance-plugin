@@ -1317,6 +1317,7 @@ def test_a_gate_killed_after_it_used_the_approval_leaves_it_used(gate, approver)
 def test_an_approval_that_cannot_be_marked_as_used_does_not_count(gate, approver, monkeypatch, broken):
     cmd = _approved(gate, approver)
     web = gate._web()
+    sync = web._sync_dir
 
     def fail(*_a, **_k):
         raise OSError("no")
@@ -1328,6 +1329,23 @@ def test_an_approval_that_cannot_be_marked_as_used_does_not_count(gate, approver
         monkeypatch.setattr(web, "_sync_dir", fail)
     ok, why = gate.decide(cmd, now=NOW + 1)
     assert ok is False and "could not be marked as used" in why, why
+    if broken != "link fails":                      # refused before the approval was used
+        if broken == "folder is a file":
+            (approver.requests / web.USED_DIR).unlink()
+        monkeypatch.setattr(web, "_sync_dir", sync)
+        assert gate.decide(cmd, now=NOW + 2)[0] is True
+
+
+@pytest.mark.parametrize("linked", ["requests", "requests/used"])
+def test_a_symlinked_requests_folder_works_and_an_approval_is_one_run(gate, approver, tmp_path, linked):
+    cmd = _approved(gate, approver)
+    folder, real = approver.requests.parent / linked, tmp_path / "elsewhere"
+    if folder.exists():
+        folder.rename(real)
+    else:
+        real.mkdir()
+    folder.symlink_to(real)
+    assert [gate.decide(cmd, now=NOW + n)[0] for n in (1, 2)] == [True, False]
 
 
 def test_two_approvals_of_one_command_are_two_passes(gate, approver):

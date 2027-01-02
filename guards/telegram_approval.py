@@ -437,9 +437,14 @@ def _write_used(used: list[int]) -> None:
     os.replace(tmp, _used_file())
 
 
+class NotMarked(Exception):
+    """A tap arrived and could not be marked as used. It does not count now, and it is not
+    used up either: the caller keeps it at Telegram, so a later check can use it."""
+
+
 def _mark_used(update_id: int) -> bool:
-    """Use an approval up. False when another check used it first or the mark cannot be
-    written: the approval does not count then."""
+    """Use an approval up. True: marked, it counts. False: another check used it first.
+    NotMarked, with the reason for the operator: neither."""
     try:
         with _used_lock():
             used = _load_used()
@@ -447,8 +452,11 @@ def _mark_used(update_id: int) -> bool:
                 return False
             _write_used(used + [update_id])
             return True
-    except OSError:
-        return False
+    except BlockingIOError:
+        why = f"another check holds {_used_file()}.lock"
+    except OSError as exc:
+        why = f"{_used_file()} cannot be written ({exc.strerror or type(exc).__name__})"
+    raise NotMarked(f"your approval arrived but could not be marked as used: {why}")
 
 
 def _pending_digests(exclude: str) -> list[str]:
@@ -560,7 +568,7 @@ def await_approval(digest: str, timeout: int = 300, poll: int = 3) -> tuple[bool
     d = normalize(digest)
     deadline = time.time() + timeout
     not_before = int(time.time()) - 5
-    offset = _load_offset()
+    offset, problem = _load_offset(), ""
 
     while time.time() < deadline:
         resp = _api(token, "getUpdates", {
@@ -576,7 +584,7 @@ def await_approval(digest: str, timeout: int = 300, poll: int = 3) -> tuple[bool
             time.sleep(poll)
             continue
 
-        pending, used, hold = _pending_digests(d), _load_used(), None
+        pending, used, hold, problem = _pending_digests(d), _load_used(), None, ""
         for upd in resp.get("result", []):
             uid = int(upd.get("update_id", 0))
             offset = max(offset, uid + 1)
@@ -584,8 +592,13 @@ def await_approval(digest: str, timeout: int = 300, poll: int = 3) -> tuple[bool
                 continue
             why = _classify(upd, approver, d, not_before)
             if why == "ok":
-                if not _mark_used(uid):
-                    continue
+                try:
+                    if not _mark_used(uid):
+                        continue
+                except NotMarked as exc:
+                    problem = str(exc)
+                    hold = uid if hold is None else min(hold, uid)
+                    break
                 _save_offset(offset, hold)
                 # Record HERE, where the verified update is in hand. Returning a
                 # bare True and letting the caller record was the shape that let a
@@ -614,8 +627,11 @@ def await_approval(digest: str, timeout: int = 300, poll: int = 3) -> tuple[bool
             if _held_for_other(upd, approver, pending):
                 hold = uid if hold is None else min(hold, uid)
         _save_offset(offset, hold)
+        offset = offset if hold is None else min(offset, hold)   # asking past it deletes it too
         time.sleep(1)
 
+    if problem:     # a new wait ignores requests sent before it started (not_before)
+        return False, f"{problem}. When that is corrected, send a new request and wait again"
     return False, f"no operator approval within {timeout}s"
 
 
@@ -772,15 +788,20 @@ def verify_live(digest: str, wait: int = 0) -> tuple[bool, str]:
                 return False, "getUpdates refused: a webhook is bound to this bot"
             return False, f"Telegram unreachable: {desc[:120]}"
 
-        pending, used, hold = _pending_digests(d), _load_used(), None
+        pending, used, hold, problem = _pending_digests(d), _load_used(), None, ""
         for upd in resp.get("result", []):
             uid = int(upd.get("update_id", 0))
             offset = max(offset, uid + 1)
             if uid in used:
                 continue
             if _classify(upd, approver, d, 0) == "ok":
-                if not _mark_used(uid):
-                    continue
+                try:
+                    if not _mark_used(uid):
+                        continue
+                except NotMarked as exc:
+                    problem = str(exc)
+                    hold = uid if hold is None else min(hold, uid)
+                    break
                 _save_offset(offset, hold)
                 _record_verified(d, upd, approver)     # audit trail only
                 cb = upd.get("callback_query")
@@ -798,8 +819,12 @@ def verify_live(digest: str, wait: int = 0) -> tuple[bool, str]:
             if _held_for_other(upd, approver, pending):
                 hold = uid if hold is None else min(hold, uid)
         _save_offset(offset, hold)
+        offset = offset if hold is None else min(offset, hold)   # asking past it deletes it too
 
         if time.time() >= deadline:
+            if problem:
+                return False, (f"{problem}. When that is corrected, run the same action again; no new "
+                               "tap is needed while Telegram keeps this one (up to 24 hours)")
             return False, "no verified approval yet"
         time.sleep(1)
 

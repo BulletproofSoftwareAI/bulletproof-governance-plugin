@@ -231,8 +231,9 @@ It is off unless a config file selects it.
   reused.
 - **The install gate** refuses first and finds the approval when the identical command is run
   again. It uses the approval up before the command may start, with the file
-  `<approvals>/requests/used/<id>`: one approval is one run. The approvals directory must allow
-  hard links; where the file cannot be made, the command is refused. Do not clear `used/`
+  `<approvals>/requests/used/<id>`: one approval is one run. `requests/` may be a symbolic link to
+  a folder of the requesting account. The file system must allow hard links; where the file
+  cannot be made, the command is refused. Do not clear `used/`
   while a request in it can still be open (8 minutes).
 - **The decision file** — JSON with `id`, `decision` (`approve` or `deny`), `by`,
   `decided` and `request_sha256` (the SHA-256 of the request file's bytes as the approver

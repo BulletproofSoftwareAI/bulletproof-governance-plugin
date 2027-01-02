@@ -435,7 +435,8 @@ def read_decision(cfg: Config, rid: str, request_sha256: str) -> tuple:
 #   - The mark is written under a temporary name, synced, and linked to its own name. The
 #     link is one step and fails when the name exists: of two calls at once, one passes.
 #   - A gate that stops after the link and before its answer has used the approval up.
-#   - Whatever goes wrong here is a refusal.
+#   - Whatever goes wrong here is a refusal. Both folders are synced once before the link, so
+#     a folder that cannot be synced is refused while the approval is still unused.
 # The mark names the tool call that used the approval (a hash of its id). When the same call
 # is judged twice (the gate is registered twice) it passes both times: it still runs once.
 # LIMIT: the mark is the requester's own file. An account that deletes it can use the
@@ -445,7 +446,7 @@ USED = "the approval was used already"
 
 
 def _sync_dir(path: Path) -> None:
-    fd = os.open(str(path), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    fd = os.open(str(path), os.O_RDONLY | os.O_DIRECTORY)
     try:
         os.fsync(fd)
     finally:
@@ -480,6 +481,8 @@ def use_approval(cfg: Config, rid: str, call: str = ""):
                        sort_keys=True) + "\n").encode("utf-8")
     try:
         os.makedirs(str(folder), mode=0o750, exist_ok=True)
+        _sync_dir(folder)
+        _sync_dir(cfg.requests)
         _write_private(cfg, tmp, data, os.O_EXCL, sync=True)
         try:
             os.link(str(tmp), str(final))

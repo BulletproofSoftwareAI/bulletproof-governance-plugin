@@ -537,6 +537,59 @@ def _lock_held():
 
 
 check("a held lock is a refusal within seconds", _lock_held(), ([False], True))
+
+
+def _kept(obstacle, ask):
+    """`ask` while a mark cannot be made, then verify_live for A, A and B without the
+    obstacle. Returns (first verdict, its reason, offset saved by it, later verdicts)."""
+    import fcntl
+    import time
+    tmp = Path(tempfile.mkdtemp())
+    saved = (T._api, T.load_config, T._record_verified, T._PENDING_DIR, T.OFFSET_FILE)
+    updates = [_tap(10, A_DIG), _tap(11, B_DIG)]
+    for u in updates:                           # await_approval ignores an older request
+        u["callback_query"]["message"]["date"] = int(time.time())
+    fake = _FakeTelegram(updates)
+    T._api, T.load_config = fake.api, (lambda: ("token-not-used", APPROVER))
+    T._record_verified = lambda d, u, a: d
+    T._PENDING_DIR, T.OFFSET_FILE = tmp / "pending", tmp / "offset"
+    T._PENDING_DIR.mkdir()
+    for d in (A_DIG, B_DIG):
+        (T._PENDING_DIR / f"{d}.json").write_text("{}")
+    lock = None
+    if obstacle == "lock busy":
+        lock = open(tmp / "offset.used.lock", "w")
+        fcntl.flock(lock, fcntl.LOCK_EX)
+    elif obstacle == "write failed":
+        (tmp / "offset.used").mkdir()
+    try:
+        ok, why = ask()
+        offset = T._load_offset()
+        if lock:
+            lock.close()
+        elif obstacle:
+            (tmp / "offset.used").rmdir()
+        return ok, why, offset, [T.verify_live(d)[0] for d in (A_DIG, A_DIG, B_DIG)]
+    finally:
+        T._api, T.load_config, T._record_verified, T._PENDING_DIR, T.OFFSET_FILE = saved
+
+
+for _obstacle, _says in (("lock busy", "another check holds"),
+                         ("write failed", "offset.used cannot be written (")):
+    for _name, _ask in (("verify_live", lambda: T.verify_live(A_DIG)),
+                        ("await_approval", lambda: T.await_approval(A_DIG, timeout=1, poll=1))):
+        _ok, _why, _offset, _later = _kept(_obstacle, _ask)
+        check(f"{_name}, {_obstacle}: refused, and the reason says so",
+              (_ok, "could not be marked as used" in _why and _says in _why), (False, True))
+        check(f"{_name}, {_obstacle}: the saved offset stays at or below the tap",
+              _offset <= 10, True)
+        check(f"{_name}, {_obstacle}: the tap passes once later, and so does the next one",
+              _later, [True, False, True])
+
+# A check that polls more than once asks Telegram again: not past a tap held for another send.
+check("a waiting check keeps the tap of another pending send",
+      _kept("", lambda: T.verify_live("e" * 64, wait=2))[3], [True, False, True])
+
 # A tap for content that is no longer pending is not held forever.
 check("a tap for a digest that is not pending is not held",
       _two_pending([_tap(10, "e" * 64), _tap(11, A_DIG)], [A_DIG, A_DIG]), [True, False])
