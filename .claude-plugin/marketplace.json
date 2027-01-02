@@ -8,7 +8,7 @@
     {
       "name": "governance",
       "description": "Agent governance framework — identity manifests, trust broker, audit bus",
-      "version": "0.8.1",
+      "version": "0.9.0",
       "source": "./",
       "author": {
         "name": "bulletproofsoftware-ai"

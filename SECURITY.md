@@ -22,7 +22,7 @@ remediation timeline after triage.
 
 ## Supported versions
 
-This project is pre-1.0 (the `0.8.x` line). Security fixes are applied to the
+This project is pre-1.0 (the `0.9.x` line). Security fixes are applied to the
 `main` branch. Pin to a commit SHA if you need a stable reference.
 
 ## Scope
