@@ -25,9 +25,9 @@ not MIT, BSD, Apache or PSF licensed: `certifi` is MPL-2.0. trivy reads only
 in it. Regenerate it after any change to the lock; until then it describes the lock as of
 its `metadata.timestamp`. One later lock change was applied by hand on 2026-11-28:
 `portalocker` 3.2.0 → 4.4.2 (commit 16eed13, 2026-11-23; still BSD-3-Clause), one on
-2026-12-19: `httpx` 0.28.1 → 0.29.0 (still BSD-3-Clause), and two on 2027-01-01:
-`pyyaml` 6.0.3 → 6.0.5 (still MIT) and `qdrant-client` 1.20.0 → 1.20.1 (still
-Apache-2.0), so the document matches the
+2026-12-19: `httpx` 0.28.1 → 0.29.0 (still BSD-3-Clause), and three on 2027-01-01:
+`pyyaml` 6.0.3 → 6.0.5 (still MIT), `qdrant-client` 1.20.0 → 1.20.1 (still
+Apache-2.0) and `protobuf` 7.35.1 → 7.37.1 (still BSD-3-Clause), so the document matches the
 current `requirements.txt`:
 
 ```bash
