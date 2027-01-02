@@ -61,6 +61,8 @@ deliberately no subcommand that records one without Telegram's say-so.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
 import json
 import os
 import re
@@ -372,10 +374,6 @@ def _save_offset(v: int, hold: int | None = None) -> None:
         OFFSET_FILE.write_text(str(v))
     except OSError:
         pass
-    # Telegram has deleted everything below v, so their "used" marks can go.
-    used = _load_used()
-    if any(u < v for u in used):
-        _write_used({u for u in used if u >= v})
 
 
 # TWO PENDING SENDS (fixed 0.3.4). Checking send B used to save the offset past send A's
@@ -395,23 +393,62 @@ def _used_file() -> Path:
     return OFFSET_FILE.with_name(OFFSET_FILE.name + ".used")
 
 
-def _load_used() -> set[int]:
+# A mark outlives the saved offset: a parallel check may have read the update before that
+# offset was saved, and would find no mark. So the newest marks stay, oldest first.
+_USED_KEPT = 1000
+
+
+def _load_used() -> list[int]:
     try:
-        return {int(x) for x in json.loads(_used_file().read_text())}
+        return [int(x) for x in json.loads(_used_file().read_text())]
     except (OSError, ValueError, TypeError):
-        return set()
+        return []
 
 
-def _write_used(used: set[int]) -> None:
+@contextlib.contextmanager
+def _used_lock():
+    """One check at a time reads and writes the used marks. OSError when it cannot lock
+    within 2 s: a hook that waits longer than its timeout is stopped, and that is a pass."""
+    path = _used_file().with_name(_used_file().name + ".lock")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(path), os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
     try:
-        _used_file().parent.mkdir(parents=True, exist_ok=True)
-        _used_file().write_text(json.dumps(sorted(used)))
+        deadline = time.monotonic() + 2
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.02)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _write_used(used: list[int]) -> None:
+    """Replace the file in one step, so a check that stops here leaves the old marks."""
+    tmp = _used_file().with_name(_used_file().name + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(json.dumps(used[-_USED_KEPT:]))
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, _used_file())
+
+
+def _mark_used(update_id: int) -> bool:
+    """Use an approval up. False when another check used it first or the mark cannot be
+    written: the approval does not count then."""
+    try:
+        with _used_lock():
+            used = _load_used()
+            if update_id in used:
+                return False
+            _write_used(used + [update_id])
+            return True
     except OSError:
-        pass
-
-
-def _mark_used(update_id: int) -> None:
-    _write_used(_load_used() | {update_id})
+        return False
 
 
 def _pending_digests(exclude: str) -> list[str]:
@@ -547,7 +584,8 @@ def await_approval(digest: str, timeout: int = 300, poll: int = 3) -> tuple[bool
                 continue
             why = _classify(upd, approver, d, not_before)
             if why == "ok":
-                _mark_used(uid)
+                if not _mark_used(uid):
+                    continue
                 _save_offset(offset, hold)
                 # Record HERE, where the verified update is in hand. Returning a
                 # bare True and letting the caller record was the shape that let a
@@ -741,7 +779,8 @@ def verify_live(digest: str, wait: int = 0) -> tuple[bool, str]:
             if uid in used:
                 continue
             if _classify(upd, approver, d, 0) == "ok":
-                _mark_used(uid)
+                if not _mark_used(uid):
+                    continue
                 _save_offset(offset, hold)
                 _record_verified(d, upd, approver)     # audit trail only
                 cb = upd.get("callback_query")

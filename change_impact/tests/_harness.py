@@ -116,8 +116,19 @@ _TIMING_LOGGED = set()
 # YARDSTICK_REF_MS is the yardstick at the speed where the reference machine just meets the
 # tightest bound (test_fuzz, 50 ms). It was derived, not read off a quiet run: on an Apple
 # M4 Max in low-power mode under /usr/bin/python3 3.9.6 the yardstick took 2.6 ms while the
-# slowest fuzz input took 100 to 107 ms, and 2.6 * 50 / 107 = 1.2. To re-measure on a quiet
-# machine: cd change_impact/tests && /usr/bin/python3 -c "import _harness as H; print(H.yardstick_ms())"
+# slowest fuzz input took 100 to 107 ms, and 2.6 * 50 / 107 = 1.2.
+#
+# How to measure it (not done yet):
+#   1. A quiet machine: mains power, low-power mode off, no builds, containers or other
+#      sessions, and a 1-minute load (`uptime`) below 1 for some minutes.
+#   2. Five times, a minute apart: cd change_impact/tests &&
+#      /usr/bin/python3 -c "import _harness as H; print(H.yardstick_ms())"
+#      The values should lie within 10 % of each other; if not, the machine is not quiet.
+#      Y is the smallest.
+#   3. In the same state and with the same Python, take the slowest input's time of
+#      test_fuzz.py in five runs. F is the smallest of the five.
+#   4. The reference is Y * 50 / F: the yardstick at the speed that just meets the 50 ms bound.
+#      Write it here with the machine, the Python version, Y and F.
 YARDSTICK_REF_MS = 1.2
 YARDSTICK_ROUNDS = 7
 _YARDSTICK_TEXT = "; ".join(

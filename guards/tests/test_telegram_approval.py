@@ -464,6 +464,79 @@ check("checking A first approves A and leaves B's earlier tap for B's retry",
 check("a used approval is not reused while an older tap is held",
       _two_pending([_tap(10, B_DIG), _tap(11, A_DIG)], [A_DIG, A_DIG, B_DIG, B_DIG]),
       [True, False, True, False])
+
+
+def _parallel(n):
+    """n checks for one tap, all past their read of the used marks before one marks it."""
+    import threading
+    barrier, results, mark = threading.Barrier(n), [], T._mark_used
+
+    def together(uid):
+        barrier.wait(30)
+        return mark(uid)
+    tmp = Path(tempfile.mkdtemp())
+    saved = (T._api, T.load_config, T._record_verified, T._PENDING_DIR, T.OFFSET_FILE, T._mark_used)
+    T._api = lambda token, method, params=None, timeout=30: {"ok": True, "result": [_tap(10, A_DIG)]}
+    T.load_config = lambda: ("token-not-used", APPROVER)
+    T._record_verified = lambda d, u, a: d
+    T._PENDING_DIR, T.OFFSET_FILE, T._mark_used = tmp / "pending", tmp / "offset", together
+    try:
+        threads = [threading.Thread(target=lambda: results.append(T.verify_live(A_DIG)[0]))
+                   for _ in range(n)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        return sorted(results)
+    finally:
+        (T._api, T.load_config, T._record_verified, T._PENDING_DIR, T.OFFSET_FILE,
+         T._mark_used) = saved
+
+
+check("of parallel checks for one tap exactly one is approved", _parallel(4),
+      [False, False, False, True])
+
+
+def _unwritable_mark():
+    """The used marks cannot be replaced: a directory is in their place."""
+    place = T._used_file
+
+    def blocked():
+        path = place()
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+    T._used_file = blocked
+    try:
+        return _two_pending([_tap(10, A_DIG)], [A_DIG])
+    finally:
+        T._used_file = place
+
+
+check("a tap that cannot be marked as used is not an approval", _unwritable_mark(), [False])
+
+
+def _lock_held():
+    """Another process of the same account holds the lock: refused soon, never a long wait."""
+    import fcntl
+    import time
+    place, held = T._used_file, []
+
+    def locked():
+        path = place()
+        if not held:
+            held.append(open(path.with_name(path.name + ".lock"), "w"))
+            fcntl.flock(held[0], fcntl.LOCK_EX)
+        return path
+    T._used_file = locked
+    start = time.monotonic()
+    try:
+        return _two_pending([_tap(10, A_DIG)], [A_DIG]), time.monotonic() - start < 15
+    finally:
+        T._used_file = place
+        held[0].close()
+
+
+check("a held lock is a refusal within seconds", _lock_held(), ([False], True))
 # A tap for content that is no longer pending is not held forever.
 check("a tap for a digest that is not pending is not held",
       _two_pending([_tap(10, "e" * 64), _tap(11, A_DIG)], [A_DIG, A_DIG]), [True, False])

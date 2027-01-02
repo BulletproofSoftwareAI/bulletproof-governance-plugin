@@ -4,6 +4,33 @@ All notable changes to this plugin. Versions follow semver; the version source i
 `.claude-plugin/plugin.json` (mirrored in `plugin.json`, `.claude-plugin/marketplace.json`
 and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
+## Unreleased
+
+### Changed
+
+- **An approval of the install gate is good for one run.** Until now the approved command passed as often as it was
+  run until the request expired (at most 8 minutes). Now the gate uses the approval up before the command may start:
+  a second run, a run at the same time, and a run after the gate was stopped in between are refused and sent to the
+  approver again. An approval is still good only for the same command text, directory and session. If you run an
+  approved command again, expect to be asked again. The gate notes used approvals in `requests/used/` of the approvals
+  directory; where it cannot, the command is refused. The session's own account can delete these notes, so this does
+  not stop a session that sets out to reuse an approval within the 8 minutes (`SECURITY.md`).
+- **A Telegram approval is used up in one step.** Two checks at the same moment can no longer both pass on one tap,
+  and a tap that cannot be marked as used does not count.
+- **With a root-owned policy directory (`GOVERNANCE_POLICY_DIR`), `OLLAMA_URL` is ignored.** The memory and threat
+  checks ask the address in `ollama_url` of that directory's `security-config.yaml`, or `http://localhost:11434`, and
+  do not use a proxy or certificate setting from the environment. Without a policy directory nothing changes.
+
+### Upgrading
+
+- A request for an install command that is open during the update is asked again.
+- If you use a policy directory and set the Ollama address with `OLLAMA_URL`, write it as root into
+  `ollama_url` in `<policy directory>/security-config.yaml` before you update.
+- The pins of the hardened installers do not change, so none of them has to run again. If you installed a root-owned
+  copy of the Telegram approver, replace it from this release's checkout:
+  `sudo install -o root -g wheel -m 0644 guards/telegram_approval.py "$HOME/.claude/scripts/governance/telegram_approval.py"`.
+  If your policy directory setup uses a root-owned copy of the plugin, replace that copy with this release.
+
 ## 0.8.1 — 2027-01-01
 
 ### Changed

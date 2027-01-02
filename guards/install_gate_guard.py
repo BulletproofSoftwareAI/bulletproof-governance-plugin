@@ -21,7 +21,7 @@ THE DECISION (operator ruling 2 for 0.3.8, 2026-11-19: "Allowlist, refusals to a
     command this guard cannot read plainly, goes to the 0.3.7 web approver
     (guards/web_approval.py, which must sit next to this file): the guard files the request
     and refuses; after a person approves it in the home app the identical command passes
-    until the request expires. No approver: refused. See "the allowlist" below; the reader
+    once, before the request expires. No approver: refused. See "the allowlist" below; the reader
     described next is what decides "cannot be read plainly" and what the approver is told.
 
 OPT-IN, LIKE THE OTHER GUARDS
@@ -1692,7 +1692,8 @@ def log_event(pol, event: str, package, reason: str, request=None) -> bool:
 #       this reader cannot read plainly, goes to the web approver of 0.3.7;
 #   (c) the guard has 20 s and a person needs longer, so the guard files the request and
 #       refuses; once a person approves it in the home app, the IDENTICAL command passes
-#       until the request expires (at most MAX_WAIT of web_approval, 8 minutes).
+#       one time (web_approval.OneUse), before the request expires (at most MAX_WAIT of
+#       web_approval, 8 minutes).
 # No approver configured, or one that cannot be used: the command is refused (fail closed).
 
 _EXACT_HEAD = ("pip", "install", "--no-deps", "--only-binary=:all:")
@@ -2036,6 +2037,19 @@ def _approver_config():
     return _web().load_config()
 
 
+_CALL = [""]               # the id of the tool call being judged ("" when it has none)
+
+
+def _note_call(payload) -> None:
+    call = payload.get("tool_use_id") if isinstance(payload, dict) else ""
+    _CALL[0] = call if isinstance(call, str) else ""
+
+
+def _one_use():
+    """The web approver for this call: an approval it returns is used up."""
+    return _web().OneUse(_web(), _CALL[0])
+
+
 def _stable(reason: str) -> str:
     """The reason without the parts that change from one call to the next (an age)."""
     return re.sub(r"\b\d+(?:\.\d+)? days ago", "recently", safe_reason(reason))
@@ -2048,9 +2062,8 @@ def _ask_summary(reason: str, cmd: str, where: str = "", session: str = "") -> s
             f"Why: {_stable(reason)}\n"
             f"Directory: {where or '(not given)'}\n"
             f"Session: {session or '(not given)'}\n"
-            "An approval lets this exact command text run, as often as it is run, until "
-            "the request expires; the files it reads (a requirements file, package.json) "
-            "may change in that time.\n"
+            "An approval lets this exact command text run once, before the request expires; "
+            "the files it reads (a requirements file, package.json) may change until then.\n"
             "Approve only if this exact command may run (it can install software):\n\n"
             f"{cmd}")
 
@@ -2132,7 +2145,7 @@ def ask_approver(cmd: str, reason: str, now: float, pol=None, event: str = "refu
     call: `event` (refused, registry-miss) when it ends in a refusal, else the approver's
     outcome (approval-requested, approval-pending, approved, approver-denied)."""
     try:
-        wa = _web()
+        wa = _one_use()
         cfg = _approver_config()
     except Exception as exc:  # noqa: BLE001
         name = type(exc).__name__
@@ -2287,6 +2300,7 @@ def main() -> None:
         raise ValueError("hook input is not a JSON object")
     if payload.get("tool_name") != "Bash":
         return
+    _note_call(payload)
     tool_input = payload.get("tool_input")
     cmd = tool_input.get("command") if isinstance(tool_input, dict) else None
     if not isinstance(cmd, str) or not cmd:
@@ -2300,7 +2314,7 @@ def main() -> None:
 def _core_host_approver():
     """The web approver beside this file, as InstallGateHost asks for it: ``(module,
     config)``, or what loading it raises (NotConfigured: no approver)."""
-    return _web(), _approver_config()
+    return _one_use(), _approver_config()
 
 
 def _load_core():
@@ -2316,6 +2330,9 @@ def _load_core():
             "bulletproof_core.adapters.claude_code_hook", "bulletproof_core.policies",
             "bulletproof_core.policies.install_gate_guard",
             "bulletproof_core.policies.install_gate_host"])
+        # The approver reads this file's words: the core's copy still says that an approval
+        # holds until the request expires.
+        guard._ask_summary = _ask_summary
         policies.register("install_gate_guard", guard.InstallGateGuard(host.InstallGateHost(
             root_policy_dirs=ROOT_POLICY_DIRS, user_policy_dir=USER_POLICY_DIR,
             default_log=_default_log, approver=_core_host_approver,
@@ -2327,11 +2344,13 @@ def _load_core():
         return None
 
 
-def _is_object(raw):
+def _object(raw):
+    """The payload; None when it is no JSON object (main() blocks it, in this file's words)."""
     try:
-        return isinstance(json.loads(raw.decode("utf-8")), dict)
-    except Exception:  # noqa: BLE001 - main() blocks it, in this file's words
-        return False
+        doc = json.loads(raw.decode("utf-8"))
+    except Exception:  # noqa: BLE001
+        return None
+    return doc if isinstance(doc, dict) else None
 
 
 def run_hook():
@@ -2344,8 +2363,9 @@ def run_hook():
         first, raw = sys.stdin, b""
         try:
             raw = first.buffer.read()
+            _note_call(_object(raw))
             sys.stdin = io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8")
-            code = hook.main(["install_gate_guard"]) if _is_object(raw) else None
+            code = hook.main(["install_gate_guard"]) if _object(raw) is not None else None
         except BaseException as exc:  # noqa: BLE001 - its entry blocks on a policy's faults;
             # this is for an entry that breaks itself: an uncaught error would pass the call
             print(f"install gate: the vendored bulletproof-core did not decide "

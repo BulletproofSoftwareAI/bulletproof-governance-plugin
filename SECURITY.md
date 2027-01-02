@@ -98,8 +98,10 @@ What the default tier does guarantee since the 2026-11-10 review fixes:
   inside every substitution, `sh -c` string and comment; unbalanced quotes), goes to the
   0.3.7 web approver; (3) the guard has 20 s under the launcher and a person needs longer,
   so the guard writes the request and refuses, saying so; once a person approves it in the
-  home app, the IDENTICAL command passes until the request expires (at most 8 minutes, and
-  for as many runs as are made in that time). The approval is bound to the command, the
+  home app, the IDENTICAL command passes once, before the request expires (at most 8
+  minutes). The approval is used up before the command may start: a second run, a run at the
+  same time and a run after the gate was stopped in between are refused and asked again, and
+  an approval that cannot be marked as used does not count. The approval is bound to the command, the
   working directory and the session it was asked from (all three shown to the approver) by the
   request's `content_sha256` and to the exact request text the guard would write: a request
   file rewritten by the session (to show the approver a harmless summary, or a later
@@ -115,9 +117,12 @@ What the default tier does guarantee since the 2026-11-10 review fixes:
   formatting or bidi character, or carrying a `user:password@` part, which is never sent)
   is refused, not routed (fix-confirmation review `review-4.9-install-gate-c9`, HIGH 1 and
   2: a mask and a cut had let the approver see other text than what runs). Accepted after
-  c9: (y) an approval covers the command TEXT for as many runs as are made before the
-  request expires (at most 8 minutes); files the command reads (a requirements file,
-  package.json) can change in that time; the request says so; (z) the guard reads at most
+  c9: (y) an approval covers the command TEXT for one run; files the command reads (a
+  requirements file, package.json) can change until that run; the request says so. The mark
+  that an approval is used (`requests/used/<id>`) belongs to the session's own account: a
+  session that deletes it can use the approval again until the request expires (at most 8
+  minutes). A command that another hook or a permission rule stops after the gate has still
+  used its approval; (z) the guard reads at most
   256 request files (the first 1024 names in sorted order): a session that fills the
   requests directory can keep a real approval from being found, which is a refusal, never
   a pass; inline code that installs without any listed primitive (urllib plus zipfile into
@@ -202,9 +207,10 @@ What the default tier does guarantee since the 2026-11-10 review fixes:
   system) would then pass the ownership checks. Install the root-owned config
   (`/usr/local/governance-lib/governance-approver.env`) where that matters; the Bulletproof
   stack does. (b) In web mode the Telegram checks run in threads that are abandoned when
-  the hook answers; one stopped in the middle of writing the Telegram approver's offset or
-  `.used` file can leave it truncated (non-atomic `write_text`), which widens a window
-  that already existed when the hook was killed. (c) Two tests cannot fail on the check
+  the hook answers; one stopped in the middle of writing the Telegram approver's offset file can leave it
+  truncated (non-atomic `write_text`): updates are then read again, and the `.used` file,
+  replaced in one step, still refuses the approvals already used. The session's own account
+  can delete `.used`; an approval Telegram still returns then counts again. (c) Two tests cannot fail on the check
   they name (`test_decisions_directory_open_never_blocks` and the `{id}.result.json` case
   of the requests-directory FIFO test): an `lstat` and a random temp name catch the FIFO
   first. The O_NONBLOCK they name stays in the code.
@@ -296,9 +302,10 @@ default, loudly (session-start message and `<data>/logs/policy-errors.log`). The
 environment overrides that could loosen the guard are then ignored, and an entry in the
 agent-writable manifest registry can only narrow the policy manifest. Known limitations
 of that mode: the session can delete its registry entry or change its session id, so
-per-delegation narrowing is advisory (never beyond the policy manifest); the service
-endpoints (`OLLAMA_URL`, `QDRANT_URL`, `OLLAMA_MODEL`, `SECURITY_DASHBOARD_PORT`) are
-still read from the environment, so pin them in managed settings. In that mode the hook
+per-delegation narrowing is advisory (never beyond the policy manifest);
+`QDRANT_URL`, `OLLAMA_MODEL` and `SECURITY_DASHBOARD_PORT` are still read from the
+environment, so pin them in managed settings (the Ollama address of the embedding checks
+comes only from the policy file). In that mode the hook
 wrappers and hooks also ignore the environment variables that pick code, the interpreter,
 the secrets helper or a kill switch (docs/CONFIGURATION.md, "Root-owned policy
 directory"); `/usr/bin/python3` is trusted by its location.

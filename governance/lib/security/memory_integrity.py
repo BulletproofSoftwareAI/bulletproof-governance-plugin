@@ -19,6 +19,7 @@ import numpy as np
 
 from governance.lib.audit_bus import (
     AuditBus, EventType, record_decision, report_unrecorded)
+from governance.lib.paths import policy_mode
 from governance.lib.security.security_config import SecurityConfig, redact_url, url_credential_refusal
 
 logger = logging.getLogger("governance.security.memory_integrity")
@@ -71,7 +72,8 @@ class EmbeddingClient:
     @property
     def client(self) -> httpx.Client:
         if self._client is None:
-            self._client = httpx.Client(timeout=30.0)
+            # Policy mode: the address is the policy file's, so no proxy from the environment.
+            self._client = httpx.Client(timeout=30.0, trust_env=not policy_mode())
         return self._client
 
     MAX_EMBED_CHARS = 8192
