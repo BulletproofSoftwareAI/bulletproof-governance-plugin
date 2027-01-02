@@ -581,6 +581,7 @@ def await_approval(digest: str, timeout: int = 300, poll: int = 3) -> tuple[bool
             if "conflict" in desc.lower() or "webhook" in desc.lower():
                 return False, ("getUpdates refused: a webhook is bound to this bot. "
                                "Use a bot with no webhook.")
+            problem = f"Telegram unreachable: {desc[:120]}"
             time.sleep(poll)
             continue
 

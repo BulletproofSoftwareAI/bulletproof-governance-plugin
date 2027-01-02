@@ -568,7 +568,7 @@ class _Bounded:
         def run():
             try:
                 ok, why = self.fn()
-                box["answer"] = (ok is True, str(why)[:200])
+                box["answer"] = (ok is True, " ".join(str(why).split())[:400])
             except Exception as exc:  # noqa: BLE001
                 box["answer"] = (False, f"check failed ({type(exc).__name__})")
         self.box = box
@@ -684,16 +684,20 @@ def request_and_wait(cfg: Config, digest: str, tool: str, summary: str,
 
         if mono() >= deadline:
             if checker is not None and checker.thread is not None:
-                answer = checker.take(wait=SECOND_APPROVER_BOUND)
-                if answer is not None and answer[0]:
-                    approvers["telegram"] = {"state": "approved", "detail": answer[1]}
+                answer = checker.take(wait=SECOND_APPROVER_BOUND) \
+                    or (False, "approval check did not answer in time")
+                approvers["telegram"] = {"state": "approved" if answer[0] else "pending",
+                                         "detail": answer[1]}
+                if answer[0]:
                     return finish(True, "telegram", "telegram", answer[1])
             if approvers["web"]["state"] == "pending" and ignored:
                 approvers["web"]["detail"] = "ignored: " + "; ".join(ignored)
             waited = int(deadline - t0)
+            tg_why = approvers["telegram"]["detail"]
             return finish(False, "none", "",
                           f"no decision within {waited} s"
-                          + (f" (ignored: {'; '.join(ignored)})" if ignored else ""))
+                          + (f" (ignored: {'; '.join(ignored)})" if ignored else "")
+                          + (f"; Telegram: {tg_why}" if tg_why else ""))
         sleep(max(0.0, min(POLL_SECONDS, deadline - mono())))
 
 

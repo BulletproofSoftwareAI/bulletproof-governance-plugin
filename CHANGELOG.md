@@ -18,7 +18,8 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 - **A Telegram approval is used up in one step.** Two checks at the same moment can no longer both pass on one tap.
   While a tap cannot be marked as used (another check holds the lock, or the file cannot be written), the check is
   refused and says why, and the tap is kept: the next check can use it, for as long as Telegram keeps it (up to
-  24 hours). A check that waits no longer drops a tap that belongs to another pending send.
+  24 hours). With the web approver on and Telegram as the second approver, a refusal without a decision names the
+  reason of the Telegram check too. A check that waits no longer drops a tap that belongs to another pending send.
 - **With a root-owned policy directory (`GOVERNANCE_POLICY_DIR`), `OLLAMA_URL` is ignored.** The memory and threat
   checks ask the address in `ollama_url` of that directory's `security-config.yaml`, or `http://localhost:11434`, and
   do not use a proxy or certificate setting from the environment. Without a policy directory nothing changes.

@@ -586,6 +586,17 @@ for _obstacle, _says in (("lock busy", "another check holds"),
         check(f"{_name}, {_obstacle}: the tap passes once later, and so does the next one",
               _later, [True, False, True])
 
+# A wait that never reached Telegram says so, not only that nobody approved.
+_api_was, _config_was = T._api, T.load_config
+T._api = lambda *a, **k: {"ok": False, "description": "timed out"}
+T.load_config = lambda: ("token-not-used", APPROVER)
+try:
+    _ok, _why = T.await_approval(A_DIG, timeout=1, poll=1)
+finally:
+    T._api, T.load_config = _api_was, _config_was
+check("await_approval names an unreachable Telegram", (_ok, "Telegram unreachable: timed out" in _why),
+      (False, True))
+
 # A check that polls more than once asks Telegram again: not past a tap held for another send.
 check("a waiting check keeps the tap of another pending send",
       _kept("", lambda: T.verify_live("e" * 64, wait=2))[3], [True, False, True])

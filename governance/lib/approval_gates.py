@@ -518,13 +518,16 @@ def _bounded_telegram_check(digest: str, bound: float) -> tuple[bool, str, bool]
 
 
 def _web_round(web, cfg, tool_name: str, tool_input: dict, digest: str,
-               telegram_configured: bool, started: float) -> dict:
+               telegram_configured: bool, started: float, first: str = "") -> dict:
     """One request to the web approver, with Telegram as the optional second approver.
     Blocks until the first decision or the request's expiry. Returns evaluate()'s dict.
 
     `started` is the monotonic time at which evaluate() began: the wait is cut so that the
     whole hook ends inside its timeout (guards/web_approval.py, HOOK_TIMEOUT). The request
-    to the operator's phone and every Telegram check run off the main thread, bounded."""
+    to the operator's phone and every Telegram check run off the main thread, bounded.
+
+    `first` is why the Telegram check before this round did not approve; a refusal without
+    a decision names it. A host without a Telegram channel is not told so each time."""
     preview = payload_preview(tool_name, tool_input)
     second = before = None
     if telegram_configured:
@@ -542,16 +545,20 @@ def _web_round(web, cfg, tool_name: str, tool_input: dict, digest: str,
         return {"decision": "allow", "sha256": digest,
                 "reason": f"operator-approved content {digest[:16]} — {out.get('reason')}",
                 "notice": f"Governance: approval request {rid[:8]} released ({out.get('reason')})."}
+    why, first = str(out.get("reason")), " ".join(first.split())[:400]
+    if out.get("winner") == "none" and first and first not in why \
+            and not first.startswith("approval channel not configured"):
+        why = f"{why}; first Telegram check: {first}"
     return {
         "decision": "deny",
         "sha256": digest,
-        "notice": f"Governance: approval request {rid[:8]} not released ({out.get('reason')}).",
+        "notice": f"Governance: approval request {rid[:8]} not released ({why}).",
         "reason": (
             "EXTERNAL COMMUNICATION GATE — operator approval required.\n\n"
             f"Tool:            {tool_name}\n"
             f"Content SHA-256: {display_hash(digest)}\n"
             f"Request:         {rid}\n"
-            f"Gate check:      {out.get('reason')}\n\n"
+            f"Gate check:      {why}\n\n"
             "The request was put in front of the operator in the web home (the "
             "\"Needs you\" list) and was not approved.\n\n"
             "WHAT TO DO NOW:\n"
@@ -629,7 +636,7 @@ def evaluate(tool_name: str, tool_input: dict, gated_skill: bool = False) -> dic
                 return {"decision": "allow", "sha256": digest,
                         "reason": f"operator-approved content {digest[:16]} — {why}"}
             return _web_round(backend[0], backend[1], tool_name, tool_input, digest,
-                              tg_configured, started)
+                              tg_configured, started, first=why)
 
         approved, why, tg_configured = _telegram_check(digest)
         if approved:

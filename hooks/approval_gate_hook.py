@@ -446,7 +446,7 @@ class _GovernanceChannel:
             return {"decision": "allow",
                     "reason": f"operator-approved content {digest[:16]} — {why}"}
         return ag._web_round(backend[0], backend[1], tool_name, tool_input, digest,
-                             tg_configured, started)
+                             tg_configured, started, first=why)
 
     def check(self, digest, wait=0):
         return self._lib()._telegram_check(digest, wait)

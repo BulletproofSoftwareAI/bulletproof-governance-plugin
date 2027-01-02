@@ -867,6 +867,51 @@ def test_telegram_check_that_hangs_cannot_hold_the_web_gate(monkeypatch, tmp_pat
     assert r["decision"] == "deny" and time.time() - started < 6
 
 
+MARK = "your approval arrived but could not be marked as used: offset.used cannot be written"
+
+
+@pytest.mark.parametrize("answers, named", [
+    ([MARK, MARK], [MARK]),                                   # every check says it
+    ([MARK, "Telegram unreachable: x"], [MARK, "Telegram unreachable: x"]),
+    (["no verified approval yet", MARK], [MARK]),             # only the second approver's check
+    ([MARK], [MARK]),                                         # the wait is too short for another
+])
+@pytest.mark.parametrize("way", ["evaluate", "hook"])
+def test_a_refusal_without_a_decision_names_the_telegram_reason(monkeypatch, tmp_path, answers, named, way):
+    class Failing(_Tg):
+        calls = 0
+
+        def verify_live(self, digest, wait=0):
+            self.calls += 1
+            return False, answers[min(self.calls, len(answers)) - 1]
+    mod, _c, tg = _gate(monkeypatch, tmp_path, wait=2, tg=Failing(configured=True))
+    if len(answers) > 1:
+        monkeypatch.setattr(mod, "SECOND_APPROVER_BOUND", 0.5)
+    text = "quarterly board update"
+    if way == "evaluate":
+        r = ag.evaluate(GMAIL, {"body": text})
+    else:
+        spec = importlib.util.spec_from_file_location("_hook_under_test", HOOK)
+        hook = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(hook)
+        [host] = [c for c in vars(hook).values() if isinstance(c, type) and "interactive" in vars(c)]
+        h = object.__new__(host)
+        monkeypatch.setattr(host, "_lib", lambda self: ag)
+        r = h.interactive(GMAIL, {"body": text}, DIGEST, time.monotonic())
+    assert r["decision"] == "deny" and tg.calls >= len(answers)
+    for why in named:
+        assert r["notice"].count(why) == 1 and r["reason"].count(why) == 1, r
+    assert text not in r["notice"] + r["reason"]
+
+
+def test_a_second_approver_that_does_not_answer_is_named(web, cfg, monkeypatch):
+    monkeypatch.setattr(web, "SECOND_APPROVER_BOUND", 0.3)
+    monkeypatch.setattr(web, "POLL_SECONDS", 0.05)
+    out = web.request_and_wait(web.Config(cfg.base, wait=1), DIGEST, GMAIL, "s",
+                               second=lambda: time.sleep(60))
+    assert out["approved"] is False and "Telegram: approval check did not answer in time" in out["reason"]
+
+
 def test_telegram_approval_still_allows_at_once_in_web_mode(monkeypatch, tmp_path):
     _mod, c, _tg = _gate(monkeypatch, tmp_path, wait=5, tg=_Tg(configured=True, approved=True))
     started = time.time()

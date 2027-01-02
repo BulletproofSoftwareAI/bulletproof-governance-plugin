@@ -210,7 +210,10 @@ What the default tier does guarantee since the 2026-11-10 review fixes:
   the hook answers; one stopped in the middle of writing the Telegram approver's offset file can leave it
   truncated (non-atomic `write_text`): updates are then read again, and the `.used` file,
   replaced in one step, still refuses the approvals already used. The session's own account
-  can delete `.used`; an approval Telegram still returns then counts again. (c) Two tests cannot fail on the check
+  can delete `.used`; an approval Telegram still returns then counts again. Telegram returns at
+  most 100 updates per request, so while a tap is kept (for another pending send, or because it
+  could not be marked as used), a new tap behind more than 100 newer updates is not seen, and no
+  reason is shown, until the kept tap is used or Telegram drops it (up to 24 hours). (c) Two tests cannot fail on the check
   they name (`test_decisions_directory_open_never_blocks` and the `{id}.result.json` case
   of the requests-directory FIFO test): an `lstat` and a random temp name catch the FIFO
   first. The O_NONBLOCK they name stays in the code.
