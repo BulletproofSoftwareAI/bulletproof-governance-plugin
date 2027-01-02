@@ -241,12 +241,11 @@ def test_manifests_come_only_from_the_policy_dir(policy, monkeypatch):
 def test_in_policy_mode_the_ollama_address_is_the_policy_files(policy, monkeypatch):
     monkeypatch.setenv("OLLAMA_URL", "http://elsewhere.invalid:1")
     f = policy / "security-config.yaml"
-    f.write_text('ollama_url: "http://ollama.internal:11434"\n')
-    os.chmod(f, 0o644)
+    _write(f, 'ollama_url: "http://ollama.internal:11434"\n')
     assert _cfg().ollama_url == "http://ollama.internal:11434"
     f.write_text("forensic_retention_days: 90\n")      # the file names none: the default
     assert _cfg().ollama_url == "http://localhost:11434"
-    os.chmod(f, 0o666)                                  # refused: the default
+    _write(f, 'ollama_url: "http://ollama.internal:11434"\n', 0o666)   # refused: the default
     assert _cfg().ollama_url == "http://localhost:11434"
     monkeypatch.delenv("GOVERNANCE_POLICY_DIR")         # control: plugin-only, env wins
     assert _cfg().ollama_url == "http://elsewhere.invalid:1"

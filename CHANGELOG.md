@@ -18,7 +18,8 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 - **A Telegram approval is used up in one step.** Two checks at the same moment can no longer both pass on one tap.
   While a tap cannot be marked as used (another check holds the lock, or the file cannot be written), the check is
   refused and says why, and the tap is kept: the next check can use it, for as long as Telegram keeps it (up to
-  24 hours). With the web approver on and Telegram as the second approver, a refusal without a decision names the
+  24 hours). This holds for the gate's own check; `telegram_approval.py await` ignores a request sent before it
+  started and drops its tap, so send a new request first. With the web approver on and Telegram as the second approver, a refusal without a decision names the
   reason of the Telegram check too. A check that waits no longer drops a tap that belongs to another pending send.
 - **With a root-owned policy directory (`GOVERNANCE_POLICY_DIR`), `OLLAMA_URL` is ignored.** The memory and threat
   checks ask the address in `ollama_url` of that directory's `security-config.yaml`, or `http://localhost:11434`, and
@@ -50,6 +51,7 @@ and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 - The pins of the hardened installers do not change, so none of them has to run again. If you installed a root-owned
   copy of the Telegram approver, replace it from this release's checkout:
   `sudo install -o root -g wheel -m 0644 guards/telegram_approval.py "$HOME/.claude/scripts/governance/telegram_approval.py"`.
+  Do the same with `guards/web_approval.py` if you installed a root-owned copy of it there.
   If your policy directory setup uses a root-owned copy of the plugin, replace that copy with this release.
 
 ## 0.8.1 — 2027-01-01
