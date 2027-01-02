@@ -4,6 +4,56 @@ All notable changes to this plugin. Versions follow semver; the version source i
 `.claude-plugin/plugin.json` (mirrored in `plugin.json`, `.claude-plugin/marketplace.json`
 and `pyproject.toml`; `tests/test_version_sync.py` enforces it).
 
+## 0.9.0 — 2027-01-02
+
+### Changed
+
+- **An approval of the install gate is good for one run.** Until now the approved command passed as often as it was
+  run until the request expired (at most 8 minutes). Now the gate uses the approval up before the command may start:
+  a second run, a run at the same time, and a run after the gate was stopped in between are refused and sent to the
+  approver again. An approval is still good only for the same command text, directory and session. If you run an
+  approved command again, expect to be asked again. The gate notes used approvals in `requests/used/` of the approvals
+  directory; where it cannot, the command is refused. The session's own account can delete these notes, so this does
+  not stop a session that sets out to reuse an approval within the 8 minutes (`SECURITY.md`).
+- **A Telegram approval is used up in one step.** Two checks at the same moment can no longer both pass on one tap.
+  While a tap cannot be marked as used (another check holds the lock, or the file cannot be written), the check is
+  refused and says why, and the tap is kept: the next check can use it, for as long as Telegram keeps it (up to
+  24 hours). This holds for the gate's own check; `telegram_approval.py await` ignores a request sent before it
+  started and drops its tap, so send a new request first. With the web approver on and Telegram as the second approver, a refusal without a decision names the
+  reason of the Telegram check too. A check that waits no longer drops a tap that belongs to another pending send.
+- **With a root-owned policy directory (`GOVERNANCE_POLICY_DIR`), `OLLAMA_URL` is ignored.** The memory and threat
+  checks ask the address in `ollama_url` of that directory's `security-config.yaml`, or `http://localhost:11434`, and
+  do not use a proxy or certificate setting from the environment. Without a policy directory nothing changes.
+
+### Upgrading
+
+- A request for an install command that is open during the update is asked again.
+- If you run copies of the guards outside the plugin, replace `install_gate_guard.py` and `web_approval.py` together.
+  The new install gate beside an older `web_approval.py` refuses every command that needs an approval.
+- The `requests/` folder of the approvals directory may still be a symbolic link. It and `requests/used/` must be on a
+  file system with hard links; where a folder cannot be used, the command is refused and the approval stays unused.
+- If you use a policy directory and set the Ollama address with `OLLAMA_URL`, write it into that directory before you
+  update. Put your two values into the first two lines:
+
+  ```bash
+  policy=/opt/bp/etc/governance/policy
+  url=http://localhost:11434
+  sudo /bin/sh -c 'f="$1/security-config.yaml"; umask 022
+    { grep -v "^ollama_url:" "$f"; printf "ollama_url: \"%s\"\n" "$2"; } > "$f.new" && mv "$f.new" "$f"' sh "$policy" "$url"
+  ```
+
+  Check it from a checkout of this release, with a Python that has PyYAML. It must print your address and then
+  `None`. Anything else in place of `None` is the reason why the file was refused; the default address applies then:
+
+  ```bash
+  env -u OLLAMA_URL GOVERNANCE_POLICY_DIR="$policy" python3 -c 'from governance.lib.security.security_config import load_security_config as c; from governance.lib.paths import read_policy as r; print(c().ollama_url, r("security-config.yaml").refused)'
+  ```
+- The pins of the hardened installers do not change, so none of them has to run again. If you installed a root-owned
+  copy of the Telegram approver, replace it from this release's checkout:
+  `sudo install -o root -g wheel -m 0644 guards/telegram_approval.py "$HOME/.claude/scripts/governance/telegram_approval.py"`.
+  Do the same with `guards/web_approval.py` if you installed a root-owned copy of it there.
+  If your policy directory setup uses a root-owned copy of the plugin, replace that copy with this release.
+
 ## 0.8.1 — 2027-01-01
 
 ### Changed

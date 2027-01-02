@@ -1245,13 +1245,178 @@ def test_ruling2_approval_round_trip(gate, approver):
     assert ok is False and "waiting for approval" in why and len(_requests(approver)) == 1, why
     _decide_on(approver, req)
     assert gate.decide(cmd, now=NOW + 60) == (True, "")
-    assert gate.decide(cmd, now=NOW + 90) == (True, ""), "the identical command, until the request expires"
-    ok, why = gate.decide(cmd + " ", now=NOW + 90)
-    assert ok is False, "an approval covers only the identical command"
-    ok, why = gate.decide(cmd, now=NOW + 301)
-    assert ok is False and "sent to the approver" in why, "an expired request is asked again"
+    ok, why = gate.decide(cmd, now=NOW + 90)
+    assert ok is False and "used already" in why and "sent to the approver" in why, why
+    assert len(_requests(approver)) == 2, "a second run is a new request"
     events = [r["event"] for r in log_lines(gate)]
-    assert events[:4] == ["approval-requested", "approval-pending", "approved", "approved"], events
+    assert events == ["approval-requested", "approval-pending", "approved", "approval-requested"], events
+
+
+def _approved(gate, approver, cmd="npm test", **where):
+    """A command the owner has approved and nobody has run yet."""
+    before = set(_requests(approver))
+    assert gate.decide(cmd, now=NOW, **where)[0] is False
+    [req] = set(_requests(approver)) - before
+    _decide_on(approver, req)
+    return cmd
+
+
+def test_an_approval_that_was_not_used_expires(gate, approver):
+    cmd = _approved(gate, approver)
+    ok, why = gate.decide(cmd, now=NOW + 301)
+    assert ok is False and "sent to the approver" in why and "used already" not in why, why
+
+
+def test_an_approval_does_not_open_another_action_and_stays_for_its_own(gate, approver):
+    cmd = _approved(gate, approver, where="/work/a", session="s1")
+    for other, where, session in ((cmd + " ", "/work/a", "s1"), ("npm run test", "/work/a", "s1"),
+                                  (cmd, "/work/b", "s1"), (cmd, "/work/a", "s2")):
+        ok, why = gate.decide(other, now=NOW + 1, where=where, session=session)
+        assert ok is False, (other, where, session)
+    assert gate.decide(cmd, now=NOW + 2, where="/work/a", session="s1") == (True, "")
+
+
+def test_of_parallel_uses_exactly_one_passes(gate, approver):
+    import threading
+    for n in range(5):
+        cmd = _approved(gate, approver, f"npm run job{n}")
+        barrier, passed = threading.Barrier(8), []
+
+        def use():
+            barrier.wait()
+            passed.append(gate.decide(cmd, now=NOW + 1)[0])
+
+        threads = [threading.Thread(target=use) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert sorted(passed) == [False] * 7 + [True], (n, passed)
+
+
+def test_a_gate_killed_after_it_used_the_approval_leaves_it_used(gate, approver):
+    """The approval is used up before the answer: a gate that dies in between has let
+    nothing run, and the next call is refused."""
+    import signal
+    cmd = _approved(gate, approver)
+    pid = os.fork()
+    if pid == 0:
+        def die(*_a, **_k):
+            os.kill(os.getpid(), signal.SIGKILL)
+        gate.log_event = die            # its first step after the decision is read
+        try:
+            gate.decide(cmd, now=NOW + 1)
+        finally:
+            os._exit(0)
+    assert os.waitpid(pid, 0)[1] == signal.SIGKILL
+    ok, why = gate.decide(cmd, now=NOW + 2)
+    assert ok is False and "used already" in why, why
+
+
+@pytest.mark.parametrize("broken", ["folder is a file", "link fails", "sync fails"])
+def test_an_approval_that_cannot_be_marked_as_used_does_not_count(gate, approver, monkeypatch, broken):
+    cmd = _approved(gate, approver)
+    web = gate._web()
+    sync = web._sync_dir
+
+    def fail(*_a, **_k):
+        raise OSError("no")
+    if broken == "folder is a file":
+        (approver.requests / web.USED_DIR).write_text("")
+    elif broken == "link fails":
+        monkeypatch.setattr(web.os, "link", fail)
+    else:
+        monkeypatch.setattr(web, "_sync_dir", fail)
+    ok, why = gate.decide(cmd, now=NOW + 1)
+    assert ok is False and "could not be marked as used" in why, why
+    if broken != "link fails":                      # refused before the approval was used
+        if broken == "folder is a file":
+            (approver.requests / web.USED_DIR).unlink()
+        monkeypatch.setattr(web, "_sync_dir", sync)
+        assert gate.decide(cmd, now=NOW + 2)[0] is True
+
+
+@pytest.mark.parametrize("linked", ["requests", "requests/used"])
+def test_a_symlinked_requests_folder_works_and_an_approval_is_one_run(gate, approver, tmp_path, linked):
+    cmd = _approved(gate, approver)
+    folder, real = approver.requests.parent / linked, tmp_path / "elsewhere"
+    if folder.exists():
+        folder.rename(real)
+    else:
+        real.mkdir()
+    folder.symlink_to(real)
+    assert [gate.decide(cmd, now=NOW + n)[0] for n in (1, 2)] == [True, False]
+
+
+def test_two_approvals_of_one_command_are_two_passes(gate, approver):
+    cmd = "npm test"
+    gate.decide(cmd, now=NOW)
+    [first] = _requests(approver)
+    first.rename(first.with_suffix(".hidden"))      # two calls at once each file a request
+    gate.decide(cmd, now=NOW)
+    first.with_suffix(".hidden").rename(first)
+    for req in _requests(approver):
+        _decide_on(approver, req)
+    assert [gate.decide(cmd, now=NOW + n)[0] for n in (1, 2, 3)] == [True, True, False]
+
+
+_DRIVER = """
+import importlib.util, os, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("gate", sys.argv[1])
+gate = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(gate)
+gate.ROOT_POLICY_DIRS, gate.USER_POLICY_DIR = (), Path(sys.argv[2])
+web = gate._web()
+web._ids = lambda: (os.getuid() + 4242, {os.getgid() + 4242})
+gate._approver_config = lambda: web.Config(Path(sys.argv[3]), wait=300)
+if sys.argv[4] == "fallback":
+    gate._load_core = lambda: None
+gate.run_hook()
+"""
+
+
+def _run_hook(gate, approver, call, way, cmd="npm test"):
+    """The hook in a process of its own, deciding with the vendored core or by itself.
+    Returns the refusal's reason, None for a pass."""
+    import subprocess
+    import sys
+    payload = {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": "/work",
+               "session_id": "s", "hook_event_name": "PreToolUse"}
+    if call:
+        payload["tool_use_id"] = call
+    r = subprocess.run([sys.executable, "-B", "-c", _DRIVER, gate.__file__, str(gate.policy_dir),
+                        str(approver.decisions.parent), way],
+                       input=json.dumps(payload), capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0 and "could not be loaded" not in r.stderr, r.stderr
+    return (json.loads(r.stdout)["hookSpecificOutput"]["permissionDecisionReason"]
+            if r.stdout.strip() else None)
+
+
+@pytest.mark.parametrize("way", ["core", "fallback"])
+def test_the_hook_uses_an_approval_once(gate, approver, way):
+    def run(call):
+        return _run_hook(gate, approver, call, way)
+    assert "sent to the approver" in run("toolu_1")
+    [req] = _requests(approver)
+    summary = json.loads(req.read_text())["summary"]
+    assert "run once" in summary and "as often as" not in summary
+    _decide_on(approver, req)
+    assert run("toolu_2") is None
+    assert run("toolu_2") is None, "the same call judged again (the gate registered twice)"
+    assert "used already" in run("toolu_3")
+    assert "waiting for approval" in run("toolu_4") and len(_requests(approver)) == 2
+    [second] = set(_requests(approver)) - {req}
+    _decide_on(approver, second)
+    assert run("toolu_5") is None and "used already" in run("toolu_6")
+
+
+@pytest.mark.parametrize("way", ["core", "fallback"])
+def test_a_call_without_an_id_never_counts_as_the_same_call(gate, approver, way):
+    _run_hook(gate, approver, "", way)
+    _decide_on(approver, _requests(approver)[0])
+    assert _run_hook(gate, approver, "", way) is None
+    assert "used already" in _run_hook(gate, approver, "", way)
 
 
 def test_ruling2_a_denial_is_reported_and_not_asked_again(gate, approver):
@@ -1350,7 +1515,7 @@ def test_c9_the_approver_sees_the_command_byte_for_byte(gate, approver):
     gate.decide(cmd, now=NOW)
     [req] = _requests(approver)
     summary = json.loads(req.read_text())["summary"]
-    assert summary.endswith("\n\n" + cmd) and "as often as it is run" in summary
+    assert summary.endswith("\n\n" + cmd) and "run once" in summary
 
 
 def test_c9_a_long_reason_with_a_long_command_is_refused_not_cut(gate, approver):

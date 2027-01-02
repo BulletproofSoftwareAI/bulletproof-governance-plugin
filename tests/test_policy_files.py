@@ -238,6 +238,54 @@ def test_manifests_come_only_from_the_policy_dir(policy, monkeypatch):
     assert load_static_manifest("conductor") is not None  # control: plugin-only tier
 
 
+def test_in_policy_mode_the_ollama_address_is_the_policy_files(policy, monkeypatch):
+    monkeypatch.setenv("OLLAMA_URL", "http://elsewhere.invalid:1")
+    f = policy / "security-config.yaml"
+    _write(f, 'ollama_url: "http://ollama.internal:11434"\n')
+    assert _cfg().ollama_url == "http://ollama.internal:11434"
+    f.write_text("forensic_retention_days: 90\n")      # the file names none: the default
+    assert _cfg().ollama_url == "http://localhost:11434"
+    _write(f, 'ollama_url: "http://ollama.internal:11434"\n', 0o666)   # refused: the default
+    assert _cfg().ollama_url == "http://localhost:11434"
+    monkeypatch.delenv("GOVERNANCE_POLICY_DIR")         # control: plugin-only, env wins
+    assert _cfg().ollama_url == "http://elsewhere.invalid:1"
+
+
+@pytest.mark.parametrize("policy_mode", [True, False])
+def test_in_policy_mode_no_proxy_from_the_environment_gets_the_embedding_text(
+        policy, monkeypatch, policy_mode):
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from governance.lib.security.memory_integrity import EmbeddingClient
+    from governance.lib.security.threat_detection import PromptInjectionDetector
+    asked = []
+
+    class Proxy(BaseHTTPRequestHandler):
+        def do_POST(self):
+            asked.append(self.path)
+            self.send_response(502)
+            self.end_headers()
+
+        def log_message(self, *_args):
+            pass
+    server = HTTPServer(("127.0.0.1", 0), Proxy)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    for name in ("NO_PROXY", "no_proxy", "ALL_PROXY", "all_proxy", "HTTP_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:%d" % server.server_port)
+    config = _cfg()
+    config.ollama_url = "http://ollama.invalid:9"
+    if not policy_mode:
+        monkeypatch.delenv("GOVERNANCE_POLICY_DIR")
+    try:
+        assert EmbeddingClient(config).embed("x") is None
+        assert PromptInjectionDetector(None, config)._embed("x") is None
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert len(asked) == (0 if policy_mode else 2), asked
+
+
 def _run_session_start(env):
     proc = subprocess.run([sys.executable, str(ROOT / "hooks" / "session_start.py")], input="",
                           env=env, capture_output=True, text=True, timeout=60)

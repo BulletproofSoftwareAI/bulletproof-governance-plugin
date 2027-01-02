@@ -330,7 +330,7 @@ def decisions_dir_problem(cfg: Config):
     return why
 
 
-def _write_private(cfg: Config, path: Path, data: bytes, flags: int) -> None:
+def _write_private(cfg: Config, path: Path, data: bytes, flags: int, sync: bool = False) -> None:
     """Write a request-side file: 0600, or 0640 when its group is the configured
     approver group (on BSD and macOS a new file takes its directory's group, which may
     be a group every local user is in)."""
@@ -345,6 +345,8 @@ def _write_private(cfg: Config, path: Path, data: bytes, flags: int) -> None:
         os.write(fd, data)
         shared = cfg.approver_gid is not None and os.fstat(fd).st_gid == cfg.approver_gid
         os.fchmod(fd, 0o640 if shared else 0o600)
+        if sync:
+            os.fsync(fd)
     finally:
         os.close(fd)
 
@@ -427,6 +429,100 @@ def read_decision(cfg: Config, rid: str, request_sha256: str) -> tuple:
     return decision, by or f"uid {st.st_uid}", None
 
 
+# ONE APPROVAL, ONE PASS. The approval gate asks and waits inside one call, so its decision
+# dies with that call. The install gate refuses first and finds the approval on a later call,
+# so it has to be marked as used: requests/used/<id>, made before the command may pass.
+#   - The mark is written under a temporary name, synced, and linked to its own name. The
+#     link is one step and fails when the name exists: of two calls at once, one passes.
+#   - A gate that stops after the link and before its answer has used the approval up.
+#   - Whatever goes wrong here is a refusal. Both folders are synced once before the link, so
+#     a folder that cannot be synced is refused while the approval is still unused.
+# The mark names the tool call that used the approval (a hash of its id). When the same call
+# is judged twice (the gate is registered twice) it passes both times: it still runs once.
+# LIMIT: the mark is the requester's own file. An account that deletes it can use the
+# approval again until the request expires.
+USED_DIR = "used"
+USED = "the approval was used already"
+
+
+def _sync_dir(path: Path) -> None:
+    fd = os.open(str(path), os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _used_by(path: Path) -> str:
+    """The call a mark names; "" when it cannot be read."""
+    try:
+        fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return ""
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return ""
+        doc = json.loads(os.read(fd, 4096).decode("utf-8"))
+    except (OSError, ValueError):
+        return ""
+    finally:
+        os.close(fd)
+    call = doc.get("call") if isinstance(doc, dict) else ""
+    return call if isinstance(call, str) else ""
+
+
+def use_approval(cfg: Config, rid: str, call: str = ""):
+    """Use the approval of request ``rid`` up. None when this call may pass, else why not.
+    ``call`` is the tool call's id; without one a second use is always refused."""
+    call = hashlib.sha256(call.encode("utf-8", "surrogateescape")).hexdigest() if call else ""
+    folder = cfg.requests / USED_DIR
+    final, tmp = folder / rid, folder / f".{rid}.{secrets.token_hex(8)}.tmp"
+    data = (json.dumps({"id": rid, "call": call, "used": _iso(time.time())},
+                       sort_keys=True) + "\n").encode("utf-8")
+    try:
+        os.makedirs(str(folder), mode=0o750, exist_ok=True)
+        _sync_dir(folder)
+        _sync_dir(cfg.requests)
+        _write_private(cfg, tmp, data, os.O_EXCL, sync=True)
+        try:
+            os.link(str(tmp), str(final))
+        except FileExistsError:
+            return None if call and _used_by(final) == call else USED
+        finally:
+            os.unlink(str(tmp))
+        _sync_dir(folder)
+        _sync_dir(cfg.requests)
+    except OSError as exc:
+        return f"the approval could not be marked as used ({type(exc).__name__})"
+    return None
+
+
+class OneUse:
+    """This module for a gate that finds an approval on a later call: everything as it is,
+    but read_decision() returns an approval only after use_approval() has used it up. One
+    object serves one call and uses one approval: another one it reads stays unused."""
+
+    def __init__(self, backend, call: str = ""):
+        self._backend = backend
+        self._call = call
+        self._done = False
+
+    def __getattr__(self, name):
+        return getattr(self._backend, name)
+
+    def read_decision(self, cfg: Config, rid: str, request_sha256: str) -> tuple:
+        decision, by, problem = self._backend.read_decision(cfg, rid, request_sha256)
+        if decision != "approve":
+            return decision, by, problem
+        if self._done:
+            return None, "", None
+        why = use_approval(cfg, rid, self._call)
+        if why:
+            return None, "", why
+        self._done = True
+        return decision, by, None
+
+
 def _append_audit(cfg: Config, rid: str, record: dict) -> None:
     """Best effort, and bounded: an audit write that fails or stalls must never change the
     decision or hold the hook. The write runs off the main thread for at most AUDIT_BOUND
@@ -472,7 +568,7 @@ class _Bounded:
         def run():
             try:
                 ok, why = self.fn()
-                box["answer"] = (ok is True, str(why)[:200])
+                box["answer"] = (ok is True, " ".join(str(why).split())[:400])
             except Exception as exc:  # noqa: BLE001
                 box["answer"] = (False, f"check failed ({type(exc).__name__})")
         self.box = box
@@ -588,16 +684,20 @@ def request_and_wait(cfg: Config, digest: str, tool: str, summary: str,
 
         if mono() >= deadline:
             if checker is not None and checker.thread is not None:
-                answer = checker.take(wait=SECOND_APPROVER_BOUND)
-                if answer is not None and answer[0]:
-                    approvers["telegram"] = {"state": "approved", "detail": answer[1]}
+                answer = checker.take(wait=SECOND_APPROVER_BOUND) \
+                    or (False, "approval check did not answer in time")
+                approvers["telegram"] = {"state": "approved" if answer[0] else "pending",
+                                         "detail": answer[1]}
+                if answer[0]:
                     return finish(True, "telegram", "telegram", answer[1])
             if approvers["web"]["state"] == "pending" and ignored:
                 approvers["web"]["detail"] = "ignored: " + "; ".join(ignored)
             waited = int(deadline - t0)
+            tg_why = approvers["telegram"]["detail"]
             return finish(False, "none", "",
                           f"no decision within {waited} s"
-                          + (f" (ignored: {'; '.join(ignored)})" if ignored else ""))
+                          + (f" (ignored: {'; '.join(ignored)})" if ignored else "")
+                          + (f"; Telegram: {tg_why}" if tg_why else ""))
         sleep(max(0.0, min(POLL_SECONDS, deadline - mono())))
 
 

@@ -85,7 +85,7 @@ the same directory reuses its own `migrated/` folder.
 | `QDRANT_URL` | security modules, `scripts/create_security_collections.py` | Qdrant URL. qdrant-client with a URL speaks REST, so point it at Qdrant's REST port. A URL that holds `user:password@` is refused (qdrant-client would drop the userinfo and connect without it): the security modules report Qdrant unavailable and the script exits 1, naming the URL without the password. Put the credential in `QDRANT_API_KEY`. | `http://localhost:6333` (until 0.3.3 the default was 6334, Qdrant's gRPC port; a `state/security-config.yaml` copied by an older version keeps `qdrant_url` at 6334 until you edit it) |
 | `SECURITY_CONFIG_PATH` | `security_config.py` | The security-config YAML. | `<data dir>/security-config.yaml` |
 | `GOVERNANCE_PLUGIN_DIR` | `scripts/verify-governance-venv.sh` | The plugin checkout to check. | the checkout the script ships in |
-| `MEMORY_ANOMALY_THRESHOLD`, `INJECTION_SIMILARITY_THRESHOLD`, `OLLAMA_URL`, `OLLAMA_MODEL` | `security_config.py` | Override the YAML values of the same names. An Ollama URL that holds `user:password@` is refused: nothing is sent, and the embedding is skipped with a warning that names the URL without the password. | the YAML (4.5, 0.85, `http://localhost:11434`, `nomic-embed-text`) |
+| `MEMORY_ANOMALY_THRESHOLD`, `INJECTION_SIMILARITY_THRESHOLD`, `OLLAMA_URL`, `OLLAMA_MODEL` | `security_config.py` | Override the YAML values of the same names. `OLLAMA_URL` is ignored when `GOVERNANCE_POLICY_DIR` is set. An Ollama URL that holds `user:password@` is refused: nothing is sent, and the embedding is skipped with a warning that names the URL without the password. | the YAML (4.5, 0.85, `http://localhost:11434`, `nomic-embed-text`) |
 | `GUARDIAN_AUTONOMY_LEVEL` | `security_config.py` | Guardian autonomy level. | `SEMI_AUTONOMOUS` |
 | `FORENSIC_RETENTION_DAYS` | `qdrant_client.py` | Retention date stamped on forensic events. Nothing purges them. | `90` |
 | `IDENTITY_TOKEN_TTL_SECONDS`, `IDENTITY_ROTATION_INTERVAL` | `identity_lifecycle.py` | Ephemeral credential lifetime and rotation interval, in seconds. | `86400`, `3600` |
@@ -229,6 +229,12 @@ It is off unless a config file selects it.
   `<approvals>/decisions/<id>.json` until the request expires. A missing or expired
   decision is a deny. Each attempt is a new request with a new id; a decision is never
   reused.
+- **The install gate** refuses first and finds the approval when the identical command is run
+  again. It uses the approval up before the command may start, with the file
+  `<approvals>/requests/used/<id>`: one approval is one run. `requests/` may be a symbolic link to
+  a folder of the requesting account. The file system must allow hard links; where the file
+  cannot be made, the command is refused. Do not clear `used/`
+  while a request in it can still be open (8 minutes).
 - **The decision file** — JSON with `id`, `decision` (`approve` or `deny`), `by`,
   `decided` and `request_sha256` (the SHA-256 of the request file's bytes as the approver
   read them). It counts only when: `decisions/` is a real directory owned by another
@@ -494,8 +500,15 @@ Policy mode assumes the installed plugin copy itself (the hooks, `hooks/lib/trus
 and `governance/`) is root-owned: it is the trust anchor. A plugin copy the session's user
 can write (for example a cache under `~/.claude/plugins`) gives none of these guarantees.
 
-Still read from the environment in that mode: the service endpoints (`OLLAMA_URL`,
-`OLLAMA_MODEL`, `QDRANT_URL`, `SECURITY_DASHBOARD_PORT`): pin them in managed settings;
+The Ollama address of the embedding checks comes only from the key `ollama_url` in the policy
+directory's `security-config.yaml` (not set, or the file refused: `http://localhost:11434`).
+`OLLAMA_URL` is ignored, and for these requests so are the proxy and certificate variables
+(`HTTP_PROXY`, `SSL_CERT_FILE` and the like): an Ollama behind a proxy or with a private
+certificate authority cannot be used in this mode. The vendored completion gate reads its own
+`OLLAMA_URL`; its hardened installer starts it with a fixed environment instead.
+
+Still read from the environment in that mode: `OLLAMA_MODEL`, `QDRANT_URL` and
+`SECURITY_DASHBOARD_PORT`: pin them in managed settings;
 `GOVERNANCE_DATA_DIR`, `GOVERNANCE_AUDIT_DB`, `GOVERNANCE_APPROVAL_DIR` and
 `CONDUCTOR_STATE_PATH` (their defaults are the session user's to write anyway);
 `CLAUDE_DATA_CLASSIFICATION_GATE` and `GOVERNANCE_AUDIT_REQUIRE_TOKEN`;

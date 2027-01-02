@@ -281,7 +281,8 @@ def load_security_config() -> SecurityConfig:
     Precedence: environment variables > YAML file > defaults. With GOVERNANCE_POLICY_DIR
     set (root-owned policy files, see governance/lib/paths.py read_policy) the file comes
     only from that dir, SECURITY_CONFIG_PATH is ignored, and the env overrides that could
-    loosen the guard (thresholds, retention, autonomy level) are ignored: a refused or
+    loosen the guard (thresholds, retention, autonomy level) or send its embedding checks
+    to another Ollama (OLLAMA_URL) are ignored: a refused or
     missing file gives the dataclass defaults, which equal the shipped template.
     Each section is parsed on its own; a section of the wrong shape keeps its defaults
     and logs a warning, so one bad value never drops the whole file (or raises).
@@ -390,15 +391,19 @@ def load_security_config() -> SecurityConfig:
             raw, "forensic_retention_days", 90, int)
     _section("forensic_retention_days", source, _retention)
 
-    # Service wiring (not guard strictness): env still wins in every mode.
+    # Service wiring (not guard strictness): env still wins in every mode, but for the
+    # Ollama address, which in policy mode comes from the policy file or is the default.
     def _str(key, env, default):
-        v = os.environ.get(env, raw.get(key, default))
+        v = raw.get(key, default)
+        if env is not None:
+            v = os.environ.get(env, v)
         if not isinstance(v, str):
             raise TypeError("%s is %s, not a string" % (key, type(v).__name__))
         return v
 
     def _wiring():
-        config.ollama_url = _str("ollama_url", "OLLAMA_URL", "http://localhost:11434")
+        config.ollama_url = _str("ollama_url", None if policy else "OLLAMA_URL",
+                                 "http://localhost:11434")
         config.ollama_model = _str("ollama_model", "OLLAMA_MODEL", "nomic-embed-text")
         config.qdrant_url = _str("qdrant_url", "QDRANT_URL", "http://localhost:6333")
     _section("service urls", source, _wiring)

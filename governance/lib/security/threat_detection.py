@@ -19,6 +19,7 @@ from urllib.parse import urlparse
 import httpx
 
 from governance.lib.audit_bus import AuditBus, EventType, record_decision
+from governance.lib.paths import policy_mode
 from governance.lib.security.security_config import SecurityConfig, url_credential_refusal
 
 logger = logging.getLogger("governance.security.threat_detection")
@@ -210,7 +211,8 @@ class PromptInjectionDetector:
             return None
         try:
             if self._embedder is None:
-                self._embedder = httpx.Client(timeout=15.0)
+                # Policy mode: the address is the policy file's, so no proxy from the environment.
+                self._embedder = httpx.Client(timeout=15.0, trust_env=not policy_mode())
             response = self._embedder.post(
                 f"{self.config.ollama_url}/api/embeddings",
                 json={"model": self.config.ollama_model, "prompt": text[:2000]},

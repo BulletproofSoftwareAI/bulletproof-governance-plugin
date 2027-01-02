@@ -464,6 +464,143 @@ check("checking A first approves A and leaves B's earlier tap for B's retry",
 check("a used approval is not reused while an older tap is held",
       _two_pending([_tap(10, B_DIG), _tap(11, A_DIG)], [A_DIG, A_DIG, B_DIG, B_DIG]),
       [True, False, True, False])
+
+
+def _parallel(n):
+    """n checks for one tap, all past their read of the used marks before one marks it."""
+    import threading
+    barrier, results, mark = threading.Barrier(n), [], T._mark_used
+
+    def together(uid):
+        barrier.wait(30)
+        return mark(uid)
+    tmp = Path(tempfile.mkdtemp())
+    saved = (T._api, T.load_config, T._record_verified, T._PENDING_DIR, T.OFFSET_FILE, T._mark_used)
+    T._api = lambda token, method, params=None, timeout=30: {"ok": True, "result": [_tap(10, A_DIG)]}
+    T.load_config = lambda: ("token-not-used", APPROVER)
+    T._record_verified = lambda d, u, a: d
+    T._PENDING_DIR, T.OFFSET_FILE, T._mark_used = tmp / "pending", tmp / "offset", together
+    try:
+        threads = [threading.Thread(target=lambda: results.append(T.verify_live(A_DIG)[0]))
+                   for _ in range(n)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        return sorted(results)
+    finally:
+        (T._api, T.load_config, T._record_verified, T._PENDING_DIR, T.OFFSET_FILE,
+         T._mark_used) = saved
+
+
+check("of parallel checks for one tap exactly one is approved", _parallel(4),
+      [False, False, False, True])
+
+
+def _unwritable_mark():
+    """The used marks cannot be replaced: a directory is in their place."""
+    place = T._used_file
+
+    def blocked():
+        path = place()
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+    T._used_file = blocked
+    try:
+        return _two_pending([_tap(10, A_DIG)], [A_DIG])
+    finally:
+        T._used_file = place
+
+
+check("a tap that cannot be marked as used is not an approval", _unwritable_mark(), [False])
+
+
+def _lock_held():
+    """Another process of the same account holds the lock: refused soon, never a long wait."""
+    import fcntl
+    import time
+    place, held = T._used_file, []
+
+    def locked():
+        path = place()
+        if not held:
+            held.append(open(path.with_name(path.name + ".lock"), "w"))
+            fcntl.flock(held[0], fcntl.LOCK_EX)
+        return path
+    T._used_file = locked
+    start = time.monotonic()
+    try:
+        return _two_pending([_tap(10, A_DIG)], [A_DIG]), time.monotonic() - start < 15
+    finally:
+        T._used_file = place
+        held[0].close()
+
+
+check("a held lock is a refusal within seconds", _lock_held(), ([False], True))
+
+
+def _kept(obstacle, ask):
+    """`ask` while a mark cannot be made, then verify_live for A, A and B without the
+    obstacle. Returns (first verdict, its reason, offset saved by it, later verdicts)."""
+    import fcntl
+    import time
+    tmp = Path(tempfile.mkdtemp())
+    saved = (T._api, T.load_config, T._record_verified, T._PENDING_DIR, T.OFFSET_FILE)
+    updates = [_tap(10, A_DIG), _tap(11, B_DIG)]
+    for u in updates:                           # await_approval ignores an older request
+        u["callback_query"]["message"]["date"] = int(time.time())
+    fake = _FakeTelegram(updates)
+    T._api, T.load_config = fake.api, (lambda: ("token-not-used", APPROVER))
+    T._record_verified = lambda d, u, a: d
+    T._PENDING_DIR, T.OFFSET_FILE = tmp / "pending", tmp / "offset"
+    T._PENDING_DIR.mkdir()
+    for d in (A_DIG, B_DIG):
+        (T._PENDING_DIR / f"{d}.json").write_text("{}")
+    lock = None
+    if obstacle == "lock busy":
+        lock = open(tmp / "offset.used.lock", "w")
+        fcntl.flock(lock, fcntl.LOCK_EX)
+    elif obstacle == "write failed":
+        (tmp / "offset.used").mkdir()
+    try:
+        ok, why = ask()
+        offset = T._load_offset()
+        if lock:
+            lock.close()
+        elif obstacle:
+            (tmp / "offset.used").rmdir()
+        return ok, why, offset, [T.verify_live(d)[0] for d in (A_DIG, A_DIG, B_DIG)]
+    finally:
+        T._api, T.load_config, T._record_verified, T._PENDING_DIR, T.OFFSET_FILE = saved
+
+
+for _obstacle, _says in (("lock busy", "another check holds"),
+                         ("write failed", "offset.used cannot be written (")):
+    for _name, _ask in (("verify_live", lambda: T.verify_live(A_DIG)),
+                        ("await_approval", lambda: T.await_approval(A_DIG, timeout=1, poll=1))):
+        _ok, _why, _offset, _later = _kept(_obstacle, _ask)
+        check(f"{_name}, {_obstacle}: refused, and the reason says so",
+              (_ok, "could not be marked as used" in _why and _says in _why), (False, True))
+        check(f"{_name}, {_obstacle}: the saved offset stays at or below the tap",
+              _offset <= 10, True)
+        check(f"{_name}, {_obstacle}: the tap passes once later, and so does the next one",
+              _later, [True, False, True])
+
+# A wait that never reached Telegram says so, not only that nobody approved.
+_api_was, _config_was = T._api, T.load_config
+T._api = lambda *a, **k: {"ok": False, "description": "timed out"}
+T.load_config = lambda: ("token-not-used", APPROVER)
+try:
+    _ok, _why = T.await_approval(A_DIG, timeout=1, poll=1)
+finally:
+    T._api, T.load_config = _api_was, _config_was
+check("await_approval names an unreachable Telegram", (_ok, "Telegram unreachable: timed out" in _why),
+      (False, True))
+
+# A check that polls more than once asks Telegram again: not past a tap held for another send.
+check("a waiting check keeps the tap of another pending send",
+      _kept("", lambda: T.verify_live("e" * 64, wait=2))[3], [True, False, True])
+
 # A tap for content that is no longer pending is not held forever.
 check("a tap for a digest that is not pending is not held",
       _two_pending([_tap(10, "e" * 64), _tap(11, A_DIG)], [A_DIG, A_DIG]), [True, False])
