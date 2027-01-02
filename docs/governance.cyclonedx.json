@@ -306,10 +306,10 @@
       ]
     },
     {
-      "bom-ref": "pkg:pypi/protobuf@7.35.1",
+      "bom-ref": "pkg:pypi/protobuf@7.37.1",
       "type": "library",
       "name": "protobuf",
-      "version": "7.35.1",
+      "version": "7.37.1",
       "licenses": [
         {
           "license": {
@@ -317,7 +317,7 @@
           }
         }
       ],
-      "purl": "pkg:pypi/protobuf@7.35.1",
+      "purl": "pkg:pypi/protobuf@7.37.1",
       "properties": [
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -489,7 +489,7 @@
         "pkg:pypi/idna@3.18",
         "pkg:pypi/numpy@2.4.6",
         "pkg:pypi/portalocker@4.4.2",
-        "pkg:pypi/protobuf@7.35.1",
+        "pkg:pypi/protobuf@7.37.1",
         "pkg:pypi/pydantic-core@2.46.4",
         "pkg:pypi/pydantic@2.13.4",
         "pkg:pypi/pyyaml@6.0.5",
@@ -552,7 +552,7 @@
       "dependsOn": []
     },
     {
-      "ref": "pkg:pypi/protobuf@7.35.1",
+      "ref": "pkg:pypi/protobuf@7.37.1",
       "dependsOn": []
     },
     {
